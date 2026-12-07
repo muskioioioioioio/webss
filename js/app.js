@@ -1,10 +1,13 @@
 import {
   DEFAULT_CATEGORIES,
+  SUBCATEGORY_SPLIT_MIN_TABS,
+  SUBCATEGORY_SPLIT_RECOMMENDED_THRESHOLD,
   TAB_GROUP_COLORS,
   normalizeCategories
 } from "./categories.js";
 import {
   VALUE_LABELS,
+  classifyTabSubcategoryWithDecisionModel,
   classifyTabWithDecisionModel,
   testDecisionApiKey
 } from "./decisions-api.js";
@@ -12,12 +15,21 @@ import {
   PROVIDER_PRESETS,
   buildTaxonomyPrompt,
   classifyBatchWithGenerativeProvider,
+  classifySubcategoryBatchWithGenerativeProvider,
   detectProviderFromApiKey,
+  generateSubcategoriesWithProvider,
   generateTaxonomyWithProvider,
   parseManualTaxonomyJson,
   probeProviderAndRecommendModel
 } from "./llm-providers.js";
 import { scanAllChromeTabs } from "./scanner.js";
+import {
+  getSourceStats,
+  mergeTabCollections,
+  parseImportFileContent,
+  recomputeDuplicatesAndSources,
+  removeTabsBySource
+} from "./importer.js";
 import {
   applyChromeTabGroups,
   buildMarkdownReport,
@@ -51,14 +63,18 @@ const state = {
   classifyEngine: "gemini_decision", // "gemini_decision" | "active_provider_batch"
   confidenceThreshold: 0.7,
   concurrency: 2,
-  categories: structuredClone(DEFAULT_CATEGORIES),
+  currentSourceLabel: "Chrome-当前",
+  categories: normalizeCategories(structuredClone(DEFAULT_CATEGORIES)),
   tabs: [],
   scannedAt: null,
   windowCount: 0,
   totalInputTokens: 0,
   isRunning: false,
+  runningLabel: "",
+  splitProgress: null, // { categoryLabel, done, total }
   abortController: null,
   activeFilter: "__all__",
+  activeSourceFilter: "__all__",
   searchQuery: "",
   sortBy: "value_desc",
   page: 1
@@ -97,6 +113,16 @@ const el = {
 
   scanBtn: document.getElementById("scanBtn"),
   suggestCatsBtn: document.getElementById("suggestCatsBtn"),
+  toggleImportBtn: document.getElementById("toggleImportBtn"),
+  importSection: document.getElementById("importSection"),
+  optReuseImportedDecisions: document.getElementById("optReuseImportedDecisions"),
+  currentSourceLabelInput: document.getElementById("currentSourceLabelInput"),
+  importSourceLabelInput: document.getElementById("importSourceLabelInput"),
+  importDropzone: document.getElementById("importDropzone"),
+  importFileInput: document.getElementById("importFileInput"),
+  chooseImportFilesBtn: document.getElementById("chooseImportFilesBtn"),
+  sourcesSummaryBar: document.getElementById("sourcesSummaryBar"),
+
   toggleWebGeminiBtn: document.getElementById("toggleWebGeminiBtn"),
   webGeminiSection: document.getElementById("webGeminiSection"),
   copyWebGeminiPromptBtn: document.getElementById("copyWebGeminiPromptBtn"),
@@ -124,6 +150,7 @@ const el = {
 
   optDedup: document.getElementById("optDedup"),
   optCollapseGroups: document.getElementById("optCollapseGroups"),
+  optSourcePrefix: document.getElementById("optSourcePrefix"),
   bookmarkParentSelect: document.getElementById("bookmarkParentSelect"),
   rootFolderNameInput: document.getElementById("rootFolderNameInput"),
   saveBookmarksBtn: document.getElementById("saveBookmarksBtn"),
@@ -136,6 +163,10 @@ const el = {
   categoryNav: document.getElementById("categoryNav"),
   currentFilterTitle: document.getElementById("currentFilterTitle"),
   currentFilterCount: document.getElementById("currentFilterCount"),
+  splitCategoryBtn: document.getElementById("splitCategoryBtn"),
+  clearSubcategoriesBtn: document.getElementById("clearSubcategoriesBtn"),
+  splitBanner: document.getElementById("splitBanner"),
+  sourceFilterSelect: document.getElementById("sourceFilterSelect"),
   searchInput: document.getElementById("searchInput"),
   sortSelect: document.getElementById("sortSelect"),
   acceptAllSuggestionsBtn: document.getElementById("acceptAllSuggestionsBtn"),
@@ -169,6 +200,45 @@ function getCurrentProviderConfig() {
   };
 }
 
+function parseActiveFilter(filter) {
+  if (typeof filter === "string" && filter.startsWith("sub::")) {
+    const rest = filter.slice(5);
+    const sep = rest.indexOf("::");
+    if (sep > 0) {
+      return {
+        type: "subcategory",
+        categoryKey: rest.slice(0, sep),
+        subcategoryKey: rest.slice(sep + 2)
+      };
+    }
+  }
+  const specials = new Set([
+    "__all__",
+    "__review__",
+    "__high_value__",
+    "__duplicates__",
+    "__temp__",
+    "__unclassified__"
+  ]);
+  if (specials.has(filter)) {
+    return { type: "special", key: filter };
+  }
+  return { type: "category", categoryKey: filter };
+}
+
+function tabMatchesSourceFilter(tab, sourceFilter = state.activeSourceFilter) {
+  if (!sourceFilter || sourceFilter === "__all__") return true;
+  if (tab.sourceLabel === sourceFilter) return true;
+  if (Array.isArray(tab.sources) && tab.sources.includes(sourceFilter)) return true;
+  return false;
+}
+
+function shouldIncludeSourcePrefix() {
+  if (!el.optSourcePrefix?.checked) return false;
+  const stats = getSourceStats(state.tabs);
+  return stats.length > 1 || state.tabs.some((t) => t.isExternal);
+}
+
 async function saveSettings() {
   await chrome.storage.local.set({
     [STORAGE_KEYS.SETTINGS]: {
@@ -177,6 +247,7 @@ async function saveSettings() {
       classifyEngine: state.classifyEngine,
       confidenceThreshold: state.confidenceThreshold,
       concurrency: state.concurrency,
+      currentSourceLabel: state.currentSourceLabel,
       categories: state.categories
     }
   });
@@ -218,6 +289,7 @@ async function loadState() {
     state.classifyEngine = settings.classifyEngine || "gemini_decision";
     state.confidenceThreshold = Number(settings.confidenceThreshold ?? 0.7);
     state.concurrency = Number(settings.concurrency ?? 2);
+    state.currentSourceLabel = String(settings.currentSourceLabel || "Chrome-当前").trim() || "Chrome-当前";
     if (Array.isArray(settings.categories) && settings.categories.length >= 2) {
       state.categories = normalizeCategories(settings.categories);
     }
@@ -234,6 +306,7 @@ async function loadState() {
   const session = data[STORAGE_KEYS.SESSION];
   if (session && Array.isArray(session.tabs)) {
     state.tabs = session.tabs;
+    recomputeDuplicatesAndSources(state.tabs);
     state.scannedAt = session.scannedAt || null;
     state.windowCount = session.windowCount || 0;
     state.totalInputTokens = session.totalInputTokens || 0;
@@ -242,6 +315,7 @@ async function loadState() {
   el.thresholdSlider.value = String(state.confidenceThreshold);
   el.thresholdValue.textContent = state.confidenceThreshold.toFixed(2);
   el.concurrencySelect.value = String(state.concurrency);
+  el.currentSourceLabelInput.value = state.currentSourceLabel;
   renderProviderControls();
 }
 
@@ -346,15 +420,107 @@ function syncDuplicateDecisions() {
 function applyThresholdToExistingDecisions() {
   const th = state.confidenceThreshold;
   for (const t of state.tabs) {
-    if (!t.decision || t.decision.manualOverride) continue;
-    if (t.decision.status === "safety_blocked") continue;
-    const needsReview =
-      t.decision.predictedCategory === "other" ||
-      t.decision.categoryConfidence < th;
-    t.decision.needsReview = needsReview;
-    t.decision.finalCategory = needsReview
-      ? "__review__"
-      : t.decision.predictedCategory;
+    if (!t.decision) continue;
+    if (!t.decision.manualOverride && t.decision.status !== "safety_blocked") {
+      const needsReview =
+        t.decision.predictedCategory === "other" ||
+        t.decision.categoryConfidence < th;
+      t.decision.needsReview = needsReview;
+      t.decision.finalCategory = needsReview
+        ? "__review__"
+        : t.decision.predictedCategory;
+    }
+    if (t.decision.predictedSubcategory && !t.decision.subManualOverride) {
+      const subNeedsReview =
+        t.decision.predictedSubcategory === "other" ||
+        (t.decision.subcategoryConfidence ?? 0) < th;
+      t.decision.subNeedsReview = subNeedsReview;
+      t.decision.finalSubcategory = subNeedsReview
+        ? "other"
+        : t.decision.predictedSubcategory;
+    }
+  }
+}
+
+function renderSourcesUi() {
+  const stats = getSourceStats(state.tabs);
+
+  // 1. 来源汇总条（在导入面板内）
+  if (stats.length === 0) {
+    el.sourcesSummaryBar.classList.add("hidden");
+    el.sourcesSummaryBar.innerHTML = "";
+  } else {
+    el.sourcesSummaryBar.classList.remove("hidden");
+    const frag = document.createDocumentFragment();
+    const prefix = document.createElement("span");
+    prefix.className = "micro-hint";
+    prefix.textContent = `当前已加载 ${stats.length} 个来源：`;
+    frag.appendChild(prefix);
+
+    for (const s of stats) {
+      const pill = document.createElement("span");
+      pill.className = `source-pill ${s.isExternal ? "external" : ""}`;
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = `${s.isExternal ? "📁" : "🌐"} ${s.label} (${s.total}条 / 覆盖 ${s.uniqueHit} 唯一)`;
+      pill.appendChild(labelSpan);
+
+      if (s.isExternal) {
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "source-pill-remove";
+        rmBtn.title = `移除来源「${s.label}」的所有导入记录`;
+        rmBtn.textContent = "×";
+        rmBtn.disabled = state.isRunning;
+        rmBtn.addEventListener("click", async () => {
+          if (!confirm(`确定移除来源「${s.label}」的 ${s.total} 条导入记录吗？`)) return;
+          const res = removeTabsBySource(state.tabs, s.label);
+          state.tabs = res.tabs;
+          if (state.activeSourceFilter === s.label) {
+            state.activeSourceFilter = "__all__";
+          }
+          await saveSession();
+          renderStatsAndProgress();
+          renderSourcesUi();
+          renderCategoryNav();
+          renderTabsList();
+          showToast(`已移除来源「${s.label}」（共 ${res.removedCount} 条）`, "info");
+        });
+        pill.appendChild(rmBtn);
+      }
+      frag.appendChild(pill);
+    }
+
+    el.sourcesSummaryBar.innerHTML = "";
+    el.sourcesSummaryBar.appendChild(frag);
+  }
+
+  // 2. 右侧工具栏的来源筛选下拉框
+  if (stats.length <= 1) {
+    state.activeSourceFilter = "__all__";
+    el.sourceFilterSelect.classList.add("hidden");
+    el.sourceFilterSelect.innerHTML = '<option value="__all__">全部来源</option>';
+  } else {
+    if (
+      state.activeSourceFilter !== "__all__" &&
+      !stats.some((s) => s.label === state.activeSourceFilter)
+    ) {
+      state.activeSourceFilter = "__all__";
+    }
+    el.sourceFilterSelect.classList.remove("hidden");
+    el.sourceFilterSelect.innerHTML = "";
+
+    const allOpt = document.createElement("option");
+    allOpt.value = "__all__";
+    allOpt.textContent = `全部来源 (${stats.length})`;
+    el.sourceFilterSelect.appendChild(allOpt);
+
+    for (const s of stats) {
+      const opt = document.createElement("option");
+      opt.value = s.label;
+      opt.textContent = `${s.isExternal ? "📁" : "🌐"} ${s.label} (${s.total})`;
+      el.sourceFilterSelect.appendChild(opt);
+    }
+    el.sourceFilterSelect.value = state.activeSourceFilter;
   }
 }
 
@@ -365,6 +531,9 @@ function renderStatsAndProgress() {
   const dupCount = total - uniqueCount;
   const doneUnique = uniqueTabs.filter((t) => Boolean(t.decision)).length;
   const doneTotal = state.tabs.filter((t) => Boolean(t.decision)).length;
+  const liveDupCount = state.tabs.filter((t) => !t.isExternal && t.chromeTabId != null && t.isDuplicate && !t.pinned).length;
+  const liveClassifiedCount = state.tabs.filter((t) => !t.isExternal && t.chromeTabId != null && Boolean(t.decision)).length;
+  const sourceStats = getSourceStats(state.tabs);
 
   el.statTotal.textContent = String(total);
   el.statUnique.textContent = String(uniqueCount);
@@ -373,7 +542,10 @@ function renderStatsAndProgress() {
   el.statTokens.textContent = state.totalInputTokens.toLocaleString();
   el.catCountBadge.textContent = String(state.categories.length);
 
-  const pct = uniqueCount > 0 ? Math.round((doneUnique / uniqueCount) * 100) : 0;
+  let pct = uniqueCount > 0 ? Math.round((doneUnique / uniqueCount) * 100) : 0;
+  if (state.isRunning && state.splitProgress && state.splitProgress.total > 0) {
+    pct = Math.round((state.splitProgress.done / state.splitProgress.total) * 100);
+  }
   el.progressFill.style.width = `${pct}%`;
   el.progressPercent.textContent = `${pct}%`;
 
@@ -384,19 +556,29 @@ function renderStatsAndProgress() {
     : `${PROVIDER_PRESETS[state.providerId].name} · ${cfg.model}（批量打包模式）`;
 
   if (total === 0) {
-    el.progressText.textContent = "等待扫描标签页...";
-    el.progressSub.textContent = "提示：扫描只读，不会关闭或修改你的任何标签页。";
+    el.progressText.textContent = "等待扫描标签页或导入多浏览器书签...";
+    el.progressSub.textContent = "提示：扫描只读，不会关闭或修改你的任何标签页；支持导入多份 JSON / 书签 HTML 合并去重。";
+  } else if (state.isRunning && state.splitProgress) {
+    el.progressText.textContent = `正在为「${state.splitProgress.categoryLabel}」细分二级子目录：${state.splitProgress.done} / ${state.splitProgress.total}...`;
+    el.progressSub.textContent = `引擎：${engineLabel} · 累计输入 ${state.totalInputTokens.toLocaleString()} tokens（可随时暂停）`;
   } else if (state.isRunning) {
-    el.progressText.textContent = `正在使用 ${engineLabel}：已完成 ${doneUnique} / ${uniqueCount} 个唯一网页...`;
+    el.progressText.textContent = state.runningLabel || `正在使用 ${engineLabel}：已完成 ${doneUnique} / ${uniqueCount} 个唯一网页...`;
     el.progressSub.textContent = `累计输入 ${state.totalInputTokens.toLocaleString()} tokens（随时可暂停，进度自动保存）`;
   } else if (doneUnique === uniqueCount && uniqueCount > 0) {
-    el.progressText.textContent = `全部分类完成！（${uniqueCount} 个唯一网页，共覆盖 ${total} 个标签页）`;
+    const srcText = sourceStats.length > 1 ? ` · 已合并 ${sourceStats.length} 个来源` : "";
+    el.progressText.textContent = `全部分类完成！（${uniqueCount} 个唯一网页，共覆盖 ${total} 条记录${srcText}）`;
     el.progressSub.textContent = `引擎：${engineLabel} · 累计输入 ${state.totalInputTokens.toLocaleString()} tokens`;
   } else if (doneUnique > 0) {
     el.progressText.textContent = `断点已保存：已完成 ${doneUnique} / ${uniqueCount} 个唯一网页`;
     el.progressSub.textContent = `当前引擎：${engineLabel}，可随时继续处理剩余页面。`;
   } else {
-    el.progressText.textContent = `已扫描 ${state.windowCount} 个窗口共 ${total} 个标签页（去重后 ${uniqueCount} 个待分类）`;
+    const srcDesc =
+      sourceStats.length > 1
+        ? `已合并 ${sourceStats.length} 个来源共 ${total} 条记录`
+        : state.windowCount > 0
+          ? `已扫描 ${state.windowCount} 个窗口共 ${total} 个标签页`
+          : `已导入 ${total} 条网页记录`;
+    el.progressText.textContent = `${srcDesc}（去重后 ${uniqueCount} 个待分类）`;
     el.progressSub.textContent = `当前分类引擎：${engineLabel}`;
   }
 
@@ -413,46 +595,73 @@ function renderStatsAndProgress() {
   el.reclassifyAllBtn.disabled = !hasAnyDecision || state.isRunning;
 
   el.saveBookmarksBtn.disabled = !hasTabs || state.isRunning;
-  el.applyTabGroupsBtn.disabled = !hasAnyDecision || state.isRunning;
+  el.applyTabGroupsBtn.disabled = liveClassifiedCount === 0 || state.isRunning;
   el.exportHtmlBtn.disabled = !hasTabs;
   el.exportMdBtn.disabled = !hasTabs;
   el.exportJsonBtn.disabled = !hasTabs;
-  el.closeDuplicatesBtn.disabled = dupCount === 0 || state.isRunning;
+  el.closeDuplicatesBtn.disabled = liveDupCount === 0 || state.isRunning;
 }
 
 function renderCategoryNav() {
   if (state.tabs.length === 0) {
-    el.categoryNav.innerHTML = `<div class="empty-nav">请先点击「扫描全部 Chrome 窗口标签页」</div>`;
+    el.categoryNav.innerHTML = `<div class="empty-nav">请先扫描标签页或导入多浏览器书签</div>`;
     return;
   }
 
+  const visibleTabs = state.tabs.filter((t) => tabMatchesSourceFilter(t));
   const counts = {
-    __all__: state.tabs.length,
+    __all__: visibleTabs.length,
     __review__: 0,
     __high_value__: 0,
     __duplicates__: 0,
     __temp__: 0,
     __unclassified__: 0
   };
-  for (const c of state.categories) counts[c.key] = 0;
+  const uniqueCountsByCat = {};
+  const subCounts = {};
 
-  for (const t of state.tabs) {
+  for (const c of state.categories) {
+    counts[c.key] = 0;
+    uniqueCountsByCat[c.key] = 0;
+    if (Array.isArray(c.children) && c.children.length > 0) {
+      subCounts[c.key] = {};
+      for (const sub of c.children) {
+        subCounts[c.key][sub.key] = 0;
+      }
+    }
+  }
+
+  for (const t of visibleTabs) {
     if (t.isDuplicate) counts.__duplicates__ += 1;
     if (!t.decision) {
       counts.__unclassified__ += 1;
       continue;
     }
     const fc = t.decision.finalCategory;
-    if (fc === "__review__") counts.__review__ += 1;
-    else if (counts[fc] !== undefined) counts[fc] += 1;
-    else counts.other = (counts.other || 0) + 1;
+    if (fc === "__review__") {
+      counts.__review__ += 1;
+    } else if (counts[fc] !== undefined) {
+      counts[fc] += 1;
+      if (!t.isDuplicate) uniqueCountsByCat[fc] += 1;
+
+      if (subCounts[fc] && t.decision.finalSubcategory) {
+        const sk = subCounts[fc][t.decision.finalSubcategory] !== undefined
+          ? t.decision.finalSubcategory
+          : "other";
+        if (subCounts[fc][sk] !== undefined) {
+          subCounts[fc][sk] += 1;
+        }
+      }
+    } else {
+      counts.other = (counts.other || 0) + 1;
+    }
 
     if (t.decision.valueLevel === 3) counts.__high_value__ += 1;
     if (t.decision.likelyTemporary) counts.__temp__ += 1;
   }
 
   const navFragment = document.createDocumentFragment();
-  function addNavButton(key, label, count, dotColor = null) {
+  function addNavButton(key, label, count, dotColor = null, { recommendSplit = false } = {}) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `nav-item ${state.activeFilter === key ? "active" : ""}`;
@@ -469,6 +678,14 @@ function renderCategoryNav() {
     text.className = "nav-item-label";
     text.textContent = label;
     left.appendChild(text);
+
+    if (recommendSplit) {
+      const splitTag = document.createElement("span");
+      splitTag.className = "nav-split-tag";
+      splitTag.textContent = "可拆分";
+      splitTag.title = `该分类唯一网页数超过 ${SUBCATEGORY_SPLIT_RECOMMENDED_THRESHOLD}，建议拆分为二级子目录`;
+      left.appendChild(splitTag);
+    }
 
     const badge = document.createElement("span");
     badge.className = "count-badge";
@@ -499,7 +716,44 @@ function renderCategoryNav() {
   navFragment.appendChild(divider);
 
   for (const c of state.categories) {
-    addNavButton(c.key, c.label, counts[c.key] || 0, c.color || "blue");
+    const hasChildren = Array.isArray(c.children) && c.children.length > 0;
+    const recommendSplit =
+      c.key !== "other" &&
+      !hasChildren &&
+      (uniqueCountsByCat[c.key] || 0) > SUBCATEGORY_SPLIT_RECOMMENDED_THRESHOLD;
+
+    addNavButton(c.key, c.label, counts[c.key] || 0, c.color || "blue", { recommendSplit });
+
+    if (hasChildren) {
+      const subList = document.createElement("div");
+      subList.className = "nav-sub-list";
+      for (const sub of c.children) {
+        const subFilterKey = `sub::${c.key}::${sub.key}`;
+        const subBtn = document.createElement("button");
+        subBtn.type = "button";
+        subBtn.className = `nav-sub-item ${state.activeFilter === subFilterKey ? "active" : ""}`;
+        subBtn.dataset.filter = subFilterKey;
+
+        const subLabel = document.createElement("span");
+        subLabel.className = "nav-item-label";
+        subLabel.textContent = sub.label;
+
+        const subBadge = document.createElement("span");
+        subBadge.className = "count-badge";
+        subBadge.textContent = String(subCounts[c.key]?.[sub.key] || 0);
+
+        subBtn.appendChild(subLabel);
+        subBtn.appendChild(subBadge);
+        subBtn.addEventListener("click", () => {
+          state.activeFilter = subFilterKey;
+          state.page = 1;
+          renderCategoryNav();
+          renderTabsList();
+        });
+        subList.appendChild(subBtn);
+      }
+      navFragment.appendChild(subList);
+    }
   }
 
   el.categoryNav.innerHTML = "";
@@ -508,25 +762,34 @@ function renderCategoryNav() {
 
 function getFilteredTabs() {
   const q = state.searchQuery.trim().toLowerCase();
-  const filter = state.activeFilter;
+  const parsedFilter = parseActiveFilter(state.activeFilter);
 
   const list = state.tabs.filter((t) => {
-    if (filter === "__review__") {
-      if (t.decision?.finalCategory !== "__review__") return false;
-    } else if (filter === "__high_value__") {
-      if (t.decision?.valueLevel !== 3) return false;
-    } else if (filter === "__duplicates__") {
-      if (!t.isDuplicate && t.duplicateCount <= 1) return false;
-    } else if (filter === "__temp__") {
-      if (!t.decision?.likelyTemporary) return false;
-    } else if (filter === "__unclassified__") {
-      if (t.decision) return false;
-    } else if (filter !== "__all__") {
-      if (t.decision?.finalCategory !== filter) return false;
+    if (!tabMatchesSourceFilter(t)) return false;
+
+    if (parsedFilter.type === "special") {
+      const filter = parsedFilter.key;
+      if (filter === "__review__") {
+        if (t.decision?.finalCategory !== "__review__") return false;
+      } else if (filter === "__high_value__") {
+        if (t.decision?.valueLevel !== 3) return false;
+      } else if (filter === "__duplicates__") {
+        if (!t.isDuplicate && t.duplicateCount <= 1) return false;
+      } else if (filter === "__temp__") {
+        if (!t.decision?.likelyTemporary) return false;
+      } else if (filter === "__unclassified__") {
+        if (t.decision) return false;
+      }
+    } else if (parsedFilter.type === "category") {
+      if (t.decision?.finalCategory !== parsedFilter.categoryKey) return false;
+    } else if (parsedFilter.type === "subcategory") {
+      if (t.decision?.finalCategory !== parsedFilter.categoryKey) return false;
+      if (t.decision?.finalSubcategory !== parsedFilter.subcategoryKey) return false;
     }
 
     if (q) {
-      const hay = `${t.title} ${t.domain} ${t.url}`.toLowerCase();
+      const srcStr = Array.isArray(t.sources) ? t.sources.join(" ") : t.sourceLabel || "";
+      const hay = `${t.title} ${t.domain} ${t.url} ${srcStr} ${t.existingGroupTitle || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -543,7 +806,7 @@ function getFilteredTabs() {
       (a, b) => (b.decision?.categoryConfidence ?? -1) - (a.decision?.categoryConfidence ?? -1)
     );
   } else if (state.sortBy === "window") {
-    list.sort((a, b) => a.windowIndex - b.windowIndex || a.index - b.index);
+    list.sort((a, b) => (a.windowIndex || 0) - (b.windowIndex || 0) || (a.index || 0) - (b.index || 0));
   }
 
   return list;
@@ -559,14 +822,152 @@ function getFilterLabel(key) {
     __unclassified__: "尚未分类"
   };
   if (specials[key]) return specials[key];
-  const cat = getCategoryMap().get(key);
+
+  const parsed = parseActiveFilter(key);
+  const catMap = getCategoryMap();
+  if (parsed.type === "subcategory") {
+    const parent = catMap.get(parsed.categoryKey);
+    const sub = parent?.children?.find((s) => s.key === parsed.subcategoryKey);
+    return `${parent?.label || parsed.categoryKey} / ${sub?.label || parsed.subcategoryKey}`;
+  }
+  const cat = catMap.get(parsed.categoryKey);
   return cat ? cat.label : key;
+}
+
+function renderSplitControls() {
+  const parsed = parseActiveFilter(state.activeFilter);
+  const catKey = parsed.type === "category" || parsed.type === "subcategory" ? parsed.categoryKey : null;
+  const cat = catKey && catKey !== "other" ? getCategoryMap().get(catKey) : null;
+
+  if (!cat) {
+    el.splitCategoryBtn.classList.add("hidden");
+    el.clearSubcategoriesBtn.classList.add("hidden");
+    el.splitBanner.classList.add("hidden");
+    el.splitBanner.innerHTML = "";
+    return;
+  }
+
+  const uniqueInCat = getUniqueTabs().filter((t) => t.decision?.finalCategory === cat.key);
+  const totalInCat = state.tabs.filter(
+    (t) => tabMatchesSourceFilter(t) && t.decision?.finalCategory === cat.key
+  );
+  const hasChildren = Array.isArray(cat.children) && cat.children.length > 0;
+  const validSubKeys = new Set((cat.children || []).map((s) => s.key));
+  const unsplitCount = hasChildren
+    ? uniqueInCat.filter((t) => !t.decision?.finalSubcategory || !validSubKeys.has(t.decision.finalSubcategory)).length
+    : uniqueInCat.length;
+
+  const isOverThreshold = uniqueInCat.length > SUBCATEGORY_SPLIT_RECOMMENDED_THRESHOLD;
+  const canSplit = hasChildren || uniqueInCat.length >= SUBCATEGORY_SPLIT_MIN_TABS;
+
+  el.splitCategoryBtn.classList.toggle("hidden", !canSplit);
+  el.splitCategoryBtn.disabled = state.isRunning;
+  el.splitCategoryBtn.dataset.categoryKey = cat.key;
+  el.splitCategoryBtn.classList.remove("btn-split-highlight", "btn-secondary");
+
+  if (!hasChildren) {
+    if (isOverThreshold) {
+      el.splitCategoryBtn.classList.add("btn-split-highlight");
+      el.splitCategoryBtn.textContent = `✨ 自动拆分二级子目录（${uniqueInCat.length} > ${SUBCATEGORY_SPLIT_RECOMMENDED_THRESHOLD}）`;
+    } else {
+      el.splitCategoryBtn.classList.add("btn-secondary");
+      el.splitCategoryBtn.textContent = "✨ 自动拆分二级子目录";
+    }
+  } else if (unsplitCount > 0) {
+    el.splitCategoryBtn.classList.add("btn-split-highlight");
+    el.splitCategoryBtn.textContent = `▶ 继续细分剩余 ${unsplitCount} 页`;
+  } else {
+    el.splitCategoryBtn.classList.add("btn-secondary");
+    el.splitCategoryBtn.textContent = "↻ 重新拆分二级子目录";
+  }
+
+  el.clearSubcategoriesBtn.classList.toggle("hidden", !hasChildren);
+  el.clearSubcategoriesBtn.disabled = state.isRunning;
+  el.clearSubcategoriesBtn.dataset.categoryKey = cat.key;
+
+  // 横幅：大分类超过阈值时给出明显引导，或已拆分时展示二级子目录快速切换 Chips
+  if (!hasChildren && isOverThreshold) {
+    el.splitBanner.classList.remove("hidden");
+    el.splitBanner.innerHTML = "";
+
+    const info = document.createElement("div");
+    info.className = "split-banner-info";
+    const title = document.createElement("div");
+    title.className = "split-banner-title";
+    title.textContent = `✨ 「${cat.label}」已有 ${uniqueInCat.length} 个唯一网页（超过 ${SUBCATEGORY_SPLIT_RECOMMENDED_THRESHOLD} 条阈值）`;
+    const sub = document.createElement("div");
+    sub.className = "micro-hint";
+    sub.textContent = "一键抽取该分类摘要生成 4～8 个二级子目录，仅重跑本大类；保存书签与导出 HTML 将自动升级为三级目录树。";
+    info.appendChild(title);
+    info.appendChild(sub);
+
+    const quickBtn = document.createElement("button");
+    quickBtn.type = "button";
+    quickBtn.className = "btn btn-split-highlight btn-sm";
+    quickBtn.textContent = "✨ 一键裂变二级子目录";
+    quickBtn.disabled = state.isRunning;
+    quickBtn.addEventListener("click", () => runSubcategorySplit(cat.key, { forceRegenerate: false }));
+
+    el.splitBanner.appendChild(info);
+    el.splitBanner.appendChild(quickBtn);
+  } else if (hasChildren) {
+    el.splitBanner.classList.remove("hidden");
+    el.splitBanner.innerHTML = "";
+
+    const info = document.createElement("div");
+    info.className = "split-banner-info";
+
+    const title = document.createElement("div");
+    title.className = "split-banner-title";
+    title.textContent = `📂 「${cat.label}」二级子目录（${cat.children.length} 个 · 导出自动生成三级书签树）`;
+    info.appendChild(title);
+
+    const chips = document.createElement("div");
+    chips.className = "split-banner-chips";
+
+    const allChip = document.createElement("button");
+    allChip.type = "button";
+    allChip.className = `sub-chip ${state.activeFilter === cat.key ? "active" : ""}`;
+    allChip.textContent = `全部 (${totalInCat.length})`;
+    allChip.addEventListener("click", () => {
+      state.activeFilter = cat.key;
+      state.page = 1;
+      renderCategoryNav();
+      renderTabsList();
+    });
+    chips.appendChild(allChip);
+
+    for (const subCat of cat.children) {
+      const subFilterKey = `sub::${cat.key}::${subCat.key}`;
+      const subCount = totalInCat.filter((t) => t.decision?.finalSubcategory === subCat.key).length;
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = `sub-chip ${state.activeFilter === subFilterKey ? "active" : ""}`;
+      chip.title = subCat.description || "";
+      chip.textContent = `${subCat.label} (${subCount})`;
+      chip.addEventListener("click", () => {
+        state.activeFilter = subFilterKey;
+        state.page = 1;
+        renderCategoryNav();
+        renderTabsList();
+      });
+      chips.appendChild(chip);
+    }
+
+    info.appendChild(chips);
+    el.splitBanner.appendChild(info);
+  } else {
+    el.splitBanner.classList.add("hidden");
+    el.splitBanner.innerHTML = "";
+  }
 }
 
 function renderTabsList() {
   const filtered = getFilteredTabs();
   el.currentFilterTitle.textContent = getFilterLabel(state.activeFilter);
   el.currentFilterCount.textContent = String(filtered.length);
+
+  renderSplitControls();
 
   el.acceptAllSuggestionsBtn.classList.toggle(
     "hidden",
@@ -578,7 +979,7 @@ function renderTabsList() {
       <div class="empty-state">
         <div class="empty-emoji">🗂️</div>
         <h3>准备就绪</h3>
-        <p>点击左上角 <strong>「扫描全部 Chrome 窗口标签页」</strong>，即可开始智能梳理。</p>
+        <p>点击左上角 <strong>「扫描全部 Chrome 窗口标签页」</strong> 或 <strong>「多浏览器合并导入」</strong>，即可开始智能梳理。</p>
       </div>`;
     return;
   }
@@ -588,7 +989,7 @@ function renderTabsList() {
       <div class="empty-state">
         <div class="empty-emoji">✨</div>
         <h3>当前筛选下没有标签页</h3>
-        <p>切换左侧分类或清空搜索关键词试试。</p>
+        <p>切换左侧分类、来源筛选或清空搜索关键词试试。</p>
       </div>`;
     return;
   }
@@ -599,6 +1000,7 @@ function renderTabsList() {
   const pageItems = filtered.slice(start, start + PAGE_SIZE);
 
   const catMap = getCategoryMap();
+  const multiSourceActive = getSourceStats(state.tabs).length > 1 || state.tabs.some((t) => t.isExternal);
   const frag = document.createDocumentFragment();
 
   for (const tab of pageItems) {
@@ -626,9 +1028,15 @@ function renderTabsList() {
     const titleBtn = document.createElement("button");
     titleBtn.type = "button";
     titleBtn.className = "tab-title-btn";
-    titleBtn.title = "点击直接跳转到该 Chrome 标签页";
+    titleBtn.title = tab.isExternal
+      ? "点击在新标签页中打开该导入链接"
+      : "点击直接跳转到该 Chrome 标签页";
     titleBtn.textContent = tab.title || tab.url;
     titleBtn.addEventListener("click", async () => {
+      if (tab.isExternal || tab.chromeTabId == null) {
+        await chrome.tabs.create({ url: tab.url });
+        return;
+      }
       try {
         await chrome.tabs.update(tab.chromeTabId, { active: true });
         await chrome.windows.update(tab.windowId, { focused: true });
@@ -645,15 +1053,27 @@ function renderTabsList() {
     const badges = document.createElement("div");
     badges.className = "tab-badges";
 
+    if (multiSourceActive) {
+      const srcs = Array.isArray(tab.sources) && tab.sources.length > 0
+        ? tab.sources
+        : [tab.sourceLabel || "Chrome-当前"];
+      const srcBadge = document.createElement("span");
+      srcBadge.className = "mini-badge source-badge";
+      srcBadge.textContent = `[${srcs.join(" · ")}]`;
+      badges.appendChild(srcBadge);
+    }
+
     const winBadge = document.createElement("span");
     winBadge.className = "mini-badge";
-    winBadge.textContent = `窗口 ${tab.windowIndex}${tab.discarded ? " · 休眠" : ""}`;
+    winBadge.textContent = tab.isExternal
+      ? "外部导入"
+      : `窗口 ${tab.windowIndex}${tab.discarded ? " · 休眠" : ""}`;
     badges.appendChild(winBadge);
 
     if (tab.existingGroupTitle) {
       const grpBadge = document.createElement("span");
       grpBadge.className = "mini-badge";
-      grpBadge.textContent = `原分组：${tab.existingGroupTitle}`;
+      grpBadge.textContent = `${tab.isExternal ? "原目录" : "原分组"}：${tab.existingGroupTitle}`;
       badges.appendChild(grpBadge);
     }
 
@@ -686,6 +1106,38 @@ function renderTabsList() {
         tab.decision.valueScore
       ).toFixed(2)}`;
       badges.appendChild(valBadge);
+
+      // 二级子目录标签与待确认候选芯片
+      const parentCat = catMap.get(tab.decision.finalCategory);
+      if (parentCat?.children?.length > 0 && tab.decision.finalSubcategory) {
+        const subObj = parentCat.children.find((s) => s.key === tab.decision.finalSubcategory);
+        if (subObj) {
+          const subBadge = document.createElement("span");
+          subBadge.className = "mini-badge subcat-badge";
+          const subPct =
+            tab.decision.subcategoryConfidence != null && !tab.decision.subManualOverride
+              ? ` ${Math.round(tab.decision.subcategoryConfidence * 100)}%`
+              : "";
+          subBadge.textContent = `子目录：${subObj.label}${subPct}`;
+          badges.appendChild(subBadge);
+        }
+
+        if (tab.decision.subNeedsReview && Array.isArray(tab.decision.subTopCandidates)) {
+          for (const cand of tab.decision.subTopCandidates.slice(0, 2)) {
+            if (cand.key === "other") continue;
+            const sInfo = parentCat.children.find((s) => s.key === cand.key);
+            if (!sInfo) continue;
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "candidate-chip";
+            chip.textContent = `细分至「${sInfo.label}」(${Math.round(cand.prob * 100)}%)`;
+            chip.addEventListener("click", () => {
+              manuallyAssignCategory(tab, `${parentCat.key}::${sInfo.key}`);
+            });
+            badges.appendChild(chip);
+          }
+        }
+      }
 
       if (tab.decision.likelyTemporary) {
         const tempBadge = document.createElement("span");
@@ -729,7 +1181,7 @@ function renderTabsList() {
 
     const select = document.createElement("select");
     select.className = "tab-cat-select";
-    select.title = "手动调整此标签页的归属分类";
+    select.title = "手动调整此标签页的归属分类 / 二级子目录";
 
     const optUn = document.createElement("option");
     optUn.value = "__unclassified__";
@@ -746,9 +1198,25 @@ function renderTabsList() {
       opt.value = c.key;
       opt.textContent = c.label;
       select.appendChild(opt);
+
+      if (Array.isArray(c.children) && c.children.length > 0) {
+        for (const sub of c.children) {
+          const subOpt = document.createElement("option");
+          subOpt.value = `${c.key}::${sub.key}`;
+          subOpt.textContent = `  ↳ ${sub.label}`;
+          select.appendChild(subOpt);
+        }
+      }
     }
 
-    select.value = tab.decision?.finalCategory || "__unclassified__";
+    let currentSelectVal = tab.decision?.finalCategory || "__unclassified__";
+    if (tab.decision?.finalCategory && tab.decision?.finalSubcategory) {
+      const pCat = catMap.get(tab.decision.finalCategory);
+      if (pCat?.children?.some((s) => s.key === tab.decision.finalSubcategory)) {
+        currentSelectVal = `${tab.decision.finalCategory}::${tab.decision.finalSubcategory}`;
+      }
+    }
+    select.value = currentSelectVal;
     select.addEventListener("change", () => {
       manuallyAssignCategory(tab, select.value);
     });
@@ -799,8 +1267,18 @@ function renderTabsList() {
   el.tabsList.appendChild(frag);
 }
 
-async function manuallyAssignCategory(tab, newCategoryKey) {
-  if (!tab.decision) {
+async function manuallyAssignCategory(tab, newValue) {
+  let newCategoryKey = newValue;
+  let newSubcategoryKey = null;
+  if (typeof newValue === "string" && newValue.includes("::")) {
+    const sep = newValue.indexOf("::");
+    newCategoryKey = newValue.slice(0, sep);
+    newSubcategoryKey = newValue.slice(sep + 2);
+  }
+
+  if (newCategoryKey === "__unclassified__") {
+    tab.decision = null;
+  } else if (!tab.decision) {
     tab.decision = {
       predictedCategory: newCategoryKey,
       finalCategory: newCategoryKey,
@@ -815,18 +1293,46 @@ async function manuallyAssignCategory(tab, newCategoryKey) {
       inputTokens: 0,
       status: "done",
       errorMessage: "",
-      manualOverride: true
+      manualOverride: true,
+      ...(newSubcategoryKey
+        ? {
+            predictedSubcategory: newSubcategoryKey,
+            finalSubcategory: newSubcategoryKey,
+            subcategoryConfidence: 1,
+            subTopCandidates: [],
+            subNeedsReview: false,
+            subManualOverride: true
+          }
+        : {})
     };
   } else {
+    const categoryChanged = tab.decision.finalCategory !== newCategoryKey;
     tab.decision.finalCategory = newCategoryKey;
     tab.decision.needsReview = newCategoryKey === "__review__";
     tab.decision.manualOverride = true;
+
+    if (newSubcategoryKey) {
+      tab.decision.predictedSubcategory = newSubcategoryKey;
+      tab.decision.finalSubcategory = newSubcategoryKey;
+      tab.decision.subcategoryConfidence = 1;
+      tab.decision.subNeedsReview = false;
+      tab.decision.subManualOverride = true;
+    } else if (categoryChanged) {
+      delete tab.decision.predictedSubcategory;
+      delete tab.decision.finalSubcategory;
+      delete tab.decision.subcategoryConfidence;
+      delete tab.decision.subTopCandidates;
+      delete tab.decision.subNeedsReview;
+      delete tab.decision.subManualOverride;
+    }
   }
 
-  if (!tab.isDuplicate) {
-    for (const other of state.tabs) {
-      if (other.duplicateOfId === tab.id) {
-        other.decision = structuredClone(tab.decision);
+  // 同步主记录与其重复副本
+  const primaryId = tab.isDuplicate ? tab.duplicateOfId : tab.id;
+  for (const other of state.tabs) {
+    if (other.id === primaryId || other.duplicateOfId === primaryId) {
+      if (other !== tab) {
+        other.decision = tab.decision ? structuredClone(tab.decision) : null;
       }
     }
   }
@@ -884,6 +1390,14 @@ function renderCategoriesEditor() {
 
     item.appendChild(top);
     item.appendChild(descInput);
+
+    if (Array.isArray(cat.children) && cat.children.length > 0) {
+      const subHint = document.createElement("div");
+      subHint.className = "micro-hint";
+      subHint.textContent = `已含 ${cat.children.length} 个二级子目录：${cat.children.map((s) => s.label).join(" / ")}`;
+      item.appendChild(subHint);
+    }
+
     frag.appendChild(item);
   });
 
@@ -899,7 +1413,13 @@ function readCategoriesFromEditor() {
     const label = card.querySelector('[data-field="label"]').value;
     const color = card.querySelector('[data-field="color"]').value;
     const description = card.querySelector('[data-field="description"]').value;
-    updated.push({ key: prev.key || "", label, color, description });
+    updated.push({
+      key: prev.key || "",
+      label,
+      color,
+      description,
+      children: Array.isArray(prev.children) ? prev.children : []
+    });
   });
   return normalizeCategories(updated);
 }
@@ -1136,6 +1656,360 @@ async function runGenerativeBatchLoop(pending, signal, onFatal) {
   );
 }
 
+/**
+ * P0-1：大分类一键自动裂变二级子目录（支持断点续跑、Gemini Decision 1 与多模型批量模式）
+ */
+async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}) {
+  if (state.isRunning) return;
+  const cat = getCategoryMap().get(categoryKey);
+  if (!cat || cat.key === "other") return;
+
+  const uniqueInCat = getUniqueTabs().filter((t) => t.decision?.finalCategory === cat.key);
+  if (uniqueInCat.length < SUBCATEGORY_SPLIT_MIN_TABS && !(cat.children?.length > 0)) {
+    showToast(`该分类下仅有 ${uniqueInCat.length} 个唯一网页，至少需要 ${SUBCATEGORY_SPLIT_MIN_TABS} 个才适合拆分为二级子目录。`, "warning");
+    return;
+  }
+
+  const needGenerateTaxonomy = forceRegenerate || !Array.isArray(cat.children) || cat.children.length === 0;
+  const useDecisionApi = state.classifyEngine === "gemini_decision";
+  const genCfg = getCurrentProviderConfig();
+  const pid = state.providerId;
+
+  if (needGenerateTaxonomy) {
+    if (pid !== "local_codex" && pid !== "chrome_builtin" && pid !== "custom_openai" && !genCfg.apiKey.trim()) {
+      showToast(`生成二级子目录需要先填写 ${PROVIDER_PRESETS[pid].name} 的 API Key`, "error", 5000);
+      return;
+    }
+  }
+  if (useDecisionApi) {
+    if (!(state.providerConfigs.gemini?.apiKey || "").trim()) {
+      showToast("阶段二使用 Gemini Decision 1 需要填写 Google AI Studio API Key（或切换为当前服务商批量模式）", "error", 5000);
+      return;
+    }
+  } else if (pid !== "local_codex" && pid !== "chrome_builtin" && pid !== "custom_openai" && !genCfg.apiKey.trim()) {
+    showToast(`请先填写 ${PROVIDER_PRESETS[pid].name} 的 API Key`, "error");
+    return;
+  }
+
+  state.isRunning = true;
+  state.runningLabel = `正在为「${cat.label}」生成二级子目录方案...`;
+  state.splitProgress = null;
+  state.abortController = new AbortController();
+  const signal = state.abortController.signal;
+  renderStatsAndProgress();
+  renderTabsList();
+
+  let fatalErrorMsg = "";
+  let generatedCount = 0;
+
+  try {
+    // 阶段 A：若尚未生成二级目录或用户选择重新拆分，先抽取该大类摘要生成 4~8 个二级子目录
+    if (needGenerateTaxonomy) {
+      const { subcategories, inputTokens } = await generateSubcategoriesWithProvider(
+        cat,
+        uniqueInCat,
+        genCfg
+      );
+      if (signal.aborted) return;
+
+      cat.children = subcategories;
+      generatedCount = subcategories.length;
+      state.totalInputTokens += inputTokens || 0;
+
+      // 清理该大类下旧的二级归属，准备重新细分
+      for (const t of state.tabs) {
+        if (t.decision?.finalCategory === cat.key) {
+          delete t.decision.predictedSubcategory;
+          delete t.decision.finalSubcategory;
+          delete t.decision.subcategoryConfidence;
+          delete t.decision.subTopCandidates;
+          delete t.decision.subNeedsReview;
+          delete t.decision.subManualOverride;
+        }
+      }
+      await saveSettings();
+      await saveSession();
+      renderCategoryNav();
+      showToast(`✨ 已为「${cat.label}」生成 ${subcategories.length} 个二级子目录，开始细分本大类 ${uniqueInCat.length} 个网页...`, "info", 4500);
+    }
+
+    const validSubKeys = new Set(cat.children.map((s) => s.key));
+    const pendingSub = uniqueInCat.filter(
+      (t) => !t.decision?.finalSubcategory || !validSubKeys.has(t.decision.finalSubcategory)
+    );
+
+    if (pendingSub.length === 0) {
+      showToast(`「${cat.label}」下所有网页均已完成二级子目录细分！`, "info");
+      return;
+    }
+
+    state.splitProgress = {
+      categoryLabel: cat.label,
+      done: uniqueInCat.length - pendingSub.length,
+      total: uniqueInCat.length
+    };
+    renderStatsAndProgress();
+
+    if (useDecisionApi) {
+      await runSubcategoryDecisionLoop(cat, pendingSub, signal, (msg) => (fatalErrorMsg = msg));
+    } else {
+      await runSubcategoryGenerativeBatchLoop(cat, pendingSub, signal, (msg) => (fatalErrorMsg = msg));
+    }
+  } catch (err) {
+    if (err.name !== "AbortError") {
+      fatalErrorMsg = `二级拆分失败：${err.message}`;
+    }
+  } finally {
+    state.isRunning = false;
+    state.runningLabel = "";
+    state.splitProgress = null;
+    state.abortController = null;
+    await saveSession();
+    renderStatsAndProgress();
+    renderSourcesUi();
+    renderCategoryNav();
+    renderTabsList();
+  }
+
+  if (fatalErrorMsg) {
+    showToast(fatalErrorMsg, "error", 6500);
+  } else if (signal.aborted) {
+    showToast(`已暂停「${cat.label}」二级子目录细分，当前进度已自动保存，可随时继续。`, "warning", 5000);
+  } else {
+    showToast(
+      `🎉 「${cat.label}」二级子目录拆分完成（${cat.children.length} 个子目录${
+        generatedCount > 0 ? "，新生成" : ""
+      }）！保存书签或导出 HTML 将自动生成三级目录树。`,
+      "success",
+      6000
+    );
+  }
+}
+
+async function runSubcategoryDecisionLoop(parentCat, pending, signal, onFatal) {
+  const apiKey = state.providerConfigs.gemini.apiKey.trim();
+  const concurrency = Math.max(1, Math.min(12, state.concurrency || 2));
+  let cursor = 0;
+  let completed = 0;
+  let consecutiveErrors = 0;
+
+  async function worker() {
+    while (cursor < pending.length && !signal.aborted) {
+      const tab = pending[cursor++];
+      try {
+        const subDecision = await classifyTabSubcategoryWithDecisionModel(
+          tab,
+          parentCat,
+          parentCat.children,
+          apiKey,
+          { confidenceThreshold: state.confidenceThreshold, signal }
+        );
+        Object.assign(tab.decision, {
+          predictedSubcategory: subDecision.predictedSubcategory,
+          finalSubcategory: subDecision.finalSubcategory,
+          subcategoryConfidence: subDecision.subcategoryConfidence,
+          subTopCandidates: subDecision.subTopCandidates,
+          subNeedsReview: subDecision.subNeedsReview,
+          subManualOverride: false
+        });
+        state.totalInputTokens += subDecision.inputTokens || 0;
+        consecutiveErrors = 0;
+        completed += 1;
+        if (state.splitProgress) state.splitProgress.done += 1;
+
+        syncDuplicateDecisions();
+        if (completed % 5 === 0) await saveSession();
+        renderStatsAndProgress();
+        if (completed % 3 === 0 || cursor >= pending.length) {
+          renderCategoryNav();
+          renderTabsList();
+        }
+      } catch (err) {
+        if (err.name === "AbortError") break;
+        if (err.status === 401 || err.status === 403) {
+          onFatal(`Gemini API Key 认证失败：${err.message}`);
+          state.abortController.abort();
+          break;
+        }
+        consecutiveErrors += 1;
+        Object.assign(tab.decision, {
+          predictedSubcategory: "other",
+          finalSubcategory: "other",
+          subcategoryConfidence: 0,
+          subTopCandidates: [],
+          subNeedsReview: true,
+          subManualOverride: false
+        });
+        if (state.splitProgress) state.splitProgress.done += 1;
+        syncDuplicateDecisions();
+        renderStatsAndProgress();
+        if (consecutiveErrors >= 5) {
+          onFatal(`二级细分连续 5 次失败，已自动暂停：${err.message}`);
+          state.abortController.abort();
+          break;
+        }
+      }
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, pending.length) }, () => worker())
+  );
+}
+
+async function runSubcategoryGenerativeBatchLoop(parentCat, pending, signal, onFatal) {
+  const pid = state.providerId;
+  const preset = PROVIDER_PRESETS[pid];
+  const cfg = getCurrentProviderConfig();
+  const batchSize = preset.batchSize || 20;
+
+  const batches = [];
+  for (let i = 0; i < pending.length; i += batchSize) {
+    batches.push(pending.slice(i, i + batchSize));
+  }
+
+  const maxConc =
+    pid === "local_codex" || pid === "chrome_builtin"
+      ? 1
+      : Math.max(1, Math.min(5, state.concurrency || 2));
+
+  let cursor = 0;
+  let consecutiveErrors = 0;
+
+  async function worker() {
+    while (cursor < batches.length && !signal.aborted) {
+      const batch = batches[cursor++];
+      try {
+        const subDecisions = await classifySubcategoryBatchWithGenerativeProvider(
+          batch,
+          parentCat,
+          parentCat.children,
+          cfg,
+          { confidenceThreshold: state.confidenceThreshold, signal }
+        );
+        for (let i = 0; i < batch.length; i++) {
+          const sd = subDecisions[i];
+          Object.assign(batch[i].decision, {
+            predictedSubcategory: sd.predictedSubcategory,
+            finalSubcategory: sd.finalSubcategory,
+            subcategoryConfidence: sd.subcategoryConfidence,
+            subTopCandidates: sd.subTopCandidates,
+            subNeedsReview: sd.subNeedsReview,
+            subManualOverride: false
+          });
+          state.totalInputTokens += sd.inputTokens || 0;
+        }
+        consecutiveErrors = 0;
+        if (state.splitProgress) state.splitProgress.done += batch.length;
+        syncDuplicateDecisions();
+        await saveSession();
+        renderStatsAndProgress();
+        renderCategoryNav();
+        renderTabsList();
+      } catch (err) {
+        if (err.name === "AbortError") break;
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= 3) {
+          onFatal(`二级细分批量分类连续出错，已暂停：${err.message}`);
+          state.abortController.abort();
+          break;
+        }
+      }
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(maxConc, batches.length) }, () => worker())
+  );
+}
+
+async function clearCategorySubcategories(categoryKey) {
+  const cat = getCategoryMap().get(categoryKey);
+  if (!cat || !cat.children?.length) return;
+  if (!confirm(`确定撤销「${cat.label}」的 ${cat.children.length} 个二级子目录拆分吗？（一级分类结果会完整保留）`)) {
+    return;
+  }
+  cat.children = [];
+  for (const t of state.tabs) {
+    if (t.decision?.finalCategory === cat.key) {
+      delete t.decision.predictedSubcategory;
+      delete t.decision.finalSubcategory;
+      delete t.decision.subcategoryConfidence;
+      delete t.decision.subTopCandidates;
+      delete t.decision.subNeedsReview;
+      delete t.decision.subManualOverride;
+    }
+  }
+  const parsed = parseActiveFilter(state.activeFilter);
+  if (parsed.type === "subcategory" && parsed.categoryKey === cat.key) {
+    state.activeFilter = cat.key;
+  }
+  await Promise.all([saveSettings(), saveSession()]);
+  renderStatsAndProgress();
+  renderCategoryNav();
+  renderTabsList();
+  showToast(`已撤销「${cat.label}」的二级子目录拆分`, "info");
+}
+
+/**
+ * P0-2：处理多浏览器 / 多 Chrome Profile 的 JSON / 书签 HTML 导入与跨源去重合并
+ */
+async function handleImportFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (files.length === 0) return;
+
+  const customSource = el.importSourceLabelInput.value.trim();
+  const reuseDecisions = el.optReuseImportedDecisions.checked;
+  const validCategoryKeys = new Set(state.categories.map((c) => c.key));
+
+  const incomingAll = [];
+  const errors = [];
+  let loadedFiles = 0;
+
+  for (const file of files) {
+    try {
+      const text = await file.text();
+      const sourceOverride =
+        customSource && files.length === 1
+          ? customSource
+          : customSource
+            ? `${customSource}-${file.name.replace(/\.(json|html?|txt)$/i, "").slice(0, 16)}`
+            : "";
+
+      const parsed = parseImportFileContent(file.name, text, {
+        sourceLabel: sourceOverride,
+        reuseDecisions,
+        validCategoryKeys
+      });
+      incomingAll.push(...parsed.tabs);
+      loadedFiles += 1;
+    } catch (err) {
+      errors.push(`${file.name}: ${err.message}`);
+    }
+  }
+
+  if (incomingAll.length > 0) {
+    const mergeRes = mergeTabCollections(state.tabs, incomingAll);
+    state.tabs = mergeRes.tabs;
+    state.page = 1;
+    await saveSession();
+    renderStatsAndProgress();
+    renderSourcesUi();
+    renderCategoryNav();
+    renderTabsList();
+
+    showToast(
+      `📂 成功导入 ${loadedFiles} 份文件（共 ${mergeRes.addedTotal} 条：新增唯一 ${mergeRes.newUniqueAdded} 条，跨来源合并重复 ${mergeRes.crossDuplicateCount} 条）！`,
+      errors.length > 0 ? "warning" : "success",
+      6000
+    );
+  }
+
+  if (errors.length > 0) {
+    showToast(`部分文件解析失败：${errors.join("；")}`, "error", 7000);
+  }
+}
+
 function bindEvents() {
   // 切换服务商
   el.providerSelect.addEventListener("change", async () => {
@@ -1229,7 +2103,98 @@ function bindEvents() {
     await saveSettings();
   });
 
-  // 扫描 Chrome 标签页
+  // 多浏览器 / 多 Profile 合并导入面板交互
+  el.toggleImportBtn.addEventListener("click", () => {
+    el.importSection.classList.toggle("hidden");
+    renderSourcesUi();
+  });
+
+  el.currentSourceLabelInput.addEventListener("input", async () => {
+    const label = el.currentSourceLabelInput.value.trim() || "Chrome-当前";
+    state.currentSourceLabel = label;
+    // 同步更新当前已有实时标签页的来源名
+    for (const t of state.tabs) {
+      if (!t.isExternal) {
+        t.sourceLabel = label;
+      }
+    }
+    if (state.tabs.length > 0) {
+      recomputeDuplicatesAndSources(state.tabs);
+      await saveSession();
+      renderSourcesUi();
+      renderTabsList();
+    }
+    await saveSettings();
+  });
+
+  el.chooseImportFilesBtn.addEventListener("click", () => {
+    el.importFileInput.value = "";
+    el.importFileInput.click();
+  });
+
+  el.importFileInput.addEventListener("change", async () => {
+    if (el.importFileInput.files?.length > 0) {
+      await handleImportFiles(el.importFileInput.files);
+      el.importFileInput.value = "";
+    }
+  });
+
+  el.importDropzone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    el.importDropzone.classList.add("drag-over");
+  });
+
+  el.importDropzone.addEventListener("dragleave", () => {
+    el.importDropzone.classList.remove("drag-over");
+  });
+
+  el.importDropzone.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    el.importDropzone.classList.remove("drag-over");
+    if (e.dataTransfer?.files?.length > 0) {
+      await handleImportFiles(e.dataTransfer.files);
+    }
+  });
+
+  el.sourceFilterSelect.addEventListener("change", () => {
+    state.activeSourceFilter = el.sourceFilterSelect.value;
+    state.page = 1;
+    renderCategoryNav();
+    renderTabsList();
+  });
+
+  // 大分类二级子目录裂变按钮
+  el.splitCategoryBtn.addEventListener("click", async () => {
+    const catKey = el.splitCategoryBtn.dataset.categoryKey;
+    if (!catKey) return;
+    const cat = getCategoryMap().get(catKey);
+    if (!cat) return;
+
+    const hasChildren = Array.isArray(cat.children) && cat.children.length > 0;
+    const validSubKeys = new Set((cat.children || []).map((s) => s.key));
+    const uniqueInCat = getUniqueTabs().filter((t) => t.decision?.finalCategory === cat.key);
+    const unsplitCount = hasChildren
+      ? uniqueInCat.filter((t) => !t.decision?.finalSubcategory || !validSubKeys.has(t.decision.finalSubcategory)).length
+      : uniqueInCat.length;
+
+    if (hasChildren && unsplitCount === 0) {
+      if (!confirm(`「${cat.label}」已有 ${cat.children.length} 个二级子目录，确定重新生成子目录并重跑本大类细分吗？`)) {
+        return;
+      }
+      await runSubcategorySplit(catKey, { forceRegenerate: true });
+    } else {
+      await runSubcategorySplit(catKey, { forceRegenerate: false });
+    }
+  });
+
+  el.clearSubcategoriesBtn.addEventListener("click", async () => {
+    const catKey = el.clearSubcategoriesBtn.dataset.categoryKey;
+    if (catKey) {
+      await clearCategorySubcategories(catKey);
+    }
+  });
+
+  // 扫描 Chrome 标签页（保留已导入的其他浏览器记录并自动跨来源去重）
   el.scanBtn.addEventListener("click", async () => {
     el.scanBtn.disabled = true;
     try {
@@ -1239,8 +2204,11 @@ function bindEvents() {
           prevByUrl.set(old.cleanUrl, old.decision);
         }
       }
+      const preservedExternal = state.tabs.filter((t) => t.isExternal);
 
-      const scan = await scanAllChromeTabs();
+      const scan = await scanAllChromeTabs({
+        sourceLabel: state.currentSourceLabel || "Chrome-当前"
+      });
       let reusedCount = 0;
       for (const t of scan.tabs) {
         if (prevByUrl.has(t.cleanUrl)) {
@@ -1249,7 +2217,8 @@ function bindEvents() {
         }
       }
 
-      state.tabs = scan.tabs;
+      state.tabs = [...scan.tabs, ...preservedExternal];
+      const mergedStats = recomputeDuplicatesAndSources(state.tabs);
       state.scannedAt = scan.scannedAt;
       state.windowCount = scan.windowCount;
       state.activeFilter = "__all__";
@@ -1257,15 +2226,20 @@ function bindEvents() {
 
       await saveSession();
       renderStatsAndProgress();
+      renderSourcesUi();
       renderCategoryNav();
       renderTabsList();
 
+      const externalHint =
+        preservedExternal.length > 0
+          ? `，并保留已合并的 ${preservedExternal.length} 条外部来源记录（合并后唯一 ${mergedStats.uniqueCount} 个）`
+          : "";
       showToast(
         `扫描完成：共 ${scan.windowCount} 个窗口、${scan.totalScanned} 个标签页（去重后 ${scan.uniqueCount} 个${
           reusedCount > 0 ? `，自动复用 ${reusedCount} 条历史分类` : ""
-        }）。`,
+        }${externalHint}）。`,
         "success",
-        4800
+        5200
       );
     } catch (err) {
       showToast(`扫描失败：${err.message}`, "error");
@@ -1308,7 +2282,7 @@ function bindEvents() {
 
   el.copyWebGeminiPromptBtn.addEventListener("click", async () => {
     if (state.tabs.length === 0) {
-      showToast("请先点击「扫描全部 Chrome 窗口标签页」", "warning");
+      showToast("请先扫描标签页或导入书签文件", "warning");
       return;
     }
     const prompt = buildTaxonomyPrompt(getUniqueTabs());
@@ -1349,7 +2323,8 @@ function bindEvents() {
       key: `custom_${Date.now().toString(36)}`,
       label: "新分类",
       color: TAB_GROUP_COLORS[state.categories.length % TAB_GROUP_COLORS.length],
-      description: "请描述该分类涵盖的网站类型与主题特征。"
+      description: "请描述该分类涵盖的网站类型与主题特征。",
+      children: []
     };
     if (otherIdx >= 0) state.categories.splice(otherIdx, 0, newItem);
     else state.categories.push(newItem);
@@ -1357,11 +2332,12 @@ function bindEvents() {
   });
 
   el.resetCategoriesBtn.addEventListener("click", async () => {
-    state.categories = structuredClone(DEFAULT_CATEGORIES);
+    state.categories = normalizeCategories(structuredClone(DEFAULT_CATEGORIES));
     await saveSettings();
     renderCategoriesEditor();
     renderStatsAndProgress();
     renderCategoryNav();
+    renderTabsList();
     showToast("已恢复默认分类目录", "info");
   });
 
@@ -1390,14 +2366,16 @@ function bindEvents() {
   });
 
   el.clearCacheBtn.addEventListener("click", async () => {
-    if (!confirm("确定清空工作台缓存？（不会删除你的 API Key、分类目录或浏览器标签页）")) return;
+    if (!confirm("确定清空工作台缓存（含已扫描与外部导入记录）？（不会删除你的 API Key、分类目录或浏览器标签页）")) return;
     state.tabs = [];
     state.scannedAt = null;
     state.windowCount = 0;
     state.totalInputTokens = 0;
     state.activeFilter = "__all__";
+    state.activeSourceFilter = "__all__";
     await chrome.storage.local.remove(STORAGE_KEYS.SESSION);
     renderStatsAndProgress();
+    renderSourcesUi();
     renderCategoryNav();
     renderTabsList();
     showToast("工作台缓存已清空", "info");
@@ -1441,10 +2419,12 @@ function bindEvents() {
       const res = await saveToChromeBookmarks(state.tabs, state.categories, {
         parentId: el.bookmarkParentSelect.value,
         rootFolderName: el.rootFolderNameInput.value,
-        deduplicate: el.optDedup.checked
+        deduplicate: el.optDedup.checked,
+        includeSourceTag: shouldIncludeSourcePrefix()
       });
+      const subText = res.createdSubFolders > 0 ? `、${res.createdSubFolders} 个二级子目录` : "";
       showToast(
-        `🔖 已创建书签文件夹「${res.rootFolderTitle}」：共 ${res.createdFolders} 个子目录、${res.createdBookmarks} 条书签！`,
+        `🔖 已创建书签文件夹「${res.rootFolderTitle}」：共 ${res.createdFolders} 个一级目录${subText}、${res.createdBookmarks} 条书签！`,
         "success",
         6500
       );
@@ -1461,8 +2441,9 @@ function bindEvents() {
       const res = await applyChromeTabGroups(state.tabs, state.categories, {
         collapseGroups: el.optCollapseGroups.checked
       });
+      const extNote = res.skippedExternal > 0 ? `（已自动跳过 ${res.skippedExternal} 条外部导入记录）` : "";
       showToast(
-        `🎨 分组完成：已将 ${res.groupedTabsCount} 个标签页归入 ${res.createdGroupsCount} 个彩色标签组！`,
+        `🎨 分组完成：已将 ${res.groupedTabsCount} 个标签页归入 ${res.createdGroupsCount} 个彩色标签组${extNote}！`,
         "success",
         5500
       );
@@ -1475,22 +2456,25 @@ function bindEvents() {
 
   el.exportHtmlBtn.addEventListener("click", () => {
     const html = buildNetscapeBookmarkHtml(state.tabs, state.categories, {
-      deduplicate: el.optDedup.checked
+      deduplicate: el.optDedup.checked,
+      rootFolderName: el.rootFolderNameInput.value,
+      includeSourceTag: shouldIncludeSourcePrefix()
     });
     downloadTextFile(
-      `chrome_bookmarks_gemini_${new Date().toISOString().slice(0, 10)}.html`,
+      `tabprism_bookmarks_${new Date().toISOString().slice(0, 10)}.html`,
       html,
       "text/html;charset=utf-8"
     );
-    showToast("已导出标准书签 HTML，可直接导入任意浏览器！", "success");
+    showToast("已导出标准书签 HTML（含多级目录树），可直接导入任意浏览器！", "success");
   });
 
   el.exportMdBtn.addEventListener("click", () => {
     const md = buildMarkdownReport(state.tabs, state.categories, {
-      deduplicate: el.optDedup.checked
+      deduplicate: el.optDedup.checked,
+      includeSourceTag: shouldIncludeSourcePrefix()
     });
     downloadTextFile(
-      `chrome_tabs_report_${new Date().toISOString().slice(0, 10)}.md`,
+      `tabprism_report_${new Date().toISOString().slice(0, 10)}.md`,
       md,
       "text/markdown;charset=utf-8"
     );
@@ -1498,37 +2482,49 @@ function bindEvents() {
   });
 
   el.exportJsonBtn.addEventListener("click", () => {
+    const sourceStats = getSourceStats(state.tabs);
+    const safeSourceSlug = (state.currentSourceLabel || "chrome")
+      .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "_")
+      .slice(0, 24);
     const payload = {
+      version: "2.1.0",
       exportedAt: new Date().toISOString(),
+      sourceLabel: state.currentSourceLabel || "Chrome-当前",
+      sources: sourceStats.map((s) => s.label),
       provider: state.providerId,
       classifyEngine: state.classifyEngine,
       categories: state.categories,
       tabs: state.tabs
     };
     downloadTextFile(
-      `chrome_tabs_backup_${new Date().toISOString().slice(0, 10)}.json`,
+      `tabprism_${safeSourceSlug}_${new Date().toISOString().slice(0, 10)}.json`,
       JSON.stringify(payload, null, 2),
       "application/json;charset=utf-8"
     );
-    showToast("已导出完整 JSON 备份", "success");
+    showToast("已导出完整 JSON 备份（可直接导入另一浏览器合并整理）", "success");
   });
 
   el.closeDuplicatesBtn.addEventListener("click", async () => {
-    const dupCount = state.tabs.filter((t) => t.isDuplicate && !t.pinned).length;
+    const dupCount = state.tabs.filter(
+      (t) => !t.isExternal && t.chromeTabId != null && t.isDuplicate && !t.pinned
+    ).length;
     if (dupCount === 0) return;
     if (
       !confirm(
-        `确认仅关闭 ${dupCount} 个完全重复的副本标签页吗？\n\n每个网址都会保留 1 个主标签页，且不会关闭任何固定（Pinned）标签页。`
+        `确认仅关闭当前浏览器中 ${dupCount} 个完全重复的副本标签页吗？\n\n每个网址都会保留 1 个主标签页，且不会关闭任何固定（Pinned）标签页或影响外部导入记录。`
       )
     ) {
       return;
     }
     try {
       const closed = await closeDuplicateTabs(state.tabs);
-      state.tabs = state.tabs.filter((t) => !t.isDuplicate || t.pinned);
-      for (const t of state.tabs) t.duplicateCount = 1;
+      state.tabs = state.tabs.filter(
+        (t) => !(!t.isExternal && t.chromeTabId != null && t.isDuplicate && !t.pinned)
+      );
+      recomputeDuplicatesAndSources(state.tabs);
       await saveSession();
       renderStatsAndProgress();
+      renderSourcesUi();
       renderCategoryNav();
       renderTabsList();
       showToast(`🧹 已安全关闭 ${closed} 个重复标签页，所有主页面均完好保留！`, "success");
@@ -1542,6 +2538,7 @@ async function init() {
   await loadState();
   bindEvents();
   renderStatsAndProgress();
+  renderSourcesUi();
   renderCategoryNav();
   renderTabsList();
 }

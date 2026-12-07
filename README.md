@@ -24,18 +24,19 @@
 
 **TabPrism** 采用「两阶段 + 判别式决策模型」架构，零构建依赖、零隐私上传第三方服务器、绝不误删你的任何标签页：
 
-1. **全窗口只读扫描**：一秒采集所有 Chrome 窗口的全部标签页，自动去除 `utm_*`/`spm` 等跟踪参数并识别重复页面，**不唤醒休眠页、不关闭任何页面**。
+1. **全窗口只读扫描 + 多浏览器合并导入**：一秒采集所有 Chrome 窗口的全部标签页，并支持一次性拖入多份 **TabPrism JSON 备份** 或 **标准书签 HTML**（Chrome / Edge / Firefox / Safari），自动去除 `utm_*`/`spm` 等跟踪参数、跨来源去重并标注来源标签（如 `[Chrome-工作]` / `[Edge-个人]`），**不唤醒休眠页、不关闭任何页面**。
 2. **智能目录规划（阶段一）**：内置默认目录编辑器，并支持用免费生成模型（如 `gemini-4-hydrogen` / `gemini-3.8-flash`）、DeepSeek V4、本地 Codex CLI 或网页版 Gemini 剪贴板一键定制你的专属书签目录树。
-3. **校准概率精准归类（阶段二）**：首选调用 Google **Gemini Decisions API (`gemini-decision-1`)**，单次并行评估 3 项指标（输出 0 token，免费层每天 **10,000 次**）：
+3. **校准概率精准归类 + 大分类自动二级裂变（阶段二）**：首选调用 Google **Gemini Decisions API (`gemini-decision-1`)**，单次并行评估 3 项指标（输出 0 token，免费层每天 **10,000 次**）：
    - `choice`：主题分类 + 每个分类的校准概率与 `confidence`
    - `score`：0–3 长期收藏价值评分（核心资产 / 值得收藏 / 短期参考 / 临时页）
    - `noul`：实质内容判别（识别登录页、空白页、404 等）
    - 置信度低于阈值自动分流至 **「⚠️ 待人工确认」**，并提供 Top-2 候选一键归类。
-4. **一键整理回写（零丢失）**：
-   - 一键保存到 Chrome 书签（新建独立带日期根文件夹，绝不覆盖旧书签）
+   - **大分类一键裂变二级子目录（v2.1 新增）**：当某一级分类超过阈值（默认 > 50 个唯一网页）时自动提示「✨ 自动拆分二级子目录」，仅对该大类生成 4–8 个互斥子目录并定向重跑细分（支持暂停续跑与单条手动微调）。
+4. **一键整理回写（零丢失，支持三级书签树）**：
+   - 一键保存到 Chrome 书签（新建独立带日期根文件夹，自动输出 `根目录 → 一级目录 → 二级子目录` 三级树，绝不覆盖旧书签）
    - 一键按分类生成 Chrome 彩色标签页分组（Tab Groups）
-   - 一键导出标准 Netscape 书签 HTML / Markdown 梳理报告 / JSON 备份
-   - 可选仅关闭完全重复的副本标签页（每个网址保留 1 个主页面）
+   - 一键导出标准 Netscape 书签 HTML（含三级嵌套目录与可选来源标签）/ Markdown 梳理报告 / JSON 备份
+   - 可选仅关闭当前浏览器中完全重复的副本标签页（每个网址保留 1 个主页面）
 
 ---
 
@@ -43,8 +44,8 @@
 
 | 引擎 | 免费额度 / 成本 | 自动识别 Key 前缀 | 推荐用途 |
 |---|---|---|---|
-| **Google Gemini (`gemini-decision-1`)** | 免费层 **10,000 次/天**（200 RPM，输出 0 token） | `AIza...` | **阶段二批量分类（最强首选）** |
-| **Google Gemini 免费生成模型** | 未绑计费卡项目免费：`gemini-4-hydrogen` / `gemini-3.8-flash` / `gemini-3.5-flash-lite` | `AIza...` | 阶段一自动定制目录 |
+| **Google Gemini (`gemini-decision-1`)** | 免费层 **10,000 次/天**（200 RPM，输出 0 token） | `AIza...` | **阶段二批量分类 & 二级细分（最强首选）** |
+| **Google Gemini 免费生成模型** | 未绑计费卡项目免费：`gemini-4-hydrogen` / `gemini-3.8-flash` / `gemini-3.5-flash-lite` | `AIza...` | 阶段一自动定制目录 & 规划二级子目录 |
 | **DeepSeek 官方 API** | `deepseek-flash`（V4.1）/ `deepseek-v4-pro`，极低成本、国内直连 | `sk-...` | 阶段一定目录 & 每批 25 页打包分类 |
 | **本地 Codex CLI 桥接** | **免额外 API 费**（复用本机 Codex CLI 账号） | 无需 Key | 通过本仓库 `local-codex-bridge` 本地只读桥接 |
 | **Groq 官方免费 API** | 每日数千次免费额度，极速推理 | `gsk_...` | 免费目录规划 & 批量分类 |
@@ -58,12 +59,12 @@
 ## 快速安装（30 秒）
 
 ```bash
-git clone https://github.com/<your-username>/tabprism.git
+git clone https://github.com/muskioioioioioio/webss.git
 ```
 
 1. 在 Chrome 地址栏输入 `chrome://extensions/` 并回车。
 2. 开启右上角 **「开发者模式」**。
-3. 点击 **「加载已解压的扩展程序」**，选择 `tabprism` 文件夹。
+3. 点击 **「加载已解压的扩展程序」**，选择 `webss` 文件夹。
 4. 点击工具栏中的 **TabPrism** 棱镜图标，打开全屏工作台即可开始使用。
 
 ---
@@ -82,27 +83,38 @@ git clone https://github.com/<your-username>/tabprism.git
 
 ---
 
+## 运行核心单元测试（零依赖）
+
+```bash
+node --test tests/*.test.mjs
+```
+
+---
+
 ## 目录结构
 
 ```text
-tabprism/
-├── manifest.json                 # Chrome Extension Manifest V3 配置
+webss/
+├── manifest.json                 # Chrome Extension Manifest V3 配置 (v2.1.0)
 ├── background.js                 # 点击图标打开/聚焦全屏工作台
 ├── dashboard.html                # 全屏工作台界面（严格遵守 MV3 CSP）
 ├── styles.css                    # 暗色现代 UI 样式
-├── assets/logo.png               # 项目主 Logo (256x256)
+├── PRD.md                        # 产品需求文档与迭代路线图
+├── assets/logo.png               # 项目主 Logo
 ├── icons/                        # 16 / 48 / 128 透明圆角 PNG 图标
 ├── js/
-│   ├── app.js                    # 主控制器（状态持久化、断点续跑、并发池）
-│   ├── categories.js             # 默认分类树与目录规范化
-│   ├── decisions-api.js          # Google Gemini Decisions API (gemini-decision-1) 客户端
-│   ├── llm-providers.js          # 多服务商自动识别、实时探测推荐与批量打包分类
+│   ├── app.js                    # 主控制器（状态持久化、断点续跑、并发池、二级裂变）
+│   ├── categories.js             # 默认分类树、一级与二级子目录规范化
+│   ├── decisions-api.js          # Google Gemini Decisions API (gemini-decision-1) 一级/二级决策客户端
+│   ├── llm-providers.js          # 多服务商自动识别、目录/二级子目录生成与批量分类
 │   ├── scanner.js                # 全窗口标签页只读扫描与 URL 规范化去重
-│   └── organizer.js              # Chrome 书签写入、Tab Groups 分组与 HTML/MD/JSON 导出
-└── local-codex-bridge/           # 本地 Codex CLI 只读安全桥接服务
-    ├── codex-bridge.mjs
-    ├── start-codex-bridge.bat
-    └── start-codex-bridge.sh
+│   ├── importer.js               # 多浏览器 / 多 Profile JSON & Netscape HTML 解析与跨源去重合并
+│   └── organizer.js              # 三级 Chrome 书签树写入、Tab Groups 分组与 HTML/MD/JSON 导出
+├── local-codex-bridge/           # 本地 Codex CLI 只读安全桥接服务
+│   ├── codex-bridge.mjs
+│   ├── start-codex-bridge.bat
+│   └── start-codex-bridge.sh
+└── tests/                        # Node.js 零依赖自动化单测（覆盖三级树、合并导入、CSP 校验）
 ```
 
 ## License
