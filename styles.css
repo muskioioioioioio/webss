@@ -898,3 +898,210 @@ textarea:focus {
   flex-direction: column;
   gap: 10px;
 }
+
+/* v2.1 多浏览器 / 多 Profile 合并导入面板 */
+.import-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+@media (max-width: 780px) {
+  .import-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.import-dropzone {
+  border: 1.5px dashed var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  background: rgba(25, 35, 61, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.import-dropzone.drag-over {
+  border-color: var(--primary);
+  background: rgba(79, 140, 255, 0.14);
+}
+
+.import-dropzone-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.import-dropzone-text strong {
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.sources-summary-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.source-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(79, 140, 255, 0.14);
+  border: 1px solid rgba(79, 140, 255, 0.35);
+  color: #dbeafe;
+  font-size: 12px;
+}
+
+.source-pill.external {
+  background: rgba(168, 85, 247, 0.14);
+  border-color: rgba(168, 85, 247, 0.4);
+  color: #f3e8ff;
+}
+
+.source-pill-remove {
+  background: none;
+  border: none;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.source-pill-remove:hover {
+  opacity: 1;
+  color: #fca5a5;
+}
+
+/* v2.1 二级子目录嵌套导航与大分类裂变 */
+.nav-sub-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 6px 14px;
+  padding-left: 8px;
+  border-left: 1.5px solid var(--border);
+}
+
+.nav-sub-item {
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 7px;
+  padding: 5px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  font-size: 12px;
+}
+
+.nav-sub-item:hover {
+  background: var(--bg-elevated);
+  color: var(--text);
+}
+
+.nav-sub-item.active {
+  background: rgba(168, 85, 247, 0.18);
+  border-color: rgba(168, 85, 247, 0.5);
+  color: #fff;
+  font-weight: 600;
+}
+
+.nav-split-tag {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  flex-shrink: 0;
+}
+
+.btn-split-highlight {
+  background: linear-gradient(135deg, #7c3aed, #4f8cff);
+  color: #fff;
+  border-color: rgba(168, 85, 247, 0.65);
+  box-shadow: 0 0 14px rgba(124, 58, 237, 0.32);
+}
+
+.btn-split-highlight:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.split-banner {
+  background: rgba(124, 58, 237, 0.1);
+  border: 1px solid rgba(168, 85, 247, 0.35);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.split-banner-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.split-banner-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #e9d5ff;
+}
+
+.split-banner-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sub-chip {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.sub-chip:hover,
+.sub-chip.active {
+  border-color: var(--purple);
+  background: rgba(168, 85, 247, 0.22);
+  color: #fff;
+}
+
+.mini-badge.source-badge {
+  background: rgba(168, 85, 247, 0.16);
+  color: #d8b4fe;
+  border: 1px solid rgba(168, 85, 247, 0.3);
+}
+
+.mini-badge.subcat-badge {
+  background: rgba(79, 140, 255, 0.16);
+  color: #bfdbfe;
+  border: 1px solid rgba(79, 140, 255, 0.3);
+}

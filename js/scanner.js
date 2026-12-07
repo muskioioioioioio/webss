@@ -66,8 +66,9 @@ export function isSystemOrInternalUrl(url) {
 /**
  * 扫描当前 Chrome 所有窗口中的全部标签页
  */
-export async function scanAllChromeTabs({ includeInternal = false } = {}) {
+export async function scanAllChromeTabs({ includeInternal = false, sourceLabel = "Chrome-当前" } = {}) {
   const selfUrl = chrome.runtime.getURL("dashboard.html");
+  const cleanSource = String(sourceLabel || "Chrome-当前").trim() || "Chrome-当前";
 
   const [rawTabs, rawGroups] = await Promise.all([
     chrome.tabs.query({}),
@@ -125,6 +126,9 @@ export async function scanAllChromeTabs({ includeInternal = false } = {}) {
       existingGroupId: t.groupId ?? -1,
       existingGroupTitle: groupInfo?.title || "",
       existingGroupColor: groupInfo?.color || "",
+      sourceLabel: cleanSource,
+      sources: [cleanSource],
+      isExternal: false,
       isDuplicate: false,
       duplicateOfId: null,
       duplicateCount: 1,
@@ -151,6 +155,7 @@ export async function scanAllChromeTabs({ includeInternal = false } = {}) {
 
   return {
     scannedAt: new Date().toISOString(),
+    sourceLabel: cleanSource,
     windowCount: windowCounter,
     totalScanned: scannedTabs.length,
     uniqueCount: scannedTabs.length - duplicateTabCount,

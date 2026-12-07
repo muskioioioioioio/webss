@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "TabPrism — AI 标签页棱镜整理器",
-  "version": "2.0.0",
-  "description": "将混乱的数百个 Chrome 标签页通过 Google Gemini Decision 1 (gemini-decision-1)、DeepSeek V4、本地 Codex CLI 或免费模型折射为清晰的分类书签与彩色标签组。",
+  "version": "2.1.0",
+  "description": "将混乱的数百上千个浏览器标签页通过 Gemini Decision 1、DeepSeek V4、本地 Codex CLI 或免费模型折射为多级分类书签与彩色标签组，支持大分类二级裂变与多浏览器合并整理。",
   "permissions": [
     "tabs",
     "tabGroups",

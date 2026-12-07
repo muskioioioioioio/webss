@@ -87,8 +87,61 @@ export const TAB_GROUP_COLORS = [
   "grey"
 ];
 
+export const SUBCATEGORY_SPLIT_RECOMMENDED_THRESHOLD = 50;
+export const SUBCATEGORY_SPLIT_MIN_TABS = 6;
+
 /**
- * 清洗并校验分类列表，保证 key 合法唯一且包含 other 兜底项
+ * 清洗并校验某个一级分类下的二级子目录列表，保证 key 合法唯一且包含 other 兜底项
+ */
+export function normalizeSubcategories(subcategories, parentLabel = "") {
+  const seen = new Set();
+  const result = [];
+
+  for (let i = 0; i < (subcategories || []).length; i++) {
+    const raw = subcategories[i];
+    if (!raw || typeof raw !== "object") continue;
+    const label = String(raw.label || "").trim();
+    const description = String(raw.description || "").trim();
+    if (!label) continue;
+
+    let key = String(raw.key || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 48);
+
+    if (!key) {
+      key = `sub_${String(i + 1).padStart(2, "0")}`;
+    }
+    let uniqueKey = key;
+    let suffix = 2;
+    while (seen.has(uniqueKey)) {
+      uniqueKey = `${key}_${suffix++}`.slice(0, 60);
+    }
+    seen.add(uniqueKey);
+
+    result.push({
+      key: uniqueKey,
+      label,
+      description: description || `${parentLabel ? `${parentLabel}下的` : ""}${label}相关网页。`
+    });
+  }
+
+  // 确保二级子目录也存在显式 other 兜底项
+  if (!seen.has("other")) {
+    result.push({
+      key: "other",
+      label: "其他 / 综合",
+      description: `属于${parentLabel || "该大类"}但无法明确归入以上细分方向的网页。`
+    });
+  }
+
+  return result;
+}
+
+/**
+ * 清洗并校验分类列表，保证 key 合法唯一、包含 other 兜底项，并保留合法的二级子目录 children
  */
 export function normalizeCategories(categories) {
   const seen = new Set();
@@ -96,6 +149,7 @@ export function normalizeCategories(categories) {
 
   for (let i = 0; i < categories.length; i++) {
     const raw = categories[i];
+    if (!raw || typeof raw !== "object") continue;
     const label = String(raw.label || "").trim();
     const description = String(raw.description || "").trim();
     if (!label) continue;
@@ -121,11 +175,17 @@ export function normalizeCategories(categories) {
       ? raw.color
       : TAB_GROUP_COLORS[result.length % TAB_GROUP_COLORS.length];
 
+    const children =
+      uniqueKey !== "other" && Array.isArray(raw.children) && raw.children.length > 0
+        ? normalizeSubcategories(raw.children, label)
+        : [];
+
     result.push({
       key: uniqueKey,
       label,
       color,
-      description: description || `${label}相关的网页与资源。`
+      description: description || `${label}相关的网页与资源。`,
+      children
     });
   }
 
@@ -135,7 +195,8 @@ export function normalizeCategories(categories) {
       key: "other",
       label: "其他 / 暂未归类",
       color: "grey",
-      description: "无法归入以上任何明确主题的网页，或信息过于模糊、通用页面。"
+      description: "无法归入以上任何明确主题的网页，或信息过于模糊、通用页面。",
+      children: []
     });
   }
 

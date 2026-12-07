@@ -13,9 +13,9 @@
       <div class="brand">
         <img src="icons/icon48.png" alt="TabPrism" class="brand-icon" />
         <div>
-          <h1>TabPrism <span class="ver-tag">v2.0</span></h1>
+          <h1>TabPrism <span class="ver-tag">v2.1</span></h1>
           <p class="subtitle">
-            把几百个杂乱标签页折射为清晰分类 · 支持 <code>gemini-decision-1</code> · <code>gemini-4-hydrogen</code> · DeepSeek V4 · 本地 Codex CLI · 网页版 Gemini 协作
+            把几百上千个杂乱标签页折射为清晰多级分类 · 支持 <code>gemini-decision-1</code> · DeepSeek V4 · 本地 Codex CLI · 多浏览器合并 · 大分类二级裂变
           </p>
         </div>
       </div>
@@ -131,8 +131,11 @@
           <button type="button" id="suggestCatsBtn" class="btn btn-secondary" disabled>
             ✨ AI 自动定制分类目录
           </button>
+          <button type="button" id="toggleImportBtn" class="btn btn-secondary btn-sm">
+            📂 多浏览器 / 多 Profile 合并导入 ▾
+          </button>
           <button type="button" id="toggleWebGeminiBtn" class="btn btn-ghost btn-sm">
-            📋 网页版 / 右上角 Ask Gemini 零 Key 协作 ▾
+            📋 网页版 / Ask Gemini 协作 ▾
           </button>
         </div>
       </div>
@@ -195,6 +198,57 @@
           </button>
         </div>
       </div>
+    </section>
+
+    <!-- 可折叠：多浏览器 / 多 Chrome Profile 合并导入面板 -->
+    <section id="importSection" class="card collapsible hidden">
+      <div class="card-header">
+        <div>
+          <h2>📂 多浏览器 / 多 Chrome Profile 合并导入</h2>
+          <p class="micro-hint">
+            支持一次性选择或拖入多份 <strong>TabPrism JSON 备份</strong> 或 <strong>标准浏览器书签 HTML</strong>（Chrome / Edge / Firefox / Safari），自动跨浏览器规范化去重并标注来源标签，统一分类后输出总书签库。
+          </p>
+        </div>
+        <label class="checkbox-label">
+          <input type="checkbox" id="optReuseImportedDecisions" checked />
+          <span>复用 JSON 中兼容的已有分类</span>
+        </label>
+      </div>
+
+      <div class="import-grid">
+        <div class="field-row compact">
+          <label for="currentSourceLabelInput">当前浏览器来源标签（扫描与导出 JSON 时自动标记）</label>
+          <input
+            type="text"
+            id="currentSourceLabelInput"
+            placeholder="例如：Chrome-当前 / Chrome-工作"
+            value="Chrome-当前"
+          />
+        </div>
+        <div class="field-row compact">
+          <label for="importSourceLabelInput">本次导入文件的来源标签（留空则按每个文件名自动识别）</label>
+          <input
+            type="text"
+            id="importSourceLabelInput"
+            placeholder="例如：Edge-个人 / Chrome-家里（多文件建议留空自动识别）"
+          />
+        </div>
+      </div>
+
+      <div id="importDropzone" class="import-dropzone">
+        <div class="import-dropzone-text">
+          <strong>拖拽多份 .json / .html 书签文件到这里，或点击右侧选择文件</strong>
+          <span class="micro-hint">支持同时合并多个 Chrome Profile、Edge、Firefox 导出的标签页与书签，绝不影响本地原文件</span>
+        </div>
+        <div class="btn-inline-group">
+          <input type="file" id="importFileInput" class="hidden" multiple accept=".json,.html,.htm" />
+          <button type="button" id="chooseImportFilesBtn" class="btn btn-primary btn-sm">
+            ＋ 选择 JSON / 书签 HTML 文件
+          </button>
+        </div>
+      </div>
+
+      <div id="sourcesSummaryBar" class="sources-summary-bar hidden"></div>
     </section>
 
     <!-- 可折叠：网页版 Gemini / 右上角 Ask Gemini 零风控剪贴板协作面板 -->
@@ -264,6 +318,10 @@
             <input type="checkbox" id="optCollapseGroups" />
             <span>创建标签页分组后自动折叠</span>
           </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="optSourcePrefix" checked />
+            <span>多浏览器合并时标注来源标签</span>
+          </label>
           <select id="bookmarkParentSelect" title="书签保存位置">
             <option value="1" selected>保存到：书签栏</option>
             <option value="2">保存到：其他书签</option>
@@ -302,9 +360,9 @@
     <!-- 主结果工作区：左侧分类树 + 右侧标签页明细 -->
     <main class="workspace">
       <aside class="sidebar card">
-        <div class="sidebar-title">分类视图</div>
+        <div class="sidebar-title">分类视图（支持二级子目录）</div>
         <div id="categoryNav" class="category-nav">
-          <div class="empty-nav">请先点击「扫描全部 Chrome 窗口标签页」</div>
+          <div class="empty-nav">请先扫描标签页或导入多浏览器书签</div>
         </div>
       </aside>
 
@@ -313,14 +371,23 @@
           <div class="toolbar-left">
             <h3 id="currentFilterTitle">全部标签页</h3>
             <span id="currentFilterCount" class="count-badge">0</span>
+            <button type="button" id="splitCategoryBtn" class="btn btn-secondary btn-sm hidden">
+              ✨ 自动拆分二级子目录
+            </button>
+            <button type="button" id="clearSubcategoriesBtn" class="btn btn-ghost btn-sm hidden">
+              ✕ 撤销二级拆分
+            </button>
           </div>
 
           <div class="toolbar-right">
+            <select id="sourceFilterSelect" class="hidden" title="按浏览器来源筛选">
+              <option value="__all__">全部来源</option>
+            </select>
             <input
               type="search"
               id="searchInput"
               class="search-input"
-              placeholder="搜索标题、域名或网址..."
+              placeholder="搜索标题、域名、网址或来源..."
             />
             <select id="sortSelect">
               <option value="value_desc" selected>按留存价值降序</option>
@@ -334,13 +401,15 @@
           </div>
         </div>
 
+        <div id="splitBanner" class="split-banner hidden"></div>
+
         <div id="tabsList" class="tabs-list">
           <div class="empty-state">
             <div class="empty-emoji">🗂️</div>
             <h3>准备就绪</h3>
             <p>
-              点击左上角 <strong>「扫描全部 Chrome 窗口标签页」</strong>，支持用
-              <code>gemini-decision-1</code>、DeepSeek、本地 Codex CLI、免费模型或网页版 Gemini 协作完成全量整理。
+              点击左上角 <strong>「扫描全部 Chrome 窗口标签页」</strong> 或 <strong>「多浏览器合并导入」</strong>，支持用
+              <code>gemini-decision-1</code>、DeepSeek、本地 Codex CLI、免费模型或网页版 Gemini 完成全量多级整理。
             </p>
           </div>
         </div>
