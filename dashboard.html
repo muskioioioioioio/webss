@@ -1,492 +1,517 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TabPrism — AI 标签页棱镜整理器</title>
+  <meta name="description" content="TabPrism — Linear × macOS 极简风格 AI 标签页整理工作台与灵动岛控制中心" />
+  <title>TabPrism</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body>
-  <div class="app-shell">
-    <!-- 顶部栏 -->
-    <header class="topbar">
-      <div class="brand">
-        <img src="icons/icon48.png" alt="TabPrism" class="brand-icon" />
-        <div>
-          <h1>TabPrism <span class="ver-tag">v2.2</span></h1>
-          <p class="subtitle">
-            AI 分类架构师多轮共创 + <code>gemini-decision-1</code> 精准执行 · 支持免费 Gemini 4 · DeepSeek V4 · 本地 Codex CLI · 多浏览器合并 · 大分类二级裂变
-          </p>
-        </div>
+<body class="mac-root">
+  <!-- 灵动岛展开遮罩（双向平滑淡入淡出） -->
+  <div id="islandBackdrop" class="island-backdrop" aria-hidden="true"></div>
+
+  <!-- 悬浮灵动岛控制中心（收起态紧凑胶囊 ↔ 展开态完整控制台，全部功能收拢于此） -->
+  <header id="dynamicIsland" class="dynamic-island" data-expanded="false" data-live="false">
+    <span class="island-sheen" aria-hidden="true"></span>
+
+    <!-- 收起态紧凑胶囊（~310px × 36px：当前视图 + 智能主操作 + 呼出入口） -->
+    <div id="islandCompactBar" class="island-compact-bar">
+      <button type="button" id="islandViewTriggerBtn" class="island-view-pill" title="展开视图与分类导航 (⌘K)">
+        <span id="islandStatusDot" class="island-dot" aria-hidden="true"></span>
+        <span id="islandActiveViewLabel" class="island-view-label">全部标签页</span>
+        <span id="islandActiveViewCount" class="island-view-count">0</span>
+        <svg class="island-chevron" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 6l4 4 4-4"></path>
+        </svg>
+      </button>
+
+      <span class="island-sep" aria-hidden="true"></span>
+
+      <div class="island-compact-actions">
+        <button type="button" id="islandQuickScanBtn" class="island-mini-btn" title="扫描全部 Chrome 窗口标签页">扫描</button>
+        <button type="button" id="islandQuickClassifyBtn" class="island-seg-btn active" title="按当前阶段智能执行下一步">分类</button>
+        <button type="button" id="islandBrandBtn" class="island-icon-btn" title="展开或收起控制中心 (⌘K)" aria-label="展开控制中心">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"></path>
+          </svg>
+        </button>
+        <button type="button" id="themeToggleBtn" class="island-icon-btn" title="切换浅色 / 深色外观" aria-label="切换浅色或深色外观">
+          <svg class="icon-moon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+          <svg class="icon-sun hidden" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4.5"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+          </svg>
+        </button>
       </div>
+    </div>
 
-      <div class="stats-strip" id="statsStrip">
-        <div class="stat-pill">
-          <span class="stat-label">扫描标签页</span>
-          <strong id="statTotal">0</strong>
-        </div>
-        <div class="stat-pill">
-          <span class="stat-label">去重后唯一</span>
-          <strong id="statUnique">0</strong>
-        </div>
-        <div class="stat-pill">
-          <span class="stat-label">重复页</span>
-          <strong id="statDup">0</strong>
-        </div>
-        <div class="stat-pill">
-          <span class="stat-label">已决策分类</span>
-          <strong id="statDone">0</strong>
-        </div>
-        <div class="stat-pill accent">
-          <span class="stat-label">累计输入 Token</span>
-          <strong id="statTokens">0</strong>
-        </div>
+    <!-- 灵动岛实时活动条（运行时浮现，点击左侧文案可展开调参面板） -->
+    <div id="islandLiveStrip" class="island-live-strip hidden">
+      <div id="islandLiveOpenBtn" class="island-live-left" title="点击展开分类进度与速率调优">
+        <span class="island-live-pulse" aria-hidden="true"></span>
+        <span id="islandLiveText" class="island-live-text">正在智能分类...</span>
       </div>
-    </header>
+      <div class="island-live-right">
+        <div class="island-live-track">
+          <div id="islandLiveFill" class="island-live-fill" style="width: 0%"></div>
+        </div>
+        <strong id="islandLivePercent" class="island-live-pct">0%</strong>
+        <button type="button" id="islandLivePauseBtn" class="island-live-pause">暂停</button>
+      </div>
+    </div>
 
-    <!-- 全局提示条 -->
-    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-
-    <!-- 主流程控制面板 -->
-    <section class="control-grid">
-      <!-- 卡片 1：多模型与本地 Codex 智能配置 -->
-      <div class="card">
-        <div class="card-header">
-          <h2><span class="step-badge">1</span> 模型引擎配置（填入 Key 自动识别推荐）</h2>
-          <a id="providerHelpLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="link-btn">
-            Google AI Studio 免费申请 ↗
-          </a>
+    <!-- 灵动岛展开控制面板（流体弹簧展开，内置滑动玻璃指示器） -->
+    <div id="islandDrawer" class="island-drawer hidden" role="dialog" aria-label="灵动岛控制面板">
+      <div class="island-expanded-topbar">
+        <div class="island-expanded-brand">
+          <span class="island-brand-mark" aria-hidden="true"></span>
+          <span class="island-brand-name">TabPrism</span>
         </div>
 
-        <div class="provider-grid-row">
-          <div class="field-row compact">
-            <label for="providerSelect">选择服务商 / 本地引擎</label>
-            <select id="providerSelect">
-              <option value="gemini">🌟 Google Gemini（决策模型每日 10,000 次免费 + 免费 Flash）</option>
-              <option value="deepseek">💎 DeepSeek 官方 API（deepseek-flash / deepseek-v4-pro）</option>
-              <option value="local_codex">💻 本地 Codex CLI 桥接（免 API Key · 复用本机 Codex）</option>
-              <option value="groq">⚡ Groq 官方免费 API（免费高速 Llama / Qwen）</option>
-              <option value="openrouter">🆓 OpenRouter 免费模型（:free 自动路由）</option>
-              <option value="siliconflow">🇨🇳 硅基流动 SiliconFlow（国内直连 · 含永久免费模型）</option>
-              <option value="chrome_builtin">🧠 Chrome 内置端侧 AI（Gemini Nano · 100% 离线免费）</option>
-              <option value="custom_openai">🔧 自定义 OpenAI 兼容（含本地 Ollama / LM Studio）</option>
-            </select>
-          </div>
+        <nav id="islandNav" class="island-nav" aria-label="灵动岛控制导航">
+          <span id="islandNavGlider" class="island-nav-glider" aria-hidden="true"></span>
+          <button type="button" id="islandTabViews" class="island-tab" data-island-panel="views">视图</button>
+          <button type="button" id="islandTabEngine" class="island-tab" data-island-panel="engine">引擎</button>
+          <button type="button" id="islandTabClassify" class="island-tab" data-island-panel="classify">分类</button>
+          <button type="button" id="toggleArchitectBtn" class="island-tab" data-island-panel="architect">架构师</button>
+          <button type="button" id="toggleCatsEditorBtn" class="island-tab" data-island-panel="categories">目录</button>
+          <button type="button" id="toggleImportBtn" class="island-tab" data-island-panel="import">导入</button>
+          <button type="button" id="islandTabOutput" class="island-tab" data-island-panel="output">输出</button>
+        </nav>
 
-          <div class="field-row compact">
-            <label for="modelSelect">生成/批量分类模型（支持自动推荐）</label>
-            <select id="modelSelect"></select>
-          </div>
-        </div>
-
-        <div class="field-row" id="apiKeyRow">
-          <label for="apiKeyInput" id="apiKeyLabel">API Key（粘贴任意 Key 自动识别厂商，仅存本地浏览器）</label>
-          <div class="input-group">
-            <input
-              type="password"
-              id="apiKeyInput"
-              placeholder="粘贴 AIza... / sk-... / gsk_... / sk-or-v1-... 自动识别"
-              autocomplete="off"
-            />
-            <button type="button" id="toggleKeyBtn" class="btn btn-ghost">显示</button>
-            <button type="button" id="testKeyBtn" class="btn btn-secondary">探测模型 & 测试</button>
-          </div>
-        </div>
-
-        <div class="field-row hidden" id="baseUrlRow">
-          <label for="baseUrlInput" id="baseUrlLabel">接口地址（Base URL）</label>
-          <div class="input-group">
-            <input type="text" id="baseUrlInput" placeholder="http://127.0.0.1:18765" />
-            <button type="button" id="testLocalBtn" class="btn btn-secondary">检测连接</button>
-          </div>
-        </div>
-
-        <div id="providerNoteBox" class="hint-text"></div>
-        <div id="apiTestStatus" class="hint-text"></div>
-
-        <!-- 分类执行引擎模式（支持最强混搭：例如本地 Codex 定目录 + Gemini Decision 1 免费分类） -->
-        <div class="engine-mode-box">
-          <div class="setting-item">
-            <label for="classifyEngineSelect">阶段二（批量分类）执行引擎</label>
-            <select id="classifyEngineSelect">
-              <option value="gemini_decision">🌟 Google Gemini Decision 1（原生概率决策 · 每天免费 10,000 次）</option>
-              <option value="active_provider_batch">⚡ 当前所选服务商的批量打包模式（每批 20~25 页）</option>
-            </select>
-          </div>
-          <div class="setting-item hidden" id="separateGeminiKeyBox">
-            <label for="geminiDecisionKeyInput">Gemini Decision 专用 Key（可与上面服务商混搭）</label>
-            <input
-              type="password"
-              id="geminiDecisionKeyInput"
-              placeholder="AIza...（若想用 Gemini Decision 1 免费分类请填此项）"
-              autocomplete="off"
-            />
-          </div>
-        </div>
-
-        <div class="action-row">
-          <button type="button" id="scanBtn" class="btn btn-primary">
-            🔍 扫描全部 Chrome 窗口标签页
-          </button>
-          <button type="button" id="suggestCatsBtn" class="btn btn-secondary" disabled>
-            ✨ AI 一键定制目录
-          </button>
-          <button type="button" id="toggleArchitectBtn" class="btn btn-split-highlight btn-sm">
-            💬 AI 分类架构师 & 决策指南 ▾
-          </button>
-          <button type="button" id="toggleImportBtn" class="btn btn-secondary btn-sm">
-            📂 多浏览器合并导入 ▾
-          </button>
-          <button type="button" id="toggleWebGeminiBtn" class="btn btn-ghost btn-sm">
-            📋 网页版 / Ask Gemini 协作 ▾
+        <div class="island-drawer-meta">
+          <kbd class="island-kbd">⌘K</kbd>
+          <kbd class="island-kbd">ESC</kbd>
+          <button type="button" id="islandCloseBtn" class="island-close-btn" title="收起灵动岛 (Esc)" aria-label="收起灵动岛">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
           </button>
         </div>
       </div>
 
-      <!-- 卡片 2：决策模型执行与进度 -->
-      <div class="card">
-        <div class="card-header">
-          <h2><span class="step-badge">2</span> 启动智能分类梳理</h2>
-          <button type="button" id="toggleCatsEditorBtn" class="btn btn-ghost btn-sm">
-            管理分类目录 (<span id="catCountBadge">10</span>) ▾
-          </button>
+      <div class="island-drawer-header">
+        <div class="island-drawer-heading">
+          <h2 id="islandDrawerTitle" class="island-drawer-title">视图与分类导航</h2>
+          <p id="islandDrawerSubtitle" class="island-drawer-sub">按智能视图或二级分类树快速切换，点击即收起灵动岛</p>
         </div>
+      </div>
 
-        <div class="settings-row">
-          <div class="setting-item">
-            <label for="thresholdSlider">
-              置信度自动归类阈值：<strong id="thresholdValue">0.70</strong>
+      <div class="island-drawer-body">
+        <!-- 面板 0：视图与层级分类树（彻底取代传统左侧边栏） -->
+        <section id="viewsPanel" class="island-panel hidden" data-panel="views">
+          <div id="categoryNav" class="island-views-grid">
+            <div class="empty-nav">点击「扫描」或「导入」后，将在此呈现智能视图与层级分类树</div>
+          </div>
+          <div class="panel-footer-bar">
+            <span class="micro-hint">快捷键 <code>⌘K</code> 呼出 · <code>1–7</code> 秒切面板 · <code>/</code> 搜索</span>
+            <button type="button" id="sidebarManageCatsBtn" class="btn btn-island-ghost btn-sm" title="前往目录编辑器">
+              管理分类目录
+            </button>
+          </div>
+        </section>
+
+        <!-- 面板 1：模型引擎 -->
+        <section id="enginePanel" class="island-panel hidden" data-panel="engine">
+          <div class="panel-row-head">
+            <span class="panel-section-label">服务商与生成模型</span>
+            <a id="providerHelpLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="island-link">
+              申请免费 API Key ↗
+            </a>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="providerSelect">服务商 / 本地引擎</label>
+              <select id="providerSelect">
+                <option value="gemini">Google Gemini（Decision 每日 10,000 次免费）</option>
+                <option value="deepseek">DeepSeek 官方 API（deepseek-flash / v4-pro）</option>
+                <option value="local_codex">本地 Codex CLI 桥接（免 API Key）</option>
+                <option value="groq">Groq 官方免费 API（高速 Llama / Qwen）</option>
+                <option value="openrouter">OpenRouter 免费模型（:free 自动路由）</option>
+                <option value="siliconflow">硅基流动 SiliconFlow（国内直连 · 含免费模型）</option>
+                <option value="chrome_builtin">Chrome 内置端侧 AI（Gemini Nano 离线）</option>
+                <option value="custom_openai">自定义 OpenAI 兼容（Ollama / LM Studio）</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="modelSelect">生成 / 批量分类模型</label>
+              <select id="modelSelect"></select>
+            </div>
+          </div>
+
+          <div class="field-group" id="apiKeyRow">
+            <label for="apiKeyInput" id="apiKeyLabel">API Key（粘贴任意前缀自动识别厂商）</label>
+            <div class="input-group">
+              <input
+                type="password"
+                id="apiKeyInput"
+                placeholder="AIza... / sk-... / gsk_... / sk-or-v1-..."
+                autocomplete="off"
+              />
+              <button type="button" id="toggleKeyBtn" class="btn btn-island-ghost">显示</button>
+              <button type="button" id="testKeyBtn" class="btn btn-island-primary">探测并测试</button>
+            </div>
+          </div>
+
+          <div class="field-group hidden" id="baseUrlRow">
+            <label for="baseUrlInput" id="baseUrlLabel">接口地址（Base URL）</label>
+            <div class="input-group">
+              <input type="text" id="baseUrlInput" placeholder="http://127.0.0.1:18765" />
+              <button type="button" id="testLocalBtn" class="btn btn-island-primary">检测连接</button>
+            </div>
+          </div>
+
+          <div id="providerNoteBox" class="hint-text"></div>
+          <div id="apiTestStatus" class="hint-text"></div>
+
+          <div class="island-divider"></div>
+
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="classifyEngineSelect">阶段二批量分类引擎</label>
+              <select id="classifyEngineSelect">
+                <option value="gemini_decision">Google Gemini Decision 1（原生概率决策 · 10,000 次/天）</option>
+                <option value="active_provider_batch">当前服务商批量打包模式（每批 20–25 页）</option>
+              </select>
+            </div>
+            <div class="field-group hidden" id="separateGeminiKeyBox">
+              <label for="geminiDecisionKeyInput">Gemini Decision 专用 Key</label>
+              <input
+                type="password"
+                id="geminiDecisionKeyInput"
+                placeholder="AIza...（用于混搭免费决策分类）"
+                autocomplete="off"
+              />
+            </div>
+          </div>
+
+          <div class="panel-footer-bar">
+            <button type="button" id="toggleWebGeminiBtn" class="btn btn-island-ghost btn-sm">
+              网页版 Gemini / Ask Gemini 零 Key 协作 ▾
+            </button>
+          </div>
+
+          <div id="webGeminiSection" class="island-subpanel hidden">
+            <div class="panel-row-head">
+              <div>
+                <div class="subpanel-title">剪贴板零 Key 协作</div>
+                <p class="micro-hint">复制提示词 → 在网页版 Gemini 或右上角「问问 Gemini」对话 → 将返回的 JSON 粘贴到下方导入。</p>
+              </div>
+              <div class="btn-inline-group">
+                <button type="button" id="copyWebGeminiPromptBtn" class="btn btn-island-primary btn-sm">复制提示词</button>
+                <a href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer" class="btn btn-island-ghost btn-sm">打开 Gemini ↗</a>
+              </div>
+            </div>
+            <div class="field-group">
+              <label for="webGeminiReplyInput">粘贴返回的分类 JSON 数组</label>
+              <textarea
+                id="webGeminiReplyInput"
+                rows="4"
+                placeholder='[{"key":"ai_tools","label":"AI 工具","description":"..."}]'
+              ></textarea>
+            </div>
+            <div class="action-row">
+              <button type="button" id="importWebGeminiCatsBtn" class="btn btn-island-primary btn-sm">导入为当前分类目录</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 面板 2：智能分类执行与参数 -->
+        <section id="classifyPanel" class="island-panel hidden" data-panel="classify">
+          <div class="island-progress-block">
+            <div class="progress-meta">
+              <span id="progressText">等待扫描标签页...</span>
+              <strong id="progressPercent">0%</strong>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+            </div>
+            <div class="progress-sub" id="progressSub">
+              扫描只读且不唤醒休眠页；分类进度自动保存，支持随时暂停与断点续跑。
+            </div>
+          </div>
+
+          <div class="island-divider"></div>
+
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="thresholdSlider">
+                置信度自动归类阈值 <strong id="thresholdValue" class="mono-val">0.70</strong>
+              </label>
+              <input type="range" id="thresholdSlider" min="0.50" max="0.95" step="0.05" value="0.70" />
+              <span class="micro-hint">低于阈值自动分流至「待人工确认」</span>
+            </div>
+            <div class="field-group">
+              <label for="concurrencySelect">并发速率模式</label>
+              <select id="concurrencySelect">
+                <option value="1">单线程（1 并发 · 本地 Codex / 端侧 AI）</option>
+                <option value="2" selected>免费层稳妥（2 并发 · 防限流）</option>
+                <option value="5">标准模式（5 并发）</option>
+                <option value="10">高速模式（10 并发 · Tier 1+）</option>
+              </select>
+              <span class="micro-hint">遇 429 自动退避重试，重复网址复用结果</span>
+            </div>
+          </div>
+
+          <div class="island-divider"></div>
+
+          <div class="action-row action-row-spread">
+            <div class="action-row">
+              <button type="button" id="scanBtn" class="btn btn-island-ghost">扫描 Chrome 标签页</button>
+              <button type="button" id="startClassifyBtn" class="btn btn-island-primary" disabled>开始智能分类</button>
+              <button type="button" id="pauseClassifyBtn" class="btn btn-island-warning hidden">暂停</button>
+              <button type="button" id="suggestCatsBtn" class="btn btn-island-ghost" disabled>AI 定制目录</button>
+            </div>
+            <div class="action-row">
+              <button type="button" id="reclassifyAllBtn" class="btn btn-island-ghost btn-sm" disabled>清空结果重跑</button>
+              <button type="button" id="clearCacheBtn" class="btn btn-island-danger btn-sm">清空缓存</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 面板 3：AI 分类架构师 -->
+        <section id="architectSection" class="island-panel hidden" data-panel="architect">
+          <div class="panel-row-head">
+            <span class="micro-hint">多轮打磨互斥目录与 Criteria，定稿后交由 <code>gemini-decision-1</code> 精准执行。</span>
+            <div class="btn-inline-group">
+              <button type="button" id="toggleDecisionGuideBtn" class="btn btn-island-ghost btn-sm">决策模型指南 ▾</button>
+              <button type="button" id="undoArchitectApplyBtn" class="btn btn-island-ghost btn-sm" disabled>撤回应用</button>
+              <button type="button" id="clearArchitectChatBtn" class="btn btn-island-ghost btn-sm">清空对话</button>
+            </div>
+          </div>
+
+          <div id="decisionGuideBox" class="decision-guide-box hidden"></div>
+
+          <div class="architect-preset-bar">
+            <div class="architect-preset-grid">
+              <div class="field-group">
+                <label for="methodologySelect">分类法预设</label>
+                <select id="methodologySelect"></select>
+              </div>
+              <div class="field-group">
+                <label for="namingStyleSelect">命名规范</label>
+                <select id="namingStyleSelect"></select>
+              </div>
+              <div class="btn-inline-group">
+                <button type="button" id="applyMethodologyBtn" class="btn btn-island-ghost btn-sm">直接套用</button>
+                <button type="button" id="askMethodologyBtn" class="btn btn-island-primary btn-sm">让 AI 定制</button>
+              </div>
+            </div>
+            <div id="methodologyHint" class="micro-hint"></div>
+          </div>
+
+          <div id="architectChatLog" class="architect-chat-log"></div>
+          <div id="architectPromptChips" class="architect-chips-row"></div>
+
+          <div class="architect-composer">
+            <textarea
+              id="architectInput"
+              rows="2"
+              placeholder="输入目录调整想法（如：按 PARA 重排并给每个分类补上常见域名锚点）… Enter 发送，Shift+Enter 换行"
+            ></textarea>
+            <div class="action-row action-row-spread">
+              <div class="action-row">
+                <button type="button" id="sendArchitectBtn" class="btn btn-island-primary btn-sm">发送讨论 ↵</button>
+                <button type="button" id="copyArchitectPromptBtn" class="btn btn-island-ghost btn-sm">复制提示词（零 Key 去网页版）</button>
+              </div>
+              <span id="architectStatusHint" class="micro-hint"></span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 面板 4：分类目录编辑器 -->
+        <section id="categoriesEditorSection" class="island-panel hidden" data-panel="categories">
+          <div class="panel-row-head">
+            <span class="micro-hint">共 <strong id="catCountBadge" style="color:#FFFFFF">10</strong> 个一级分类 · <code>gemini-decision-1</code> 依据每条判断标准计算校准概率。</span>
+            <div class="btn-inline-group">
+              <button type="button" id="addCategoryBtn" class="btn btn-island-ghost btn-sm">+ 新增分类</button>
+              <button type="button" id="resetCategoriesBtn" class="btn btn-island-ghost btn-sm">恢复默认</button>
+              <button type="button" id="saveCategoriesBtn" class="btn btn-island-primary btn-sm">保存目录</button>
+            </div>
+          </div>
+          <div id="categoriesList" class="categories-editor-list"></div>
+        </section>
+
+        <!-- 面板 5：多浏览器合并导入 -->
+        <section id="importSection" class="island-panel hidden" data-panel="import">
+          <div class="panel-row-head">
+            <span class="micro-hint">支持拖入多份 TabPrism JSON 或标准书签 HTML，自动跨浏览器规范化去重。</span>
+            <label class="checkbox-label">
+              <input type="checkbox" id="optReuseImportedDecisions" checked />
+              <span>复用 JSON 中兼容的已有分类</span>
             </label>
-            <input type="range" id="thresholdSlider" min="0.50" max="0.95" step="0.05" value="0.70" />
-            <span class="micro-hint">低于该置信度自动放入「待人工确认」，防止错分</span>
           </div>
 
-          <div class="setting-item">
-            <label for="concurrencySelect">并发速率模式</label>
-            <select id="concurrencySelect">
-              <option value="1">单线程最稳妥（1 并发 · 适合本地 Codex / 端侧 AI）</option>
-              <option value="2" selected>免费层稳妥模式（2 并发 · 防限流）</option>
-              <option value="5">标准模式（5 并发）</option>
-              <option value="10">付费高速模式（10 并发 · Tier 1+）</option>
-            </select>
-            <span class="micro-hint">遇 429 自动退避重试，支持随时暂停与断点续跑</span>
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="currentSourceLabelInput">当前浏览器来源标签</label>
+              <input type="text" id="currentSourceLabelInput" placeholder="Chrome-当前" value="Chrome-当前" />
+            </div>
+            <div class="field-group">
+              <label for="importSourceLabelInput">导入来源标签（留空自动识别文件名）</label>
+              <input type="text" id="importSourceLabelInput" placeholder="Edge-个人 / Chrome-家里" />
+            </div>
           </div>
-        </div>
 
-        <div class="progress-box">
-          <div class="progress-meta">
-            <span id="progressText">等待扫描标签页...</span>
-            <span id="progressPercent">0%</span>
+          <div id="importDropzone" class="import-dropzone">
+            <div class="import-dropzone-text">
+              <strong>拖拽 .json / .html 书签文件至此处</strong>
+              <span class="micro-hint">绝不修改本地原文件，自动聚合多来源标签</span>
+            </div>
+            <div class="btn-inline-group">
+              <input type="file" id="importFileInput" class="hidden" multiple accept=".json,.html,.htm" />
+              <button type="button" id="chooseImportFilesBtn" class="btn btn-island-primary btn-sm">选择文件</button>
+            </div>
           </div>
-          <div class="progress-track">
-            <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+
+          <div id="sourcesSummaryBar" class="sources-summary-bar hidden"></div>
+        </section>
+
+        <!-- 面板 6：收藏与导出回写 -->
+        <section id="outputBar" class="island-panel hidden" data-panel="output">
+          <div class="output-checks">
+            <label class="checkbox-label">
+              <input type="checkbox" id="optDedup" checked />
+              <span>收藏 / 导出自动去重</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="optCollapseGroups" />
+              <span>标签组创建后自动折叠</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="optSourcePrefix" checked />
+              <span>多来源合并标注来源</span>
+            </label>
           </div>
-          <div class="progress-sub" id="progressSub">
-            提示：分类过程随时可暂停，进度自动保存；重复 URL 自动复用结果不重复消耗额度。
+
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="bookmarkParentSelect">书签保存位置</label>
+              <select id="bookmarkParentSelect" title="书签保存位置">
+                <option value="1" selected>书签栏</option>
+                <option value="2">其他书签</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="rootFolderNameInput">根文件夹名（留空自动带日期）</label>
+              <input type="text" id="rootFolderNameInput" placeholder="TabPrism 整理归档" />
+            </div>
           </div>
-        </div>
 
-        <div class="action-row">
-          <button type="button" id="startClassifyBtn" class="btn btn-primary" disabled>
-            ⚡ 开始智能分类
-          </button>
-          <button type="button" id="pauseClassifyBtn" class="btn btn-warning hidden">
-            ⏸ 暂停
-          </button>
-          <button type="button" id="reclassifyAllBtn" class="btn btn-ghost" disabled>
-            ↻ 清空结果重跑
-          </button>
-          <button type="button" id="clearCacheBtn" class="btn btn-ghost">
-            🗑 清空工作台缓存
-          </button>
-        </div>
-      </div>
-    </section>
+          <div class="island-divider"></div>
 
-    <!-- 可折叠：AI 分类架构师（多轮对话讨论目录）& 决策模型实战指南 -->
-    <section id="architectSection" class="card collapsible architect-panel hidden">
-      <div class="card-header">
-        <div>
-          <h2>💬 AI 分类架构师（多轮对话调整目录）&amp; 决策模型实战指南</h2>
-          <p class="micro-hint">
-            先用免费 <code>gemini-4-hydrogen</code> / <code>gemini-3.8-flash</code> / DeepSeek / 本地 Codex 多轮共创命名、分类法与互斥判断标准（Criteria），定稿后再交由 <code>gemini-decision-1</code> 每天免费 10,000 次高速精准归类。
-          </p>
-        </div>
-        <div class="btn-inline-group">
-          <button type="button" id="toggleDecisionGuideBtn" class="btn btn-secondary btn-sm">
-            📖 决策模型场景 &amp; 4步流程 ▾
-          </button>
-          <button type="button" id="undoArchitectApplyBtn" class="btn btn-ghost btn-sm" disabled>
-            ↶ 撤回上次应用
-          </button>
-          <button type="button" id="clearArchitectChatBtn" class="btn btn-ghost btn-sm">
-            🗑 清空对话
-          </button>
-        </div>
-      </div>
-
-      <!-- 决策模型使用场景、5条黄金法则与4步标准流程（由 JS 从 DECISION_MODEL_GUIDE 渲染） -->
-      <div id="decisionGuideBox" class="decision-guide-box"></div>
-
-      <!-- 预制分类法 & 命名风格快捷工具条 -->
-      <div class="architect-preset-bar">
-        <div class="architect-preset-grid">
-          <div class="field-row compact">
-            <label for="methodologySelect">高效分类法预设（支持一键套用或发给 AI 个性化裁剪）</label>
-            <select id="methodologySelect"></select>
+          <div class="output-actions-grid">
+            <button type="button" id="saveBookmarksBtn" class="btn btn-island-primary" disabled>保存到 Chrome 书签</button>
+            <button type="button" id="applyTabGroupsBtn" class="btn btn-island-ghost" disabled>创建 Chrome 标签组</button>
+            <button type="button" id="exportHtmlBtn" class="btn btn-island-ghost" disabled>导出书签 HTML</button>
+            <button type="button" id="exportMdBtn" class="btn btn-island-ghost" disabled>导出 Markdown</button>
+            <button type="button" id="exportJsonBtn" class="btn btn-island-ghost" disabled>导出 JSON 备份</button>
+            <button type="button" id="closeDuplicatesBtn" class="btn btn-island-danger" disabled>关闭重复副本页</button>
           </div>
-          <div class="field-row compact">
-            <label for="namingStyleSelect">目录命名规范偏好（多轮对话自动遵守）</label>
-            <select id="namingStyleSelect"></select>
-          </div>
-          <div class="btn-inline-group">
-            <button type="button" id="applyMethodologyBtn" class="btn btn-secondary btn-sm">
-              ⚡ 直接套用模板
-            </button>
-            <button type="button" id="askMethodologyBtn" class="btn btn-primary btn-sm">
-              💬 结合我的网页让 AI 定制
-            </button>
-          </div>
-        </div>
-        <div id="methodologyHint" class="micro-hint"></div>
+        </section>
       </div>
+    </div>
+  </header>
 
-      <!-- 多轮对话历史流 -->
-      <div id="architectChatLog" class="architect-chat-log"></div>
+  <!-- 灵动岛悬浮通知胶囊 -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-      <!-- 预制场景快捷提示词胶囊 -->
-      <div id="architectPromptChips" class="architect-chips-row"></div>
-
-      <!-- 对话输入框 -->
-      <div class="architect-composer">
-        <textarea
-          id="architectInput"
-          rows="2"
-          placeholder="输入你的分类调整想法，支持多轮追问（如：把 AI 工具和编程分开、去掉购物类、按 PARA 重排并给每个分类补上常见域名锚点）… Enter 发送，Shift+Enter 换行"
-        ></textarea>
-        <div class="action-row">
-          <button type="button" id="sendArchitectBtn" class="btn btn-primary btn-sm">
-            发送讨论 ↵
-          </button>
-          <button type="button" id="copyArchitectPromptBtn" class="btn btn-ghost btn-sm">
-            📋 复制带上下文提示词（零 Key 去网页版 Gemini 讨论）
-          </button>
-          <span id="architectStatusHint" class="micro-hint"></span>
-        </div>
-      </div>
-    </section>
-
-    <!-- 可折叠：多浏览器 / 多 Chrome Profile 合并导入面板 -->
-    <section id="importSection" class="card collapsible hidden">
-      <div class="card-header">
-        <div>
-          <h2>📂 多浏览器 / 多 Chrome Profile 合并导入</h2>
-          <p class="micro-hint">
-            支持一次性选择或拖入多份 <strong>TabPrism JSON 备份</strong> 或 <strong>标准浏览器书签 HTML</strong>（Chrome / Edge / Firefox / Safari），自动跨浏览器规范化去重并标注来源标签，统一分类后输出总书签库。
-          </p>
-        </div>
-        <label class="checkbox-label">
-          <input type="checkbox" id="optReuseImportedDecisions" checked />
-          <span>复用 JSON 中兼容的已有分类</span>
-        </label>
-      </div>
-
-      <div class="import-grid">
-        <div class="field-row compact">
-          <label for="currentSourceLabelInput">当前浏览器来源标签（扫描与导出 JSON 时自动标记）</label>
-          <input
-            type="text"
-            id="currentSourceLabelInput"
-            placeholder="例如：Chrome-当前 / Chrome-工作"
-            value="Chrome-当前"
-          />
-        </div>
-        <div class="field-row compact">
-          <label for="importSourceLabelInput">本次导入文件的来源标签（留空则按每个文件名自动识别）</label>
-          <input
-            type="text"
-            id="importSourceLabelInput"
-            placeholder="例如：Edge-个人 / Chrome-家里（多文件建议留空自动识别）"
-          />
-        </div>
-      </div>
-
-      <div id="importDropzone" class="import-dropzone">
-        <div class="import-dropzone-text">
-          <strong>拖拽多份 .json / .html 书签文件到这里，或点击右侧选择文件</strong>
-          <span class="micro-hint">支持同时合并多个 Chrome Profile、Edge、Firefox 导出的标签页与书签，绝不影响本地原文件</span>
-        </div>
-        <div class="btn-inline-group">
-          <input type="file" id="importFileInput" class="hidden" multiple accept=".json,.html,.htm" />
-          <button type="button" id="chooseImportFilesBtn" class="btn btn-primary btn-sm">
-            ＋ 选择 JSON / 书签 HTML 文件
-          </button>
-        </div>
-      </div>
-
-      <div id="sourcesSummaryBar" class="sources-summary-bar hidden"></div>
-    </section>
-
-    <!-- 可折叠：网页版 Gemini / 右上角 Ask Gemini 零风控剪贴板协作面板 -->
-    <section id="webGeminiSection" class="card collapsible hidden">
-      <div class="card-header">
-        <div>
-          <h2>📋 网页版 Gemini / Chrome 右上角「问问 Gemini」零 Key 协作</h2>
-          <p class="micro-hint">
-            Chrome 右上角自带的「Ask Gemini」及网页版 Gemini 不允许扩展用脚本私自抓取，采用「一键复制提示词 → 粘贴对话 → 粘贴回 JSON」100% 合规零封号风险！
-            最推荐组合：<strong>用网页版 Gemini 免费生成专属分类目录 + 用 Gemini Decision 1 免费 API 跑全量几百页分类</strong>。
-          </p>
-        </div>
-        <div class="btn-inline-group">
-          <button type="button" id="copyWebGeminiPromptBtn" class="btn btn-primary btn-sm">
-            📋 1. 复制目录生成提示词
-          </button>
-          <a href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">
-            打开网页版 Gemini ↗
-          </a>
-        </div>
-      </div>
-      <div class="web-gemini-grid">
-        <div class="field-row compact">
-          <label for="webGeminiReplyInput">2. 将网页版 Gemini / 右上角 Ask Gemini 回复的 JSON 粘贴到这里：</label>
-          <textarea
-            id="webGeminiReplyInput"
-            rows="5"
-            placeholder='粘贴 Gemini 返回的 JSON 数组，例如：[{"key":"ai_tools","label":"AI工具","description":"..."}]'
-          ></textarea>
-        </div>
-        <div class="action-row">
-          <button type="button" id="importWebGeminiCatsBtn" class="btn btn-success btn-sm">
-            ✓ 3. 一键导入为当前分类目录
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <!-- 可折叠：分类目录编辑器 -->
-    <section id="categoriesEditorSection" class="card collapsible hidden">
-      <div class="card-header">
-        <div>
-          <h2>分类目录与判断标准（Criteria）</h2>
-          <p class="micro-hint">
-            提示：<code>gemini-decision-1</code> 依据每条的「判断标准描述」计算校准概率，描述越清晰、互不重叠，分类越准。
-          </p>
-        </div>
-        <div class="btn-inline-group">
-          <button type="button" id="addCategoryBtn" class="btn btn-secondary btn-sm">+ 新增分类</button>
-          <button type="button" id="resetCategoriesBtn" class="btn btn-ghost btn-sm">恢复默认目录</button>
-          <button type="button" id="saveCategoriesBtn" class="btn btn-primary btn-sm">保存目录</button>
-        </div>
-      </div>
-      <div id="categoriesList" class="categories-editor-list"></div>
-    </section>
-
-    <!-- 第三步：一键输出工具条 -->
-    <section class="card output-bar" id="outputBar">
-      <div class="output-left">
-        <h2><span class="step-badge">3</span> 一键收藏与整理回写</h2>
-        <div class="output-options">
-          <label class="checkbox-label">
-            <input type="checkbox" id="optDedup" checked />
-            <span>收藏/导出时自动去重</span>
-          </label>
-          <label class="checkbox-label">
-            <input type="checkbox" id="optCollapseGroups" />
-            <span>创建标签页分组后自动折叠</span>
-          </label>
-          <label class="checkbox-label">
-            <input type="checkbox" id="optSourcePrefix" checked />
-            <span>多浏览器合并时标注来源标签</span>
-          </label>
-          <select id="bookmarkParentSelect" title="书签保存位置">
-            <option value="1" selected>保存到：书签栏</option>
-            <option value="2">保存到：其他书签</option>
-          </select>
-          <input
-            type="text"
-            id="rootFolderNameInput"
-            class="folder-name-input"
-            placeholder="书签根文件夹名（留空自动带日期）"
-          />
-        </div>
-      </div>
-
-      <div class="output-actions">
-        <button type="button" id="saveBookmarksBtn" class="btn btn-success" disabled>
-          🔖 一键保存到 Chrome 书签
-        </button>
-        <button type="button" id="applyTabGroupsBtn" class="btn btn-primary" disabled>
-          🎨 一键创建 Chrome 标签页分组
-        </button>
-        <button type="button" id="exportHtmlBtn" class="btn btn-secondary" disabled>
-          📥 导出书签 HTML
-        </button>
-        <button type="button" id="exportMdBtn" class="btn btn-ghost" disabled>
-          📝 导出 Markdown
-        </button>
-        <button type="button" id="exportJsonBtn" class="btn btn-ghost" disabled>
-          💾 导出 JSON
-        </button>
-        <button type="button" id="closeDuplicatesBtn" class="btn btn-danger-outline" disabled>
-          🧹 仅关闭重复页
+  <!-- 全屏 Linear × macOS 桌面级窗口框架 -->
+  <div class="macos-frame">
+    <!-- 顶部 56px 极简窗眉栏（左：引擎状态，中：灵动岛悬停区，右：静谧遥测数字） -->
+    <div class="window-topbar" aria-label="状态栏">
+      <div class="topbar-left">
+        <h1 class="sr-only">TabPrism 标签页整理工作台</h1>
+        <button type="button" id="workspaceEngineBadge" class="engine-status-btn" title="点击配置模型引擎">
+          <span class="status-led" aria-hidden="true"></span>
+          <span id="workspaceEngineLabel">gemini-decision-1</span>
         </button>
       </div>
-    </section>
 
-    <!-- 主结果工作区：左侧分类树 + 右侧标签页明细 -->
+      <div class="topbar-right" id="statsStrip">
+        <span class="metric-chip"><span>扫描</span><strong id="statTotal">0</strong></span>
+        <span class="metric-chip"><span>唯一</span><strong id="statUnique">0</strong></span>
+        <span class="metric-chip"><span>重复</span><strong id="statDup">0</strong></span>
+        <span class="metric-chip"><span>已决策</span><strong id="statDone">0</strong></span>
+        <span class="metric-chip"><span>Token</span><strong id="statTokens">0</strong></span>
+      </div>
+    </div>
+
+    <!-- 纯净全幅工作区（彻底去除左侧栏，视图与分类树全部由灵动岛统一操控） -->
     <main class="workspace">
-      <aside class="sidebar card">
-        <div class="sidebar-title">分类视图（支持二级子目录）</div>
-        <div id="categoryNav" class="category-nav">
-          <div class="empty-nav">请先扫描标签页或导入多浏览器书签</div>
-        </div>
-      </aside>
-
-      <section class="results-pane card">
+      <section class="results-pane">
         <div class="results-toolbar">
           <div class="toolbar-left">
-            <h3 id="currentFilterTitle">全部标签页</h3>
-            <span id="currentFilterCount" class="count-badge">0</span>
-            <button type="button" id="splitCategoryBtn" class="btn btn-secondary btn-sm hidden">
-              ✨ 自动拆分二级子目录
+            <button type="button" id="toolbarViewTriggerBtn" class="toolbar-view-trigger" title="打开灵动岛切换视图与分类目录">
+              <span id="toolbarViewDot" class="color-dot dot-grey" aria-hidden="true"></span>
+              <h2 id="currentFilterTitle">全部标签页</h2>
+              <span id="currentFilterCount" class="toolbar-count">0</span>
+              <svg class="toolbar-view-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 6l4 4 4-4"></path>
+              </svg>
+            </button>
+            <button type="button" id="splitCategoryBtn" class="btn btn-subtle btn-sm hidden">
+              拆分二级子目录
             </button>
             <button type="button" id="clearSubcategoriesBtn" class="btn btn-ghost btn-sm hidden">
-              ✕ 撤销二级拆分
+              撤销拆分
             </button>
           </div>
 
           <div class="toolbar-right">
+            <div class="view-mode-switch" role="group" aria-label="画布模式">
+              <button type="button" id="modePrismBtn" class="view-mode-btn" title="决策分拣动效视图">分拣</button>
+              <button type="button" id="modeListBtn" class="view-mode-btn active" title="明细审阅清单">清单</button>
+            </div>
             <select id="sourceFilterSelect" class="hidden" title="按浏览器来源筛选">
               <option value="__all__">全部来源</option>
             </select>
-            <input
-              type="search"
-              id="searchInput"
-              class="search-input"
-              placeholder="搜索标题、域名、网址或来源..."
-            />
-            <select id="sortSelect">
-              <option value="value_desc" selected>按留存价值降序</option>
-              <option value="conf_asc">按置信度升序（优先复核）</option>
+            <div class="search-wrap">
+              <svg class="search-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7"></circle>
+                <path d="M20 20l-3.5-3.5"></path>
+              </svg>
+              <input
+                type="search"
+                id="searchInput"
+                class="search-input"
+                placeholder="筛选标题、域名或来源..."
+              />
+              <kbd class="search-kbd" aria-hidden="true">/</kbd>
+            </div>
+            <select id="sortSelect" aria-label="排序方式">
+              <option value="value_desc" selected>按价值降序</option>
+              <option value="conf_asc">按置信度升序</option>
               <option value="conf_desc">按置信度降序</option>
-              <option value="window">按原窗口顺序</option>
+              <option value="window">按窗口顺序</option>
             </select>
-            <button type="button" id="acceptAllSuggestionsBtn" class="btn btn-ghost btn-sm hidden">
-              ✓ 全部采纳 AI 首选建议
+            <button type="button" id="acceptAllSuggestionsBtn" class="btn btn-subtle btn-sm hidden">
+              全部采纳建议
             </button>
           </div>
         </div>
 
         <div id="splitBanner" class="split-banner hidden"></div>
 
+        <div id="prismStageContainer" class="prism-stage-container hidden"></div>
+
         <div id="tabsList" class="tabs-list">
           <div class="empty-state">
-            <div class="empty-emoji">🗂️</div>
-            <h3>准备就绪</h3>
-            <p>
-              点击左上角 <strong>「扫描全部 Chrome 窗口标签页」</strong> 或 <strong>「多浏览器合并导入」</strong>，支持用
-              <code>gemini-decision-1</code>、DeepSeek、本地 Codex CLI、免费模型或网页版 Gemini 完成全量多级整理。
-            </p>
+            <div class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="12 3 21 19 3 19 12 3"></polygon>
+                <line x1="12" y1="3" x2="12" y2="19"></line>
+              </svg>
+            </div>
+            <h3>工作台已就绪</h3>
+            <p>所有控制面板均已收拢至顶部灵动岛，点击下方快捷入口或上方胶囊即可开始整理。</p>
+            <div class="empty-actions">
+              <button type="button" id="emptyScanBtn" class="btn btn-primary-mono">扫描 Chrome 标签页</button>
+              <button type="button" id="emptyImportBtn" class="btn btn-subtle">合并导入书签</button>
+              <button type="button" id="emptyEngineBtn" class="btn btn-ghost">配置模型引擎</button>
+            </div>
           </div>
         </div>
       </section>
