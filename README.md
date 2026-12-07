@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/logo.png" alt="TabPrism" width="96" />
+  <img src="assets/logo.png" alt="webss" width="96" />
 </p>
 
-<h1 align="center">TabPrism (webss)</h1>
+<h1 align="center">webss</h1>
 
 <p align="center">
   <strong>Chrome 标签页与多浏览器书签 AI 批量分类整理扩展（Manifest V3）</strong><br/>
@@ -20,7 +20,7 @@
 
 ## 这个项目是做什么的
 
-**TabPrism** 是一个**纯前端、零后端、免构建**的 Chrome Manifest V3 扩展，面向同时打开了几百到几千个标签页（或跨多个浏览器 / 多个 Chrome Profile 积累了大量网页）的用户。
+**webss** 是一个**纯前端、零后端、免构建**的 Chrome Manifest V3 扩展，面向同时打开了几百到几千个标签页（或跨多个浏览器 / 多个 Chrome Profile 积累了大量网页）的用户。
 
 它解决的实际问题很简单：
 1. 打开的网页大部分都有用，不敢直接全关，但手动逐个建书签夹整理太耗时。
@@ -40,7 +40,7 @@
 ```text
 1. 采集与去重（本地 0 Token）
    ├─ 扫描当前 Chrome 全部窗口标签页（含原有 Tab Group 信息）
-   └─ 可选拖入多份 TabPrism JSON 备份 / 标准书签 HTML（Chrome / Edge / Firefox / Safari）
+   └─ 可选拖入多份本扩展导出的 JSON 备份 / 标准书签 HTML（Chrome / Edge / Firefox / Safari）
       └─ 自动去除 utm_*/fbclid/gclid/spm 等跟踪参数，跨来源去重并记录来源标签
          │
          ▼
@@ -74,7 +74,7 @@
 | 模块 | 核心实现能力 | 对应文件 |
 |---|---|---|
 | **全窗口只读扫描与去重** | 采集全部 Chrome 窗口标签页与原有分组；剥离 `utm_*` / `fbclid` / `gclid` / `msclkid` / `spm` / `vd_source` / `ref` 等参数做 URL 规范化；重复副本自动继承主记录分类，不重复消耗额度。 | [`js/scanner.js`](js/scanner.js) |
-| **多浏览器 / 多 Profile 合并导入** | 一次性选择或拖拽多份 TabPrism JSON 备份与标准 Netscape 书签 HTML（Chrome / Edge / Firefox / Safari）；跨来源去重（同 URL 优先保留本机实时标签页）；自动合并来源标签，支持按来源筛选、按来源移除，以及可选复用 JSON 中兼容的已有分类。 | [`js/importer.js`](js/importer.js) |
+| **多浏览器 / 多 Profile 合并导入** | 一次性选择或拖拽多份本扩展导出的 JSON 备份与标准 Netscape 书签 HTML（Chrome / Edge / Firefox / Safari）；跨来源去重（同 URL 优先保留本机实时标签页）；自动合并来源标签，支持按来源筛选、按来源移除，以及可选复用 JSON 中兼容的已有分类。 | [`js/importer.js`](js/importer.js) |
 | **多轮对话目录定制与模板预设** | 注入当前域名分布、标题样本、现行目录及「待人工确认」低置信度样本（最多 15 条）；内置 6 套分类模板、4 种命名格式、6 个常用场景快捷提示词与 `gemini-decision-1` 规则编写指南；返回目录草案以 Diff 卡片展示，需手动应用且支持撤回。 | [`js/taxonomy-architect.js`](js/taxonomy-architect.js) |
 | **判别式决策 API 客户端** | 对接 `POST https://generativelanguage.googleapis.com/v1beta/decisions` (`gemini-decision-1`)；一级分类单次并行返回 `choice` / `score` / `noul`，二级拆分使用轻量单问；内置 `429/5xx` 退避重试与 `400` 安全拦截降级处理。 | [`js/decisions-api.js`](js/decisions-api.js) |
 | **多模型服务商与自动识别** | 根据 API Key 前缀自动匹配服务商（`AIza` / `sk-or-` / `gsk_` / `sk-`），支持 `/models` 实时探测；支持阶段一（定制目录）与阶段二（批量分类）混搭不同引擎；内置网页版 Gemini 剪贴板协作模式。 | [`js/llm-providers.js`](js/llm-providers.js) |
@@ -117,7 +117,7 @@ git clone https://github.com/muskioioioioioio/webss.git
 1. 地址栏打开 `chrome://extensions/`。
 2. 开启右上角 **开发者模式**。
 3. 点击 **加载已解压的扩展程序**，选择项目根目录。
-4. 点击浏览器工具栏的 **TabPrism** 图标，打开全屏工作台。
+4. 点击浏览器工具栏的 **webss** 扩展图标，打开全屏工作台。
 
 ### 2. 可选：启动本地 Codex CLI 桥接
 
