@@ -415,7 +415,7 @@ test("3-level hierarchical grouping, Netscape HTML, Markdown, and Chrome bookmar
 test("MV3 static integrity: manifest v3 valid, CSP clean, and all DOM IDs referenced by app.js exist in dashboard.html", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, "2.1.0");
+  assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
 
   const html = fs.readFileSync(path.join(ROOT, "dashboard.html"), "utf8");
   // No inline event handlers like onclick= / onchange=

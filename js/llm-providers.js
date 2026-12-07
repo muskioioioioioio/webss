@@ -546,6 +546,150 @@ export async function callGenerativePrompt(
 }
 
 /**
+ * 多轮对话底层调用（v2.2：供「AI 分类架构师」与用户多轮讨论、迭代调整分类目录）
+ * messages 格式：[{ role: "system" | "user" | "assistant", content: string }]
+ */
+export async function callGenerativeChat(
+  messages,
+  { providerId, apiKey = "", baseUrl = "", model = "", signal, expectJson = true } = {}
+) {
+  const preset = PROVIDER_PRESETS[providerId];
+  if (!preset) throw new Error(`未知服务商: ${providerId}`);
+
+  const effectiveBaseUrl = (baseUrl || preset.baseUrl || "").replace(/\/+$/, "");
+  const effectiveModel = model || preset.defaultGenModel;
+
+  const systemParts = [];
+  const convoMessages = [];
+  for (const m of messages || []) {
+    if (!m || !m.content) continue;
+    if (m.role === "system") {
+      systemParts.push(String(m.content));
+    } else {
+      convoMessages.push({
+        role: m.role === "assistant" ? "assistant" : "user",
+        content: String(m.content)
+      });
+    }
+  }
+  const systemText = systemParts.join("\n\n");
+
+  // A. 本地 Codex CLI 桥接（扁平化为结构化多轮上下文）
+  if (providerId === "local_codex") {
+    const flattened = [
+      systemText ? `【系统角色与上下文】\n${systemText}` : "",
+      convoMessages
+        .map((m) => `${m.role === "assistant" ? "Assistant" : "User"}:\n${m.content}`)
+        .join("\n\n---\n\n")
+    ]
+      .filter(Boolean)
+      .join("\n\n====================\n\n");
+
+    return callGenerativePrompt(flattened, {
+      providerId,
+      apiKey,
+      baseUrl: effectiveBaseUrl,
+      model: effectiveModel,
+      signal
+    });
+  }
+
+  // B. Chrome 内置端侧 AI (LanguageModel)
+  if (providerId === "chrome_builtin") {
+    const lm = globalThis.LanguageModel || globalThis.ai?.languageModel;
+    if (!lm) {
+      throw new Error("当前浏览器不支持 Chrome Built-in AI (LanguageModel API)");
+    }
+    const historyExceptLast = convoMessages.slice(0, -1);
+    const lastUser = convoMessages[convoMessages.length - 1]?.content || "";
+    const initialPrompts = [
+      ...(systemText ? [{ role: "system", content: systemText }] : []),
+      ...historyExceptLast
+    ];
+    const session = await lm.create({ initialPrompts });
+    try {
+      const text = await session.prompt(lastUser);
+      return { text, inputTokens: 0 };
+    } finally {
+      if (typeof session.destroy === "function") session.destroy();
+    }
+  }
+
+  // C. Google Gemini 原生多轮 generateContent（支持免费 Gemini 4 / 3.8 Flash / 3.5 Flash-Lite）
+  if (providerId === "gemini") {
+    if (!apiKey) throw new Error("请先填写 Google AI Studio API Key");
+    const endpoint = `${effectiveBaseUrl}/models/${encodeURIComponent(
+      effectiveModel
+    )}:generateContent`;
+
+    const payload = {
+      contents: convoMessages.map((m) => ({
+        role: m.role === "assistant" ? "model" : "user",
+        parts: [{ text: m.content }]
+      })),
+      generationConfig: {
+        temperature: 0.3,
+        ...(expectJson ? { responseMimeType: "application/json" } : {})
+      }
+    };
+    if (systemText) {
+      payload.systemInstruction = { parts: [{ text: systemText }] };
+    }
+
+    const resp = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey
+      },
+      body: JSON.stringify(payload),
+      signal
+    });
+    const raw = await resp.text();
+    if (!resp.ok) {
+      throw new Error(`Gemini (${effectiveModel}) 多轮对话失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`);
+    }
+    const data = JSON.parse(raw);
+    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    const tokens = Number(data?.usageMetadata?.promptTokenCount || 0);
+    return { text, inputTokens: tokens };
+  }
+
+  // D. OpenAI Chat Completions 兼容接口（DeepSeek / Groq / OpenRouter / SiliconFlow / Custom Ollama）
+  const headers = { "Content-Type": "application/json" };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  if (providerId === "openrouter") {
+    headers["HTTP-Referer"] = "https://github.com/muskioioioioioio/webss";
+    headers["X-Title"] = "TabPrism";
+  }
+
+  const chatMessages = [
+    ...(systemText ? [{ role: "system", content: systemText }] : []),
+    ...convoMessages
+  ];
+
+  const resp = await fetch(`${effectiveBaseUrl}/chat/completions`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      model: effectiveModel,
+      temperature: 0.3,
+      messages: chatMessages
+    }),
+    signal
+  });
+
+  const raw = await resp.text();
+  if (!resp.ok) {
+    throw new Error(`${preset.name} (${effectiveModel}) 多轮对话失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`);
+  }
+  const data = JSON.parse(raw);
+  const text = data?.choices?.[0]?.message?.content || "";
+  const tokens = Number(data?.usage?.prompt_tokens || 0);
+  return { text, inputTokens: tokens };
+}
+
+/**
  * 构造阶段一「目录规划」提示词（复用于所有 API 引擎、本地 Codex 与网页版 Gemini 复制模式）
  */
 export function buildTaxonomyPrompt(tabs) {

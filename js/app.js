@@ -14,6 +14,7 @@ import {
 import {
   PROVIDER_PRESETS,
   buildTaxonomyPrompt,
+  callGenerativeChat,
   classifyBatchWithGenerativeProvider,
   classifySubcategoryBatchWithGenerativeProvider,
   detectProviderFromApiKey,
@@ -31,6 +32,18 @@ import {
   removeTabsBySource
 } from "./importer.js";
 import {
+  ARCHITECT_PROMPT_PRESETS,
+  DECISION_MODEL_GUIDE,
+  NAMING_STYLES,
+  TAXONOMY_METHODOLOGIES,
+  buildArchitectMessages,
+  buildSingleTurnClipboardPrompt,
+  diffCategories,
+  getMethodologyById,
+  getNamingStyleById,
+  parseArchitectResponse
+} from "./taxonomy-architect.js";
+import {
   applyChromeTabGroups,
   buildMarkdownReport,
   buildNetscapeBookmarkHtml,
@@ -42,7 +55,8 @@ import {
 const STORAGE_KEYS = {
   SETTINGS: "gdo_settings_v2",
   LEGACY_SETTINGS: "gdo_settings_v1",
-  SESSION: "gdo_session_v1"
+  SESSION: "gdo_session_v1",
+  ARCHITECT: "gdo_architect_v1"
 };
 
 const PAGE_SIZE = 80;
@@ -64,6 +78,11 @@ const state = {
   confidenceThreshold: 0.7,
   concurrency: 2,
   currentSourceLabel: "Chrome-当前",
+  methodologyId: "balanced_panorama",
+  namingStyleId: "numbered_emoji",
+  architectChat: [],
+  architectBusy: false,
+  previousCategoriesBackup: null,
   categories: normalizeCategories(structuredClone(DEFAULT_CATEGORIES)),
   tabs: [],
   scannedAt: null,
@@ -113,6 +132,24 @@ const el = {
 
   scanBtn: document.getElementById("scanBtn"),
   suggestCatsBtn: document.getElementById("suggestCatsBtn"),
+  toggleArchitectBtn: document.getElementById("toggleArchitectBtn"),
+  architectSection: document.getElementById("architectSection"),
+  toggleDecisionGuideBtn: document.getElementById("toggleDecisionGuideBtn"),
+  undoArchitectApplyBtn: document.getElementById("undoArchitectApplyBtn"),
+  clearArchitectChatBtn: document.getElementById("clearArchitectChatBtn"),
+  decisionGuideBox: document.getElementById("decisionGuideBox"),
+  methodologySelect: document.getElementById("methodologySelect"),
+  namingStyleSelect: document.getElementById("namingStyleSelect"),
+  applyMethodologyBtn: document.getElementById("applyMethodologyBtn"),
+  askMethodologyBtn: document.getElementById("askMethodologyBtn"),
+  methodologyHint: document.getElementById("methodologyHint"),
+  architectChatLog: document.getElementById("architectChatLog"),
+  architectPromptChips: document.getElementById("architectPromptChips"),
+  architectInput: document.getElementById("architectInput"),
+  sendArchitectBtn: document.getElementById("sendArchitectBtn"),
+  copyArchitectPromptBtn: document.getElementById("copyArchitectPromptBtn"),
+  architectStatusHint: document.getElementById("architectStatusHint"),
+
   toggleImportBtn: document.getElementById("toggleImportBtn"),
   importSection: document.getElementById("importSection"),
   optReuseImportedDecisions: document.getElementById("optReuseImportedDecisions"),
@@ -264,11 +301,22 @@ async function saveSession() {
   });
 }
 
+async function saveArchitectState() {
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.ARCHITECT]: {
+      methodologyId: state.methodologyId,
+      namingStyleId: state.namingStyleId,
+      chat: state.architectChat.slice(-24)
+    }
+  });
+}
+
 async function loadState() {
   const data = await chrome.storage.local.get([
     STORAGE_KEYS.SETTINGS,
     STORAGE_KEYS.LEGACY_SETTINGS,
-    STORAGE_KEYS.SESSION
+    STORAGE_KEYS.SESSION,
+    STORAGE_KEYS.ARCHITECT
   ]);
 
   const settings = data[STORAGE_KEYS.SETTINGS];
@@ -310,6 +358,15 @@ async function loadState() {
     state.scannedAt = session.scannedAt || null;
     state.windowCount = session.windowCount || 0;
     state.totalInputTokens = session.totalInputTokens || 0;
+  }
+
+  const architect = data[STORAGE_KEYS.ARCHITECT];
+  if (architect && typeof architect === "object") {
+    state.methodologyId = getMethodologyById(architect.methodologyId).id;
+    state.namingStyleId = getNamingStyleById(architect.namingStyleId).id;
+    if (Array.isArray(architect.chat)) {
+      state.architectChat = architect.chat;
+    }
   }
 
   el.thresholdSlider.value = String(state.confidenceThreshold);
@@ -2010,6 +2067,374 @@ async function handleImportFiles(fileList) {
   }
 }
 
+/**
+ * v2.2：渲染「决策模型使用场景、5 条黄金法则与 4 步实操流程」指南面板
+ */
+function renderDecisionGuideBox() {
+  const frag = document.createDocumentFragment();
+
+  // 1. 4 大核心场景
+  const sec1 = document.createElement("div");
+  const t1 = document.createElement("div");
+  t1.className = "guide-section-title";
+  t1.textContent = "📌 决策模型（gemini-decision-1）4 大高频适用场景";
+  sec1.appendChild(t1);
+
+  const grid = document.createElement("div");
+  grid.className = "guide-scenarios-grid";
+  for (const s of DECISION_MODEL_GUIDE.scenarios) {
+    const card = document.createElement("div");
+    card.className = "guide-card";
+    const badge = document.createElement("span");
+    badge.className = "guide-card-badge";
+    badge.textContent = s.badge;
+    const title = document.createElement("strong");
+    title.textContent = s.title;
+    const detail = document.createElement("p");
+    detail.textContent = s.detail;
+    card.appendChild(badge);
+    card.appendChild(title);
+    card.appendChild(detail);
+    grid.appendChild(card);
+  }
+  sec1.appendChild(grid);
+  frag.appendChild(sec1);
+
+  // 2. 5 条黄金法则
+  const sec2 = document.createElement("div");
+  const t2 = document.createElement("div");
+  t2.className = "guide-section-title";
+  t2.textContent = "🎯 决定按标题分类准确率的 5 条 Criteria 黄金法则";
+  sec2.appendChild(t2);
+
+  const ul = document.createElement("ol");
+  ul.className = "guide-rules-list";
+  for (const rule of DECISION_MODEL_GUIDE.goldenRules) {
+    const li = document.createElement("li");
+    li.textContent = rule;
+    ul.appendChild(li);
+  }
+  sec2.appendChild(ul);
+  frag.appendChild(sec2);
+
+  // 3. 4 步标准整理流程
+  const sec3 = document.createElement("div");
+  const t3 = document.createElement("div");
+  t3.className = "guide-section-title";
+  t3.textContent = "🧭 推荐 4 步高效整理流程（多轮迭代闭环）";
+  sec3.appendChild(t3);
+
+  const stepsGrid = document.createElement("div");
+  stepsGrid.className = "guide-steps-grid";
+  for (const st of DECISION_MODEL_GUIDE.workflowSteps) {
+    const item = document.createElement("div");
+    item.className = "guide-step-item";
+    const strong = document.createElement("strong");
+    strong.textContent = `Step ${st.step} · ${st.title}`;
+    const desc = document.createElement("span");
+    desc.textContent = st.desc;
+    item.appendChild(strong);
+    item.appendChild(desc);
+    stepsGrid.appendChild(item);
+  }
+  sec3.appendChild(stepsGrid);
+  frag.appendChild(sec3);
+
+  el.decisionGuideBox.innerHTML = "";
+  el.decisionGuideBox.appendChild(frag);
+}
+
+/**
+ * 渲染分类法预设下拉框、命名风格下拉框与预制场景快捷提示词胶囊
+ */
+function renderArchitectControls() {
+  el.methodologySelect.innerHTML = "";
+  for (const m of TAXONOMY_METHODOLOGIES) {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = `${m.name}（${m.categories.length} 类）`;
+    el.methodologySelect.appendChild(opt);
+  }
+  el.methodologySelect.value = state.methodologyId;
+
+  el.namingStyleSelect.innerHTML = "";
+  for (const s of NAMING_STYLES) {
+    const opt = document.createElement("option");
+    opt.value = s.id;
+    opt.textContent = s.label;
+    el.namingStyleSelect.appendChild(opt);
+  }
+  el.namingStyleSelect.value = state.namingStyleId;
+
+  const currentMethod = getMethodologyById(state.methodologyId);
+  el.methodologyHint.textContent = `${currentMethod.tagline} — ${currentMethod.guidance}`;
+
+  el.undoArchitectApplyBtn.disabled = !state.previousCategoriesBackup || state.isRunning;
+
+  // 预制快捷提示词胶囊
+  const chipsFrag = document.createDocumentFragment();
+  for (const preset of ARCHITECT_PROMPT_PRESETS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "architect-chip";
+    btn.textContent = preset.label;
+    btn.title = preset.prompt;
+    btn.disabled = state.architectBusy || state.isRunning;
+    btn.addEventListener("click", () => {
+      sendArchitectMessage(preset.prompt);
+    });
+    chipsFrag.appendChild(btn);
+  }
+  el.architectPromptChips.innerHTML = "";
+  el.architectPromptChips.appendChild(chipsFrag);
+
+  el.sendArchitectBtn.disabled = state.architectBusy || state.isRunning;
+  el.askMethodologyBtn.disabled = state.architectBusy || state.isRunning;
+  el.applyMethodologyBtn.disabled = state.architectBusy || state.isRunning;
+}
+
+/**
+ * 将 AI 提案或预设分类法应用为当前工作台分类目录（自动备份上一版支持一键撤回）
+ */
+async function applyCategoriesDraft(newCategories, toastMessage) {
+  state.previousCategoriesBackup = structuredClone(state.categories);
+
+  // 如果新目录保留了旧目录中某个 key 且原本有二级子目录 children，平滑保留其 children
+  const prevChildrenMap = new Map();
+  for (const c of state.categories) {
+    if (Array.isArray(c.children) && c.children.length > 0) {
+      prevChildrenMap.set(c.key, c.children);
+    }
+  }
+
+  const normalized = normalizeCategories(structuredClone(newCategories)).map((c) => {
+    if ((!c.children || c.children.length === 0) && prevChildrenMap.has(c.key) && c.key !== "other") {
+      return { ...c, children: structuredClone(prevChildrenMap.get(c.key)) };
+    }
+    return c;
+  });
+
+  state.categories = normalized;
+  await saveSettings();
+  renderCategoriesEditor();
+  renderStatsAndProgress();
+  renderCategoryNav();
+  renderTabsList();
+  renderArchitectControls();
+  renderArchitectChat();
+  showToast(toastMessage || `✓ 已应用新版分类目录（共 ${normalized.length} 个分类）！`, "success", 5200);
+}
+
+/**
+ * 渲染多轮对话流与目录变更预览卡片
+ */
+function renderArchitectChat() {
+  if (!state.architectChat || state.architectChat.length === 0) {
+    el.architectChatLog.innerHTML = `
+      <div class="chat-empty">
+        <p><strong>👋 还没开始讨论</strong> — 可先在上方选一套分类法模板，或直接点击下方任意快捷提示词胶囊，和 AI 多轮迭代出最趁手的书签目录与判断标准。</p>
+        <p>提示：即使还没扫描标签页也能先聊目录；若已扫描或刚跑完一轮分类，AI 会自动读取你的高频域名与「待人工确认」低置信度样本进行针对性优化！</p>
+      </div>`;
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const turn of state.architectChat) {
+    const bubble = document.createElement("div");
+    bubble.className = `chat-bubble ${turn.role === "assistant" ? "assistant" : "user"}`;
+
+    const roleLine = document.createElement("div");
+    roleLine.className = "chat-role-line";
+    const roleName = document.createElement("span");
+    roleName.textContent =
+      turn.role === "assistant"
+        ? `🤖 AI 分类架构师${turn.model ? ` · ${turn.model}` : ""}`
+        : "🧑 我";
+    roleLine.appendChild(roleName);
+    bubble.appendChild(roleLine);
+
+    const textDiv = document.createElement("div");
+    textDiv.className = "chat-reply-text";
+    textDiv.textContent = turn.role === "assistant" ? turn.reply || "" : turn.content || "";
+    bubble.appendChild(textDiv);
+
+    if (turn.role === "assistant" && Array.isArray(turn.tips) && turn.tips.length > 0) {
+      const tipsBox = document.createElement("div");
+      tipsBox.className = "chat-tips-box";
+      const tipsTitle = document.createElement("strong");
+      tipsTitle.textContent = "💡 决策模型调优提示：";
+      tipsBox.appendChild(tipsTitle);
+
+      const ul = document.createElement("ul");
+      for (const tip of turn.tips) {
+        const li = document.createElement("li");
+        li.textContent = tip;
+        ul.appendChild(li);
+      }
+      tipsBox.appendChild(ul);
+      bubble.appendChild(tipsBox);
+    }
+
+    if (turn.role === "assistant" && Array.isArray(turn.proposedCategories) && turn.proposedCategories.length >= 2) {
+      const diff = diffCategories(state.categories, turn.proposedCategories);
+      const card = document.createElement("div");
+      card.className = "proposal-card";
+
+      const head = document.createElement("div");
+      head.className = "proposal-header";
+
+      const badges = document.createElement("div");
+      badges.className = "proposal-diff-badges";
+
+      const totalTag = document.createElement("strong");
+      totalTag.textContent = `📋 建议目录草案（共 ${turn.proposedCategories.length} 个分类）`;
+      badges.appendChild(totalTag);
+
+      if (diff.hasChanges) {
+        if (diff.added.length > 0) {
+          const b = document.createElement("span");
+          b.className = "mini-badge conf-high";
+          b.textContent = `+${diff.added.length} 新增`;
+          badges.appendChild(b);
+        }
+        if (diff.modified.length > 0) {
+          const b = document.createElement("span");
+          b.className = "mini-badge conf-mid";
+          b.textContent = `~${diff.modified.length} 调整`;
+          badges.appendChild(b);
+        }
+        if (diff.removed.length > 0) {
+          const b = document.createElement("span");
+          b.className = "mini-badge conf-low";
+          b.textContent = `-${diff.removed.length} 移除`;
+          badges.appendChild(b);
+        }
+      } else {
+        const b = document.createElement("span");
+        b.className = "mini-badge conf-high";
+        b.textContent = "✓ 与当前目录一致";
+        badges.appendChild(b);
+      }
+
+      const applyBtn = document.createElement("button");
+      applyBtn.type = "button";
+      applyBtn.className = "btn btn-success btn-sm";
+      applyBtn.textContent = diff.hasChanges ? "✓ 应用此版目录" : "✓ 已应用";
+      applyBtn.disabled = !diff.hasChanges || state.isRunning;
+      applyBtn.addEventListener("click", () => {
+        applyCategoriesDraft(
+          turn.proposedCategories,
+          `✓ 已应用 AI 架构师方案（${turn.proposedCategories.length} 个分类）！可随时点「撤回上次应用」或继续对话微调。`
+        );
+      });
+
+      head.appendChild(badges);
+      head.appendChild(applyBtn);
+      card.appendChild(head);
+
+      const list = document.createElement("div");
+      list.className = "proposal-list";
+      for (const cat of turn.proposedCategories) {
+        const item = document.createElement("div");
+        item.className = "proposal-item";
+        const itemHead = document.createElement("div");
+        itemHead.className = "proposal-item-head";
+        const dot = document.createElement("span");
+        dot.className = `color-dot dot-${cat.color || "blue"}`;
+        const lbl = document.createElement("span");
+        lbl.textContent = cat.label;
+        itemHead.appendChild(dot);
+        itemHead.appendChild(lbl);
+
+        const desc = document.createElement("div");
+        desc.className = "proposal-item-desc";
+        desc.textContent = cat.description;
+
+        item.appendChild(itemHead);
+        item.appendChild(desc);
+        list.appendChild(item);
+      }
+      card.appendChild(list);
+      bubble.appendChild(card);
+    }
+
+    frag.appendChild(bubble);
+  }
+
+  el.architectChatLog.innerHTML = "";
+  el.architectChatLog.appendChild(frag);
+  el.architectChatLog.scrollTop = el.architectChatLog.scrollHeight;
+}
+
+/**
+ * 发送一轮多轮对话消息给当前生成式引擎（免费 Gemini 4 / Flash / DeepSeek / 本地 Codex / Groq / Chrome AI）
+ */
+async function sendArchitectMessage(rawText) {
+  const text = String(rawText || "").trim();
+  if (!text || state.architectBusy || state.isRunning) return;
+
+  const pid = state.providerId;
+  const cfg = getCurrentProviderConfig();
+  if (pid !== "local_codex" && pid !== "chrome_builtin" && pid !== "custom_openai" && !cfg.apiKey.trim()) {
+    showToast(
+      `请先在上方填写 ${PROVIDER_PRESETS[pid].name} 的 API Key（或点击「复制带上下文提示词」零 Key 去网页版 Gemini 讨论）`,
+      "warning",
+      5800
+    );
+    return;
+  }
+
+  const messages = buildArchitectMessages(
+    state.architectChat,
+    text,
+    state.tabs,
+    state.categories,
+    { methodologyId: state.methodologyId, namingStyleId: state.namingStyleId }
+  );
+
+  state.architectChat.push({ role: "user", content: text });
+  state.architectBusy = true;
+  el.architectInput.value = "";
+  el.architectStatusHint.textContent = `⏳ 正在与 ${PROVIDER_PRESETS[pid].name} (${cfg.model}) 讨论目录方案...`;
+  renderArchitectControls();
+  renderArchitectChat();
+
+  try {
+    const { text: replyRaw, inputTokens } = await callGenerativeChat(messages, {
+      ...cfg,
+      expectJson: true
+    });
+    const parsed = parseArchitectResponse(replyRaw);
+    state.totalInputTokens += inputTokens || 0;
+    state.architectChat.push({
+      role: "assistant",
+      model: cfg.model,
+      reply: parsed.reply,
+      tips: parsed.tips,
+      proposedCategories: parsed.proposedCategories
+    });
+    await Promise.all([saveArchitectState(), saveSession()]);
+    el.architectStatusHint.textContent = parsed.proposedCategories
+      ? `✓ 已生成 ${parsed.proposedCategories.length} 个分类草案，可预览后一键应用或继续追问微调`
+      : "✓ 已回复，可继续追问调整细节";
+  } catch (err) {
+    state.architectChat.push({
+      role: "assistant",
+      model: cfg.model,
+      reply: `请求失败：${err.message}\n\n提示：如果是免费模型限流，可稍后重试、切换其他免费模型，或点击下方「复制带上下文提示词」粘贴到网页版 Gemini 继续讨论。`,
+      tips: [],
+      proposedCategories: null
+    });
+    el.architectStatusHint.textContent = `✗ 对话出错：${err.message}`;
+    showToast(`AI 分类架构师调用失败：${err.message}`, "error", 6000);
+  } finally {
+    state.architectBusy = false;
+    renderStatsAndProgress();
+    renderArchitectControls();
+    renderArchitectChat();
+  }
+}
+
 function bindEvents() {
   // 切换服务商
   el.providerSelect.addEventListener("change", async () => {
@@ -2487,7 +2912,7 @@ function bindEvents() {
       .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "_")
       .slice(0, 24);
     const payload = {
-      version: "2.1.0",
+      version: "2.2.0",
       exportedAt: new Date().toISOString(),
       sourceLabel: state.currentSourceLabel || "Chrome-当前",
       sources: sourceStats.map((s) => s.label),
@@ -2502,6 +2927,100 @@ function bindEvents() {
       "application/json;charset=utf-8"
     );
     showToast("已导出完整 JSON 备份（可直接导入另一浏览器合并整理）", "success");
+  });
+
+  // v2.2：AI 分类架构师 & 决策模型实战指南交互
+  el.toggleArchitectBtn.addEventListener("click", () => {
+    const willOpen = el.architectSection.classList.contains("hidden");
+    el.architectSection.classList.toggle("hidden");
+    if (willOpen) {
+      renderArchitectControls();
+      renderArchitectChat();
+      el.architectSection.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  });
+
+  el.toggleDecisionGuideBtn.addEventListener("click", () => {
+    el.decisionGuideBox.classList.toggle("hidden");
+  });
+
+  el.methodologySelect.addEventListener("change", async () => {
+    state.methodologyId = el.methodologySelect.value;
+    await saveArchitectState();
+    renderArchitectControls();
+  });
+
+  el.namingStyleSelect.addEventListener("change", async () => {
+    state.namingStyleId = el.namingStyleSelect.value;
+    await saveArchitectState();
+    renderArchitectControls();
+  });
+
+  el.applyMethodologyBtn.addEventListener("click", async () => {
+    const method = getMethodologyById(state.methodologyId);
+    await applyCategoriesDraft(
+      method.categories,
+      `⚡ 已直接套用「${method.name}」预设目录（${method.categories.length} 个分类），可随时在下方继续与 AI 多轮微调！`
+    );
+  });
+
+  el.askMethodologyBtn.addEventListener("click", async () => {
+    const method = getMethodologyById(state.methodologyId);
+    const naming = getNamingStyleById(state.namingStyleId);
+    const prompt = `请严格采用「${method.name}」（${method.guidance}）与「${naming.label}」命名规范，结合我当前扫描/导入的网页域名与标题分布，量身定制一套适合 gemini-decision-1 精准分类的互斥目录（8–14 类，含显式 other 兜底），并简要说明核心分组逻辑。`;
+    await sendArchitectMessage(prompt);
+  });
+
+  el.sendArchitectBtn.addEventListener("click", () => {
+    sendArchitectMessage(el.architectInput.value);
+  });
+
+  el.architectInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      sendArchitectMessage(el.architectInput.value);
+    }
+  });
+
+  el.copyArchitectPromptBtn.addEventListener("click", async () => {
+    const prompt = buildSingleTurnClipboardPrompt(
+      el.architectInput.value.trim(),
+      state.architectChat,
+      state.tabs,
+      state.categories,
+      { methodologyId: state.methodologyId, namingStyleId: state.namingStyleId }
+    );
+    await navigator.clipboard.writeText(prompt);
+    showToast(
+      "📋 已复制含完整上下文与决策模型法则的提示词！可粘贴到网页版 Gemini / Ask Gemini 多轮讨论，再把最终 JSON 贴入「网页版协作」一键导入。",
+      "success",
+      6000
+    );
+  });
+
+  el.undoArchitectApplyBtn.addEventListener("click", async () => {
+    if (!state.previousCategoriesBackup) return;
+    const backup = state.previousCategoriesBackup;
+    state.previousCategoriesBackup = null;
+    state.categories = normalizeCategories(backup);
+    await saveSettings();
+    renderCategoriesEditor();
+    renderStatsAndProgress();
+    renderCategoryNav();
+    renderTabsList();
+    renderArchitectControls();
+    renderArchitectChat();
+    showToast("↶ 已撤回并恢复上一版分类目录", "info");
+  });
+
+  el.clearArchitectChatBtn.addEventListener("click", async () => {
+    if (state.architectChat.length === 0) return;
+    if (!confirm("确定清空「AI 分类架构师」的对话历史吗？（不会影响已保存的分类目录或标签页）")) return;
+    state.architectChat = [];
+    el.architectStatusHint.textContent = "";
+    await saveArchitectState();
+    renderArchitectChat();
+    showToast("已开启新的分类讨论会话", "info");
   });
 
   el.closeDuplicatesBtn.addEventListener("click", async () => {
@@ -2537,6 +3056,9 @@ function bindEvents() {
 async function init() {
   await loadState();
   bindEvents();
+  renderDecisionGuideBox();
+  renderArchitectControls();
+  renderArchitectChat();
   renderStatsAndProgress();
   renderSourcesUi();
   renderCategoryNav();
