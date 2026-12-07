@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "TabPrism — AI 标签页棱镜整理器",
+  "version": "2.0.0",
+  "description": "将混乱的数百个 Chrome 标签页通过 Google Gemini Decision 1 (gemini-decision-1)、DeepSeek V4、本地 Codex CLI 或免费模型折射为清晰的分类书签与彩色标签组。",
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "bookmarks",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://generativelanguage.googleapis.com/*",
+    "https://api.deepseek.com/*",
+    "https://api.groq.com/*",
+    "https://openrouter.ai/*",
+    "https://api.siliconflow.cn/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "打开 TabPrism 标签页智能整理器",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

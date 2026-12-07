@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TabPrism — AI 标签页棱镜整理器</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部栏 -->
+    <header class="topbar">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="TabPrism" class="brand-icon" />
+        <div>
+          <h1>TabPrism <span class="ver-tag">v2.0</span></h1>
+          <p class="subtitle">
+            把几百个杂乱标签页折射为清晰分类 · 支持 <code>gemini-decision-1</code> · <code>gemini-4-hydrogen</code> · DeepSeek V4 · 本地 Codex CLI · 网页版 Gemini 协作
+          </p>
+        </div>
+      </div>
+
+      <div class="stats-strip" id="statsStrip">
+        <div class="stat-pill">
+          <span class="stat-label">扫描标签页</span>
+          <strong id="statTotal">0</strong>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-label">去重后唯一</span>
+          <strong id="statUnique">0</strong>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-label">重复页</span>
+          <strong id="statDup">0</strong>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-label">已决策分类</span>
+          <strong id="statDone">0</strong>
+        </div>
+        <div class="stat-pill accent">
+          <span class="stat-label">累计输入 Token</span>
+          <strong id="statTokens">0</strong>
+        </div>
+      </div>
+    </header>
+
+    <!-- 全局提示条 -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- 主流程控制面板 -->
+    <section class="control-grid">
+      <!-- 卡片 1：多模型与本地 Codex 智能配置 -->
+      <div class="card">
+        <div class="card-header">
+          <h2><span class="step-badge">1</span> 模型引擎配置（填入 Key 自动识别推荐）</h2>
+          <a id="providerHelpLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="link-btn">
+            Google AI Studio 免费申请 ↗
+          </a>
+        </div>
+
+        <div class="provider-grid-row">
+          <div class="field-row compact">
+            <label for="providerSelect">选择服务商 / 本地引擎</label>
+            <select id="providerSelect">
+              <option value="gemini">🌟 Google Gemini（决策模型每日 10,000 次免费 + 免费 Flash）</option>
+              <option value="deepseek">💎 DeepSeek 官方 API（deepseek-flash / deepseek-v4-pro）</option>
+              <option value="local_codex">💻 本地 Codex CLI 桥接（免 API Key · 复用本机 Codex）</option>
+              <option value="groq">⚡ Groq 官方免费 API（免费高速 Llama / Qwen）</option>
+              <option value="openrouter">🆓 OpenRouter 免费模型（:free 自动路由）</option>
+              <option value="siliconflow">🇨🇳 硅基流动 SiliconFlow（国内直连 · 含永久免费模型）</option>
+              <option value="chrome_builtin">🧠 Chrome 内置端侧 AI（Gemini Nano · 100% 离线免费）</option>
+              <option value="custom_openai">🔧 自定义 OpenAI 兼容（含本地 Ollama / LM Studio）</option>
+            </select>
+          </div>
+
+          <div class="field-row compact">
+            <label for="modelSelect">生成/批量分类模型（支持自动推荐）</label>
+            <select id="modelSelect"></select>
+          </div>
+        </div>
+
+        <div class="field-row" id="apiKeyRow">
+          <label for="apiKeyInput" id="apiKeyLabel">API Key（粘贴任意 Key 自动识别厂商，仅存本地浏览器）</label>
+          <div class="input-group">
+            <input
+              type="password"
+              id="apiKeyInput"
+              placeholder="粘贴 AIza... / sk-... / gsk_... / sk-or-v1-... 自动识别"
+              autocomplete="off"
+            />
+            <button type="button" id="toggleKeyBtn" class="btn btn-ghost">显示</button>
+            <button type="button" id="testKeyBtn" class="btn btn-secondary">探测模型 & 测试</button>
+          </div>
+        </div>
+
+        <div class="field-row hidden" id="baseUrlRow">
+          <label for="baseUrlInput" id="baseUrlLabel">接口地址（Base URL）</label>
+          <div class="input-group">
+            <input type="text" id="baseUrlInput" placeholder="http://127.0.0.1:18765" />
+            <button type="button" id="testLocalBtn" class="btn btn-secondary">检测连接</button>
+          </div>
+        </div>
+
+        <div id="providerNoteBox" class="hint-text"></div>
+        <div id="apiTestStatus" class="hint-text"></div>
+
+        <!-- 分类执行引擎模式（支持最强混搭：例如本地 Codex 定目录 + Gemini Decision 1 免费分类） -->
+        <div class="engine-mode-box">
+          <div class="setting-item">
+            <label for="classifyEngineSelect">阶段二（批量分类）执行引擎</label>
+            <select id="classifyEngineSelect">
+              <option value="gemini_decision">🌟 Google Gemini Decision 1（原生概率决策 · 每天免费 10,000 次）</option>
+              <option value="active_provider_batch">⚡ 当前所选服务商的批量打包模式（每批 20~25 页）</option>
+            </select>
+          </div>
+          <div class="setting-item hidden" id="separateGeminiKeyBox">
+            <label for="geminiDecisionKeyInput">Gemini Decision 专用 Key（可与上面服务商混搭）</label>
+            <input
+              type="password"
+              id="geminiDecisionKeyInput"
+              placeholder="AIza...（若想用 Gemini Decision 1 免费分类请填此项）"
+              autocomplete="off"
+            />
+          </div>
+        </div>
+
+        <div class="action-row">
+          <button type="button" id="scanBtn" class="btn btn-primary">
+            🔍 扫描全部 Chrome 窗口标签页
+          </button>
+          <button type="button" id="suggestCatsBtn" class="btn btn-secondary" disabled>
+            ✨ AI 自动定制分类目录
+          </button>
+          <button type="button" id="toggleWebGeminiBtn" class="btn btn-ghost btn-sm">
+            📋 网页版 / 右上角 Ask Gemini 零 Key 协作 ▾
+          </button>
+        </div>
+      </div>
+
+      <!-- 卡片 2：决策模型执行与进度 -->
+      <div class="card">
+        <div class="card-header">
+          <h2><span class="step-badge">2</span> 启动智能分类梳理</h2>
+          <button type="button" id="toggleCatsEditorBtn" class="btn btn-ghost btn-sm">
+            管理分类目录 (<span id="catCountBadge">10</span>) ▾
+          </button>
+        </div>
+
+        <div class="settings-row">
+          <div class="setting-item">
+            <label for="thresholdSlider">
+              置信度自动归类阈值：<strong id="thresholdValue">0.70</strong>
+            </label>
+            <input type="range" id="thresholdSlider" min="0.50" max="0.95" step="0.05" value="0.70" />
+            <span class="micro-hint">低于该置信度自动放入「待人工确认」，防止错分</span>
+          </div>
+
+          <div class="setting-item">
+            <label for="concurrencySelect">并发速率模式</label>
+            <select id="concurrencySelect">
+              <option value="1">单线程最稳妥（1 并发 · 适合本地 Codex / 端侧 AI）</option>
+              <option value="2" selected>免费层稳妥模式（2 并发 · 防限流）</option>
+              <option value="5">标准模式（5 并发）</option>
+              <option value="10">付费高速模式（10 并发 · Tier 1+）</option>
+            </select>
+            <span class="micro-hint">遇 429 自动退避重试，支持随时暂停与断点续跑</span>
+          </div>
+        </div>
+
+        <div class="progress-box">
+          <div class="progress-meta">
+            <span id="progressText">等待扫描标签页...</span>
+            <span id="progressPercent">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+          </div>
+          <div class="progress-sub" id="progressSub">
+            提示：分类过程随时可暂停，进度自动保存；重复 URL 自动复用结果不重复消耗额度。
+          </div>
+        </div>
+
+        <div class="action-row">
+          <button type="button" id="startClassifyBtn" class="btn btn-primary" disabled>
+            ⚡ 开始智能分类
+          </button>
+          <button type="button" id="pauseClassifyBtn" class="btn btn-warning hidden">
+            ⏸ 暂停
+          </button>
+          <button type="button" id="reclassifyAllBtn" class="btn btn-ghost" disabled>
+            ↻ 清空结果重跑
+          </button>
+          <button type="button" id="clearCacheBtn" class="btn btn-ghost">
+            🗑 清空工作台缓存
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 可折叠：网页版 Gemini / 右上角 Ask Gemini 零风控剪贴板协作面板 -->
+    <section id="webGeminiSection" class="card collapsible hidden">
+      <div class="card-header">
+        <div>
+          <h2>📋 网页版 Gemini / Chrome 右上角「问问 Gemini」零 Key 协作</h2>
+          <p class="micro-hint">
+            Chrome 右上角自带的「Ask Gemini」及网页版 Gemini 不允许扩展用脚本私自抓取，采用「一键复制提示词 → 粘贴对话 → 粘贴回 JSON」100% 合规零封号风险！
+            最推荐组合：<strong>用网页版 Gemini 免费生成专属分类目录 + 用 Gemini Decision 1 免费 API 跑全量几百页分类</strong>。
+          </p>
+        </div>
+        <div class="btn-inline-group">
+          <button type="button" id="copyWebGeminiPromptBtn" class="btn btn-primary btn-sm">
+            📋 1. 复制目录生成提示词
+          </button>
+          <a href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">
+            打开网页版 Gemini ↗
+          </a>
+        </div>
+      </div>
+      <div class="web-gemini-grid">
+        <div class="field-row compact">
+          <label for="webGeminiReplyInput">2. 将网页版 Gemini / 右上角 Ask Gemini 回复的 JSON 粘贴到这里：</label>
+          <textarea
+            id="webGeminiReplyInput"
+            rows="5"
+            placeholder='粘贴 Gemini 返回的 JSON 数组，例如：[{"key":"ai_tools","label":"AI工具","description":"..."}]'
+          ></textarea>
+        </div>
+        <div class="action-row">
+          <button type="button" id="importWebGeminiCatsBtn" class="btn btn-success btn-sm">
+            ✓ 3. 一键导入为当前分类目录
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 可折叠：分类目录编辑器 -->
+    <section id="categoriesEditorSection" class="card collapsible hidden">
+      <div class="card-header">
+        <div>
+          <h2>分类目录与判断标准（Criteria）</h2>
+          <p class="micro-hint">
+            提示：<code>gemini-decision-1</code> 依据每条的「判断标准描述」计算校准概率，描述越清晰、互不重叠，分类越准。
+          </p>
+        </div>
+        <div class="btn-inline-group">
+          <button type="button" id="addCategoryBtn" class="btn btn-secondary btn-sm">+ 新增分类</button>
+          <button type="button" id="resetCategoriesBtn" class="btn btn-ghost btn-sm">恢复默认目录</button>
+          <button type="button" id="saveCategoriesBtn" class="btn btn-primary btn-sm">保存目录</button>
+        </div>
+      </div>
+      <div id="categoriesList" class="categories-editor-list"></div>
+    </section>
+
+    <!-- 第三步：一键输出工具条 -->
+    <section class="card output-bar" id="outputBar">
+      <div class="output-left">
+        <h2><span class="step-badge">3</span> 一键收藏与整理回写</h2>
+        <div class="output-options">
+          <label class="checkbox-label">
+            <input type="checkbox" id="optDedup" checked />
+            <span>收藏/导出时自动去重</span>
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="optCollapseGroups" />
+            <span>创建标签页分组后自动折叠</span>
+          </label>
+          <select id="bookmarkParentSelect" title="书签保存位置">
+            <option value="1" selected>保存到：书签栏</option>
+            <option value="2">保存到：其他书签</option>
+          </select>
+          <input
+            type="text"
+            id="rootFolderNameInput"
+            class="folder-name-input"
+            placeholder="书签根文件夹名（留空自动带日期）"
+          />
+        </div>
+      </div>
+
+      <div class="output-actions">
+        <button type="button" id="saveBookmarksBtn" class="btn btn-success" disabled>
+          🔖 一键保存到 Chrome 书签
+        </button>
+        <button type="button" id="applyTabGroupsBtn" class="btn btn-primary" disabled>
+          🎨 一键创建 Chrome 标签页分组
+        </button>
+        <button type="button" id="exportHtmlBtn" class="btn btn-secondary" disabled>
+          📥 导出书签 HTML
+        </button>
+        <button type="button" id="exportMdBtn" class="btn btn-ghost" disabled>
+          📝 导出 Markdown
+        </button>
+        <button type="button" id="exportJsonBtn" class="btn btn-ghost" disabled>
+          💾 导出 JSON
+        </button>
+        <button type="button" id="closeDuplicatesBtn" class="btn btn-danger-outline" disabled>
+          🧹 仅关闭重复页
+        </button>
+      </div>
+    </section>
+
+    <!-- 主结果工作区：左侧分类树 + 右侧标签页明细 -->
+    <main class="workspace">
+      <aside class="sidebar card">
+        <div class="sidebar-title">分类视图</div>
+        <div id="categoryNav" class="category-nav">
+          <div class="empty-nav">请先点击「扫描全部 Chrome 窗口标签页」</div>
+        </div>
+      </aside>
+
+      <section class="results-pane card">
+        <div class="results-toolbar">
+          <div class="toolbar-left">
+            <h3 id="currentFilterTitle">全部标签页</h3>
+            <span id="currentFilterCount" class="count-badge">0</span>
+          </div>
+
+          <div class="toolbar-right">
+            <input
+              type="search"
+              id="searchInput"
+              class="search-input"
+              placeholder="搜索标题、域名或网址..."
+            />
+            <select id="sortSelect">
+              <option value="value_desc" selected>按留存价值降序</option>
+              <option value="conf_asc">按置信度升序（优先复核）</option>
+              <option value="conf_desc">按置信度降序</option>
+              <option value="window">按原窗口顺序</option>
+            </select>
+            <button type="button" id="acceptAllSuggestionsBtn" class="btn btn-ghost btn-sm hidden">
+              ✓ 全部采纳 AI 首选建议
+            </button>
+          </div>
+        </div>
+
+        <div id="tabsList" class="tabs-list">
+          <div class="empty-state">
+            <div class="empty-emoji">🗂️</div>
+            <h3>准备就绪</h3>
+            <p>
+              点击左上角 <strong>「扫描全部 Chrome 窗口标签页」</strong>，支持用
+              <code>gemini-decision-1</code>、DeepSeek、本地 Codex CLI、免费模型或网页版 Gemini 协作完成全量整理。
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
