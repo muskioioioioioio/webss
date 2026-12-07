@@ -13,9 +13,9 @@
       <div class="brand">
         <img src="icons/icon48.png" alt="TabPrism" class="brand-icon" />
         <div>
-          <h1>TabPrism <span class="ver-tag">v2.1</span></h1>
+          <h1>TabPrism <span class="ver-tag">v2.2</span></h1>
           <p class="subtitle">
-            把几百上千个杂乱标签页折射为清晰多级分类 · 支持 <code>gemini-decision-1</code> · DeepSeek V4 · 本地 Codex CLI · 多浏览器合并 · 大分类二级裂变
+            AI 分类架构师多轮共创 + <code>gemini-decision-1</code> 精准执行 · 支持免费 Gemini 4 · DeepSeek V4 · 本地 Codex CLI · 多浏览器合并 · 大分类二级裂变
           </p>
         </div>
       </div>
@@ -129,10 +129,13 @@
             🔍 扫描全部 Chrome 窗口标签页
           </button>
           <button type="button" id="suggestCatsBtn" class="btn btn-secondary" disabled>
-            ✨ AI 自动定制分类目录
+            ✨ AI 一键定制目录
+          </button>
+          <button type="button" id="toggleArchitectBtn" class="btn btn-split-highlight btn-sm">
+            💬 AI 分类架构师 & 决策指南 ▾
           </button>
           <button type="button" id="toggleImportBtn" class="btn btn-secondary btn-sm">
-            📂 多浏览器 / 多 Profile 合并导入 ▾
+            📂 多浏览器合并导入 ▾
           </button>
           <button type="button" id="toggleWebGeminiBtn" class="btn btn-ghost btn-sm">
             📋 网页版 / Ask Gemini 协作 ▾
@@ -196,6 +199,79 @@
           <button type="button" id="clearCacheBtn" class="btn btn-ghost">
             🗑 清空工作台缓存
           </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 可折叠：AI 分类架构师（多轮对话讨论目录）& 决策模型实战指南 -->
+    <section id="architectSection" class="card collapsible architect-panel hidden">
+      <div class="card-header">
+        <div>
+          <h2>💬 AI 分类架构师（多轮对话调整目录）&amp; 决策模型实战指南</h2>
+          <p class="micro-hint">
+            先用免费 <code>gemini-4-hydrogen</code> / <code>gemini-3.8-flash</code> / DeepSeek / 本地 Codex 多轮共创命名、分类法与互斥判断标准（Criteria），定稿后再交由 <code>gemini-decision-1</code> 每天免费 10,000 次高速精准归类。
+          </p>
+        </div>
+        <div class="btn-inline-group">
+          <button type="button" id="toggleDecisionGuideBtn" class="btn btn-secondary btn-sm">
+            📖 决策模型场景 &amp; 4步流程 ▾
+          </button>
+          <button type="button" id="undoArchitectApplyBtn" class="btn btn-ghost btn-sm" disabled>
+            ↶ 撤回上次应用
+          </button>
+          <button type="button" id="clearArchitectChatBtn" class="btn btn-ghost btn-sm">
+            🗑 清空对话
+          </button>
+        </div>
+      </div>
+
+      <!-- 决策模型使用场景、5条黄金法则与4步标准流程（由 JS 从 DECISION_MODEL_GUIDE 渲染） -->
+      <div id="decisionGuideBox" class="decision-guide-box"></div>
+
+      <!-- 预制分类法 & 命名风格快捷工具条 -->
+      <div class="architect-preset-bar">
+        <div class="architect-preset-grid">
+          <div class="field-row compact">
+            <label for="methodologySelect">高效分类法预设（支持一键套用或发给 AI 个性化裁剪）</label>
+            <select id="methodologySelect"></select>
+          </div>
+          <div class="field-row compact">
+            <label for="namingStyleSelect">目录命名规范偏好（多轮对话自动遵守）</label>
+            <select id="namingStyleSelect"></select>
+          </div>
+          <div class="btn-inline-group">
+            <button type="button" id="applyMethodologyBtn" class="btn btn-secondary btn-sm">
+              ⚡ 直接套用模板
+            </button>
+            <button type="button" id="askMethodologyBtn" class="btn btn-primary btn-sm">
+              💬 结合我的网页让 AI 定制
+            </button>
+          </div>
+        </div>
+        <div id="methodologyHint" class="micro-hint"></div>
+      </div>
+
+      <!-- 多轮对话历史流 -->
+      <div id="architectChatLog" class="architect-chat-log"></div>
+
+      <!-- 预制场景快捷提示词胶囊 -->
+      <div id="architectPromptChips" class="architect-chips-row"></div>
+
+      <!-- 对话输入框 -->
+      <div class="architect-composer">
+        <textarea
+          id="architectInput"
+          rows="2"
+          placeholder="输入你的分类调整想法，支持多轮追问（如：把 AI 工具和编程分开、去掉购物类、按 PARA 重排并给每个分类补上常见域名锚点）… Enter 发送，Shift+Enter 换行"
+        ></textarea>
+        <div class="action-row">
+          <button type="button" id="sendArchitectBtn" class="btn btn-primary btn-sm">
+            发送讨论 ↵
+          </button>
+          <button type="button" id="copyArchitectPromptBtn" class="btn btn-ghost btn-sm">
+            📋 复制带上下文提示词（零 Key 去网页版 Gemini 讨论）
+          </button>
+          <span id="architectStatusHint" class="micro-hint"></span>
         </div>
       </div>
     </section>
