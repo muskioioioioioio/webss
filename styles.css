@@ -126,6 +126,57 @@
   color-scheme: light;
 }
 
+/* ==================== 经典双拼模式（浅色画布 + 黑曜石灵动岛） ==================== */
+[data-theme="obsidian"] {
+  color-scheme: light;
+  --island-bg: #18181B;
+  --island-surface: #242429;
+  --island-surface-hover: #2F2F36;
+  --island-input-bg: #121215;
+  --island-border: rgba(255, 255, 255, 0.14);
+  --island-hairline: rgba(255, 255, 255, 0.09);
+  --island-ink: #F5F5F7;
+  --island-ink-2: #D1D1D6;
+  --island-muted: #A1A1A6;
+  --island-accent: #0A84FF;
+  --island-accent-text: #409CFF;
+  --island-accent-soft: rgba(10, 132, 255, 0.22);
+  --island-accent-border: rgba(10, 132, 255, 0.40);
+  --island-nav-bg: #121215;
+  --island-glider-bg: #323238;
+  --island-glider-border: rgba(255, 255, 255, 0.12);
+  --island-glider-shadow: 0 2px 6px rgba(0, 0, 0, 0.34);
+  --island-primary-bg: #0A84FF;
+  --island-primary-hover: #2E96FF;
+  --island-primary-ink: #FFFFFF;
+  --island-ghost-bg: rgba(255, 255, 255, 0.09);
+  --island-ghost-hover: rgba(255, 255, 255, 0.16);
+  --island-danger-bg: rgba(255, 69, 58, 0.16);
+  --island-danger-border: rgba(255, 69, 58, 0.32);
+  --island-danger-ink: #FF6961;
+  --island-danger-hover-bg: #FF453A;
+  --island-dot-idle: #E5482B;
+  --island-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.28),
+    0 2px 8px rgba(0, 0, 0, 0.16);
+  --island-shadow-hover:
+    0 16px 40px rgba(0, 0, 0, 0.34),
+    0 3px 10px rgba(0, 0, 0, 0.20);
+  --island-shadow-expanded:
+    0 24px 60px rgba(0, 0, 0, 0.42),
+    0 6px 18px rgba(0, 0, 0, 0.24);
+  --island-sheen-color: rgba(255, 255, 255, 0.12);
+  --island-scrollbar-thumb: rgba(255, 255, 255, 0.20);
+}
+
+[data-theme="obsidian"] .dynamic-island {
+  color-scheme: dark;
+}
+
+[data-theme="obsidian"] .dynamic-island select {
+  --select-chevron: var(--select-chevron-dark);
+}
+
 /* ==================== Apple macOS Dark Mode 双模原生适配 ==================== */
 [data-theme="dark"] {
   color-scheme: dark;
@@ -318,12 +369,14 @@ code {
   background: rgba(0, 0, 0, 0.52);
 }
 
-/* 锚点恒定在 top: 10px，高反差纯实色卡片胶囊（双模跟随系统/手动外观，无灰雾） */
+/* 锚点恒定在 top: 10px，高反差纯实色卡片胶囊（双模跟随系统/手动外观，无灰雾，支持拖拽移动与归位） */
 .dynamic-island {
+  --island-x: 0px;
+  --island-y: 0px;
   position: fixed;
   top: 10px;
   left: 50%;
-  transform: translate3d(-50%, 0, 0) scale(1);
+  transform: translate3d(calc(-50% + var(--island-x)), var(--island-y), 0) scale(1);
   transform-origin: top center;
   z-index: 1000;
   width: max-content;
@@ -344,13 +397,26 @@ code {
     color 0.20s ease;
 }
 
-.dynamic-island[data-expanded="false"]:hover {
-  transform: translate3d(-50%, 0, 0) scale(1.012);
+.dynamic-island[data-expanded="false"]:not(.is-dragging):hover {
+  transform: translate3d(calc(-50% + var(--island-x)), var(--island-y), 0) scale(1.012);
   box-shadow: var(--island-shadow-hover);
 }
 
-.dynamic-island[data-expanded="false"]:active {
-  transform: translate3d(-50%, 0, 0) scale(0.992);
+.dynamic-island[data-expanded="false"]:not(.is-dragging):active {
+  transform: translate3d(calc(-50% + var(--island-x)), var(--island-y), 0) scale(0.992);
+}
+
+.dynamic-island.is-dragging {
+  transition: none !important;
+  cursor: grabbing !important;
+  user-select: none;
+  box-shadow: var(--island-shadow-expanded);
+}
+
+.dynamic-island.is-snapping {
+  transition:
+    transform 0.32s var(--spring-glider),
+    box-shadow 0.22s ease !important;
 }
 
 .dynamic-island.is-morphing {
@@ -363,7 +429,7 @@ code {
 }
 
 .dynamic-island[data-expanded="true"] {
-  width: min(740px, calc(100vw - 28px));
+  width: min(760px, calc(100vw - 28px));
   border-radius: 20px;
   box-shadow: var(--island-shadow-expanded);
 }
@@ -404,6 +470,35 @@ code {
   gap: 5px;
   padding: 0 6px;
   height: calc(var(--island-h) - 2px);
+  cursor: grab;
+  touch-action: none;
+}
+
+.island-drag-handle {
+  width: 20px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--island-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  touch-action: none;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.island-drag-handle:hover {
+  background: var(--island-surface);
+  color: var(--island-ink);
+}
+
+.dynamic-island.is-dragging .island-drag-handle,
+.dynamic-island.is-dragging .island-compact-bar {
+  cursor: grabbing;
 }
 
 .dynamic-island[data-expanded="true"] .island-compact-bar {
@@ -487,13 +582,29 @@ code {
   transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
 }
 
-.island-mini-btn:hover {
+.island-mini-btn:hover:not(:disabled) {
   background: var(--island-surface);
   color: var(--island-ink);
 }
 
-.island-mini-btn:active {
+.island-mini-btn.active {
+  background: var(--island-primary-bg);
+  color: var(--island-primary-ink);
+  font-weight: 600;
+}
+
+.island-mini-btn.active:hover:not(:disabled) {
+  background: var(--island-primary-hover);
+  color: #FFFFFF;
+}
+
+.island-mini-btn:active:not(:disabled) {
   transform: scale(0.95);
+}
+
+.island-mini-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .island-dot {
@@ -734,6 +845,9 @@ code {
   padding: 8px 12px 8px 16px;
   border-bottom: 0.5px solid var(--island-hairline);
   flex-shrink: 0;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
 
 .island-expanded-brand {
@@ -853,6 +967,14 @@ code {
   padding: 10px 16px 9px;
   border-bottom: 0.5px solid var(--island-hairline);
   flex-shrink: 0;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.dynamic-island.is-dragging .island-expanded-topbar,
+.dynamic-island.is-dragging .island-drawer-header {
+  cursor: grabbing;
 }
 
 .island-drawer-title {
@@ -888,6 +1010,31 @@ code {
   background: var(--island-surface);
   border: 0.5px solid var(--island-border);
   color: var(--island-ink-2);
+}
+
+.island-reset-pos-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 0.5px solid var(--island-border);
+  background: var(--island-surface);
+  color: var(--island-ink-2);
+  font-family: var(--mac-font-sans);
+  font-size: var(--mac-size-caption);
+  line-height: 1;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+
+.island-reset-pos-btn:hover {
+  background: var(--island-surface-hover);
+  color: var(--island-ink);
+}
+
+.island-reset-pos-btn:active {
+  transform: scale(0.95);
 }
 
 .island-close-btn {
@@ -1124,6 +1271,28 @@ code {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.panel-step-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 0.5px solid var(--island-hairline);
+}
+
+.output-preview-bar {
+  padding: 8px 12px;
+  border-radius: var(--mac-radius-card);
+  background: var(--island-surface);
+  border: 0.5px solid var(--island-hairline);
+  font-size: var(--mac-size-callout);
+  line-height: var(--mac-lh-callout);
+  font-variant-numeric: tabular-nums;
+  color: var(--island-ink-2);
 }
 
 .panel-disclosure {
@@ -1431,6 +1600,10 @@ code {
   font-weight: 600;
 }
 
+.btn-island-warning:hover:not(:disabled) {
+  background: #FFB340;
+}
+
 .btn-island-danger {
   background: var(--island-danger-bg);
   border-color: var(--island-danger-border);
@@ -1446,7 +1619,8 @@ code {
 .dynamic-island .btn:disabled {
   background: var(--island-surface);
   border-color: var(--island-hairline);
-  color: var(--mac-label-3);
+  color: var(--island-muted);
+  opacity: 0.56;
   cursor: not-allowed;
 }
 
@@ -1486,6 +1660,11 @@ code {
 
 .btn-success {
   background: var(--mac-green);
+  color: #FFFFFF;
+}
+
+[data-theme="dark"] .btn-success {
+  background: #248A3D;
   color: #FFFFFF;
 }
 
@@ -2104,18 +2283,26 @@ code {
   min-width: 0;
 }
 
-.theme-toggle-btn {
+.theme-switcher {
   position: relative;
   z-index: 950;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
   height: 26px;
-  padding: 0 10px;
+  padding: 2px;
   border-radius: 999px;
   border: 0.5px solid var(--mac-sep);
-  background: var(--mac-btn-bg);
-  color: var(--mac-label);
+  background: var(--mac-surface-card);
+  flex-shrink: 0;
+}
+
+.theme-seg-btn {
+  height: 20px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mac-label-2);
   font-family: var(--mac-font-sans);
   font-size: var(--mac-size-callout);
   line-height: 1;
@@ -2123,16 +2310,23 @@ code {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  flex-shrink: 0;
-  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.theme-toggle-btn:hover {
-  background: var(--mac-btn-hover);
+.theme-seg-btn:hover {
+  color: var(--mac-label);
 }
 
-.theme-toggle-btn:active {
-  transform: scale(0.96);
+.theme-seg-btn.active {
+  background: var(--mac-canvas-bg);
+  color: var(--mac-label);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+[data-theme="dark"] .theme-seg-btn.active {
+  background: var(--mac-btn-active);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 .engine-status-btn {
@@ -3346,6 +3540,11 @@ code {
   justify-content: center;
 }
 
+.sort-complete-badge.is-idle {
+  background: rgba(0, 122, 255, 0.12);
+  color: var(--mac-blue-text);
+}
+
 .sort-complete-title {
   font-size: 14.5px;
   font-weight: 600;
@@ -3361,6 +3560,8 @@ code {
 .sort-complete-actions {
   margin-top: 4px;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 8px;
 }
 
@@ -3751,6 +3952,13 @@ code {
   gap: 8px;
   font-size: 13.5px;
   color: var(--mac-label);
+}
+
+.sort-sheet-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .sort-sheet-close {

@@ -505,29 +505,51 @@ test("v2.4 live probe verifies Gemini 4 Hydrogen first and auto-falls back to ge
   }
 });
 
-test("v2.4 dual-theme Light/Dark UI & Island CSS integrity (no forced dark Island or blurred toast)", () => {
+test("v2.5 triple-theme, default sorting stage, 5-step workflow & draggable Island integrity", () => {
   const html = fs.readFileSync(path.join(ROOT, "dashboard.html"), "utf8");
   const css = fs.readFileSync(path.join(ROOT, "styles.css"), "utf8");
 
-  assert.ok(html.includes('id="themeToggleBtn"'), "dashboard.html must contain topbar #themeToggleBtn");
+  assert.ok(html.includes('id="themeSwitcher"'), "dashboard.html must contain topbar #themeSwitcher");
+  assert.ok(html.includes('id="themeLightBtn"'), "dashboard.html must contain #themeLightBtn");
+  assert.ok(html.includes('id="themeObsidianBtn"'), "dashboard.html must contain #themeObsidianBtn");
+  assert.ok(html.includes('id="themeDarkBtn"'), "dashboard.html must contain #themeDarkBtn");
+  assert.ok(html.includes('id="islandDragHandle"'), "dashboard.html must contain #islandDragHandle");
+  assert.ok(html.includes('id="islandResetPosBtn"'), "dashboard.html must contain #islandResetPosBtn");
   assert.ok(html.includes('id="workflowGuideBar"'), "dashboard.html must contain #workflowGuideBar");
   assert.ok(html.includes('id="engineAdvancedDetails"'), "dashboard.html must collapse advanced engine settings");
-  assert.ok(html.includes('class="onboarding-card"'), "dashboard.html must provide 4-step .onboarding-card");
+  assert.ok(html.includes('class="results-pane is-sorting-mode"'), "dashboard.html must default to sorting mode");
+  assert.ok(html.includes('id="modeSortBtn" class="view-mode-btn active"'), "dashboard.html must mark #modeSortBtn active by default");
+  assert.ok(html.includes('id="sortingStageContainer" class="sort-stage-container"'), "dashboard.html must show #sortingStageContainer by default");
+  assert.ok(html.includes('id="tabsList" class="tabs-list hidden"'), "dashboard.html must hide #tabsList when sorting mode is default");
+  assert.ok(html.includes("3 架构师"), "dashboard.html must expose step 3 架构师 in Island nav");
+  assert.ok(html.includes('id="outputPreviewSummary"'), "dashboard.html must include #outputPreviewSummary");
+  assert.ok(html.includes('class="onboarding-card"'), "dashboard.html must provide 5-step .onboarding-card");
 
-  const islandRuleMatch = css.match(/\.dynamic-island\s*\{[^}]*\}/);
-  assert.ok(islandRuleMatch, "styles.css must define .dynamic-island");
-  assert.equal(/color-scheme\s*:\s*dark/.test(islandRuleMatch[0]), false, ".dynamic-island must follow dual-theme tokens instead of forced color-scheme: dark");
+  const islandRuleMatch = css.match(/^\.dynamic-island\s*\{[^}]*\}/m);
+  assert.ok(islandRuleMatch, "styles.css must define base .dynamic-island");
+  assert.equal(/color-scheme\s*:\s*dark/.test(islandRuleMatch[0]), false, "base .dynamic-island must not force color-scheme: dark");
+  assert.ok(islandRuleMatch[0].includes("--island-x"), ".dynamic-island must position using --island-x CSS variable");
 
   const toastRuleMatch = css.match(/\.toast\s*\{[^}]*\}/);
   assert.ok(toastRuleMatch, "styles.css must define .toast");
   assert.equal(/backdrop-filter\s*:/.test(toastRuleMatch[0]), false, ".toast must stay crisp without backdrop-filter blur");
 
-  for (const selector of [".onboarding-card", ".workflow-guide-bar", ".theme-toggle-btn"]) {
+  for (const selector of [
+    '[data-theme="obsidian"]',
+    ".theme-switcher",
+    ".theme-seg-btn",
+    ".island-drag-handle",
+    ".island-reset-pos-btn",
+    ".panel-step-footer",
+    ".output-preview-bar",
+    ".onboarding-card",
+    ".workflow-guide-bar"
+  ]) {
     assert.ok(css.includes(selector), `styles.css must define ${selector}`);
   }
 });
 
-test("v2.4 production static integrity: zero dev junk, zero innerHTML clears, zero fake sorting fallbacks, CSS completeness", () => {
+test("v2.5 production static integrity: zero dev junk, zero innerHTML clears, zero fake sorting fallbacks, CSS completeness", () => {
   assert.equal(fs.existsSync(path.join(ROOT, "dev")), false, "dev/ directory must not exist");
   const legacyStageName = `js/${["pr", "ism"].join("")}-stage.js`;
   const legacyBrandPrefix = ["tab", "pr", "ism"].join("");
@@ -541,7 +563,7 @@ test("v2.4 production static integrity: zero dev junk, zero innerHTML clears, ze
   }
 
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
-  assert.equal(manifest.version, "2.4.0");
+  assert.equal(manifest.version, "2.5.0");
   assert.ok(Array.isArray(manifest.optional_host_permissions) && manifest.optional_host_permissions.length > 0);
   assert.ok(manifest.description.length <= 132);
   assert.ok(manifest.name.includes("webss"), "manifest.name must identify webss");

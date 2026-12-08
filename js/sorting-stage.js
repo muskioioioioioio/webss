@@ -94,6 +94,8 @@ export class SortingStage {
     this.onRequestPause = options.onRequestPause || (() => {});
     this.onRequestScan = options.onRequestScan || (() => {});
     this.onRequestImport = options.onRequestImport || (() => {});
+    this.onRequestEngine = options.onRequestEngine || (() => {});
+    this.onRequestSplitCategory = options.onRequestSplitCategory || (() => {});
     this.onStateChange = options.onStateChange || (() => {});
 
     this.categories = [];
@@ -108,6 +110,7 @@ export class SortingStage {
     this.threshold = 0.7;
     this.speed = 1;
     this.isLiveRunning = false;
+    this.engineReady = false;
     this.isReplaying = false;
     this.isBusy = false;
     this.activeFlights = 0;
@@ -159,14 +162,15 @@ export class SortingStage {
             <div class="sort-deck-viewport">
               <div class="sort-deck" data-sort-deck></div>
               <div class="sort-complete-card" data-sort-complete>
-                <div class="sort-complete-badge" data-sort-complete-badge aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                <div class="sort-complete-badge is-idle" data-sort-complete-badge aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
                 </div>
-                <div class="sort-complete-title" data-sort-complete-title>等待标签页数据</div>
-                <div class="sort-complete-sub" data-sort-complete-sub></div>
+                <div class="sort-complete-title" data-sort-complete-title>按步骤开始整理</div>
+                <div class="sort-complete-sub" data-sort-complete-sub>1 收集标签 → 2 连 AI → 3 架构师定目录 → 4 实时分拣 → 5 保存</div>
                 <div class="sort-complete-actions">
-                  <button type="button" class="btn btn-primary-mono btn-sm hidden" data-sort-empty-scan>扫描 Chrome 标签页</button>
+                  <button type="button" class="btn btn-primary-mono btn-sm hidden" data-sort-empty-scan>1. 扫描标签页</button>
                   <button type="button" class="btn btn-subtle btn-sm hidden" data-sort-empty-import>导入书签</button>
+                  <button type="button" class="btn btn-subtle btn-sm hidden" data-sort-empty-engine>2. 配置 AI</button>
                   <button type="button" class="btn btn-primary-mono btn-sm hidden" data-sort-complete-replay>回放分拣过程</button>
                 </div>
               </div>
@@ -175,9 +179,9 @@ export class SortingStage {
 
           <footer class="sort-control-pod">
             <div class="sort-pod-row">
-              <button type="button" class="btn btn-primary-mono btn-sm" data-sort-act="toggle">开始智能分类</button>
-              <button type="button" class="btn btn-subtle btn-sm" data-sort-act="step">单步</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-sort-act="reset">复位</button>
+              <button type="button" class="btn btn-primary-mono btn-sm" data-sort-act="toggle">开始分类</button>
+              <button type="button" class="btn btn-subtle btn-sm" data-sort-act="step" title="分类完成后可单步回放动效">单步</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-sort-act="reset" title="重置分拣台到当前真实分类状态">复位</button>
             </div>
             <div class="sort-pod-row is-params">
               <div class="sort-speed-group" role="group" aria-label="动效速度">
@@ -185,7 +189,7 @@ export class SortingStage {
                 <button type="button" class="sort-speed-btn active" data-speed="1">标准</button>
                 <button type="button" class="sort-speed-btn" data-speed="2.2">极速</button>
               </div>
-              <label class="sort-th-control">
+              <label class="sort-th-control" title="置信度低于此值自动归入「待人工确认」">
                 <span>阈值</span>
                 <input type="range" min="0.50" max="0.95" step="0.05" value="0.70" data-sort-th />
                 <strong data-sort-th-val>70%</strong>
@@ -210,9 +214,12 @@ export class SortingStage {
             <strong data-sort-ins-title>分类明细</strong>
             <span class="toolbar-count" data-sort-ins-count>0</span>
           </div>
-          <button type="button" class="sort-sheet-close" data-sort-ins-close aria-label="关闭明细">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
-          </button>
+          <div class="sort-sheet-head-actions">
+            <button type="button" class="btn btn-subtle btn-sm hidden" data-sort-ins-split title="将该大类拆分为 4–8 个二级子目录">拆分二级目录</button>
+            <button type="button" class="sort-sheet-close" data-sort-ins-close aria-label="关闭明细">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
         </div>
         <div class="sort-sheet-body" data-sort-ins-list></div>
       </aside>
@@ -228,11 +235,13 @@ export class SortingStage {
     this.deckCountEl = this.root.querySelector("[data-sort-deck-count]");
     this.deckEl = this.root.querySelector("[data-sort-deck]");
     this.completeEl = this.root.querySelector("[data-sort-complete]");
+    this.completeBadgeEl = this.root.querySelector("[data-sort-complete-badge]");
     this.completeTitleEl = this.root.querySelector("[data-sort-complete-title]");
     this.completeSubEl = this.root.querySelector("[data-sort-complete-sub]");
     this.completeReplayBtn = this.root.querySelector("[data-sort-complete-replay]");
     this.emptyScanBtn = this.root.querySelector("[data-sort-empty-scan]");
     this.emptyImportBtn = this.root.querySelector("[data-sort-empty-import]");
+    this.emptyEngineBtn = this.root.querySelector("[data-sort-empty-engine]");
 
     this.docksGridEl = this.root.querySelector("[data-sort-docks]");
     this.flyLayerEl = this.root.querySelector("[data-sort-fly-layer]");
@@ -248,6 +257,7 @@ export class SortingStage {
     this.insDotEl = this.root.querySelector("[data-sort-ins-dot]");
     this.insTitleEl = this.root.querySelector("[data-sort-ins-title]");
     this.insCountEl = this.root.querySelector("[data-sort-ins-count]");
+    this.insSplitBtn = this.root.querySelector("[data-sort-ins-split]");
     this.insListEl = this.root.querySelector("[data-sort-ins-list]");
   }
 
@@ -267,7 +277,11 @@ export class SortingStage {
         return;
       }
       if (undecidedCount > 0) {
-        this.onRequestClassify();
+        if (!this.engineReady) {
+          this.onRequestEngine();
+        } else {
+          this.onRequestClassify();
+        }
         return;
       }
       if (this.tabs.some((t) => Boolean(t.decision))) {
@@ -280,6 +294,14 @@ export class SortingStage {
     this.completeReplayBtn.addEventListener("click", () => this.startReplay());
     this.emptyScanBtn.addEventListener("click", () => this.onRequestScan());
     this.emptyImportBtn.addEventListener("click", () => this.onRequestImport());
+    this.emptyEngineBtn.addEventListener("click", () => this.onRequestEngine());
+
+    this.insSplitBtn.addEventListener("click", () => {
+      if (!this.selectedDockKey) return;
+      const key = this.selectedDockKey;
+      this._closeSheet();
+      this.onRequestSplitCategory(key);
+    });
 
     this.root.querySelectorAll("[data-speed]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -298,6 +320,14 @@ export class SortingStage {
     this.root.querySelector("[data-sort-ins-close]").addEventListener("click", () => this._closeSheet());
     this.sheetBackdropEl.addEventListener("click", () => this._closeSheet());
     document.addEventListener("keydown", this._onKeyDown);
+  }
+
+  openDockInspector(dockKey) {
+    const d = this._dockDef(dockKey);
+    if (!d || d.key !== dockKey) return;
+    this.selectedDockKey = dockKey;
+    this._syncDockSelection();
+    this._renderInspector();
   }
 
   destroy() {
@@ -442,8 +472,13 @@ export class SortingStage {
     this.docks = docks;
   }
 
-  setData(categories, tabs, { threshold = this.threshold, isRunning = false, resetState = false } = {}) {
+  setData(
+    categories,
+    tabs,
+    { threshold = this.threshold, isRunning = false, engineReady = this.engineReady, resetState = false } = {}
+  ) {
     this.isLiveRunning = Boolean(isRunning);
+    this.engineReady = Boolean(engineReady);
     this.tabs = (Array.isArray(tabs) ? tabs : []).filter((t) => !t.isDuplicate);
     this.threshold = Number(threshold) || 0.7;
 
@@ -846,14 +881,29 @@ export class SortingStage {
       this.deckEl.replaceChildren();
       this.deckPillEl.style.opacity = "0";
       if (this.tabs.length === 0) {
-        this.completeTitleEl.textContent = "暂无待整理标签页";
-        this.completeSubEl.textContent = "先扫描当前 Chrome 窗口，或拖入书签文件开始真实整理";
+        this.completeBadgeEl?.classList.add("is-idle");
+        if (this.completeBadgeEl) {
+          this.completeBadgeEl.innerHTML =
+            '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>';
+        }
+        this.completeTitleEl.textContent = "按步骤开始整理";
+        this.completeSubEl.textContent = "1 收集标签 → 2 连 AI → 3 架构师定目录 → 4 实时分拣 → 5 保存";
         this.emptyScanBtn.classList.remove("hidden");
         this.emptyImportBtn.classList.remove("hidden");
+        this.emptyEngineBtn?.classList.remove("hidden");
+        if (this.emptyEngineBtn) {
+          this.emptyEngineBtn.textContent = this.engineReady ? "2. AI 已就绪" : "2. 配置 AI";
+        }
         this.completeReplayBtn.classList.add("hidden");
       } else {
+        this.completeBadgeEl?.classList.remove("is-idle");
+        if (this.completeBadgeEl) {
+          this.completeBadgeEl.innerHTML =
+            '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+        }
         this.emptyScanBtn.classList.add("hidden");
         this.emptyImportBtn.classList.add("hidden");
+        this.emptyEngineBtn?.classList.add("hidden");
         this.completeTitleEl.textContent = "本轮智能分拣已完成";
         this.completeSubEl.textContent = rev > 0
           ? `已自动归类 ${Math.max(0, done - rev)} 页 · 待人工确认 ${rev} 页`
@@ -1025,17 +1075,25 @@ export class SortingStage {
       this.stepBtn.disabled = false;
       this.resetBtn.disabled = false;
     } else if (total === 0) {
-      this.toggleBtn.textContent = "开始智能分类";
+      this.toggleBtn.textContent = "开始分类";
+      this.toggleBtn.title = "请先第 1 步收集标签页";
       this.toggleBtn.disabled = true;
       this.stepBtn.disabled = true;
       this.resetBtn.disabled = true;
     } else if (undecidedTotal > 0) {
-      this.toggleBtn.textContent = decidedTotal > 0 ? "继续智能分类" : "开始智能分类";
+      if (!this.engineReady) {
+        this.toggleBtn.textContent = "2. 先配置 AI";
+        this.toggleBtn.title = "请先在顶部灵动岛「2 引擎」填写 API Key 或选择本地模型";
+      } else {
+        this.toggleBtn.textContent = decidedTotal > 0 ? "继续分类" : "开始分类";
+        this.toggleBtn.title = decidedTotal > 0 ? "继续未完成的实时分类" : "按当前目录开始 AI 实时分拣";
+      }
       this.toggleBtn.disabled = false;
       this.stepBtn.disabled = decidedTotal === 0;
       this.resetBtn.disabled = decidedTotal === 0;
     } else {
       this.toggleBtn.textContent = "回放分拣";
+      this.toggleBtn.title = "从头回放本轮 AI 分拣入槽动画";
       this.toggleBtn.disabled = decidedTotal === 0;
       this.stepBtn.disabled = decidedTotal === 0;
       this.resetBtn.disabled = false;
@@ -1139,6 +1197,10 @@ export class SortingStage {
     this.insDotEl.style.background = col;
     this.insTitleEl.textContent = d.label;
     this.insCountEl.textContent = String(items.length);
+    if (this.insSplitBtn) {
+      const canSplit = !d.isReview && d.key !== "other" && items.length >= 6 && !this.isLiveRunning;
+      this.insSplitBtn.classList.toggle("hidden", !canSplit);
+    }
 
     if (items.length === 0) {
       this.insListEl.innerHTML = `<div class="sort-ins-empty">该分类暂无已归入标签页</div>`;

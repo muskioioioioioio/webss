@@ -417,37 +417,37 @@ export const TAXONOMY_METHODOLOGIES = [
 export const ARCHITECT_PROMPT_PRESETS = [
   {
     id: "optimize_mece",
-    label: "🎯 审查重叠 · 优化为严格 MECE",
+    label: "审查重叠 · 优化为严格 MECE",
     prompt:
       "请严格按 gemini-decision-1 决策模型的最佳实践，逐条审查我当前的分类目录：指出哪些分类的 description 存在语义重叠（容易导致概率分裂、掉进「待人工确认」），并直接输出一版严格互斥、附带典型域名/标题锚点词与「不含：…」排除边界的优化目录。"
   },
   {
     id: "apply_para",
-    label: "🧭 按 PARA 行动法结合我的网页重构",
+    label: "按 PARA 行动法结合我的网页重构",
     prompt:
       "请结合我当前扫描到的域名与标题分布，按 PARA 行动导向法（Projects / Areas / Resources / Archives）为我量身定制一套 8–12 个互斥书签目录，并说明为什么这样拆分更利于我日常消化。"
   },
   {
     id: "naming_emoji",
-    label: "🏷️ 升级为「序号 + Emoji」清晰命名",
+    label: "升级为「序号 + Emoji」清晰命名",
     prompt:
       "保持我当前的核心分类语义不变，帮我把全部目录名升级为「两位序号 + Emoji + 简洁中文名」（如 01 🤖 AI 与大模型，兜底类 99 📦 其他 / 暂未归类），并顺手把偏空泛的判断标准改写得更具体。"
   },
   {
     id: "diagnose_review",
-    label: "🔬 诊断「待人工确认」反哺优化标准",
+    label: "诊断「待人工确认」反哺优化标准",
     prompt:
       "请重点分析上下文中「待人工确认（低置信度）」的典型网页样本，告诉我为什么决策模型会犹豫（是缺少新分类、还是两个分类边界打架），并给出针对性补强后的新版目录 Criteria。"
   },
   {
     id: "rebalance_big",
-    label: "📐 拆分过大分类 · 合并冷门小类",
+    label: "拆分过大分类 · 合并冷门小类",
     prompt:
       "请根据我当前各分类的网页分布（或域名频次），把数量明显过多的大分类拆成更均衡的互斥一级目录，把几乎没网页的冷门目录合并精简，最终控制在 8–14 个目录以内。"
   },
   {
     id: "title_anchors",
-    label: "🔎 补全「标题关键词 + 域名锚点」",
+    label: "补全「标题关键词 + 域名锚点」",
     prompt:
       "由于批量分类主要依据网页标题（title）、域名（domain）和路径（path）判断，请为我当前每个分类的 description 补全高频域名锚点、常见中文/英文标题关键词以及明确的排除规则，最大化提升按标题分类的准确率。"
   }

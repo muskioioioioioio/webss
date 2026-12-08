@@ -12,12 +12,23 @@
   <!-- 灵动岛展开遮罩（双向平滑淡入淡出） -->
   <div id="islandBackdrop" class="island-backdrop" aria-hidden="true"></div>
 
-  <!-- 悬浮灵动岛控制中心（收起态紧凑胶囊 ↔ 展开态 4 步流程控制台） -->
+  <!-- 悬浮灵动岛控制中心（可拖拽 · 收起态紧凑胶囊 ↔ 展开态 5 步流程控制台） -->
   <header id="dynamicIsland" class="dynamic-island" data-expanded="false" data-live="false">
     <span class="island-sheen" aria-hidden="true"></span>
 
-    <!-- 收起态紧凑胶囊：当前视图 + 智能下一步 + 打开完整流程 -->
+    <!-- 收起态紧凑胶囊：拖拽手柄 + 当前视图 + 智能下一步 + 打开完整流程 -->
     <div id="islandCompactBar" class="island-compact-bar">
+      <button type="button" id="islandDragHandle" class="island-drag-handle" title="按住拖动灵动岛（双击恢复顶部居中）" aria-label="拖动灵动岛">
+        <svg viewBox="0 0 12 16" width="10" height="14" fill="currentColor" aria-hidden="true">
+          <circle cx="3.5" cy="3.5" r="1.15"></circle>
+          <circle cx="8.5" cy="3.5" r="1.15"></circle>
+          <circle cx="3.5" cy="8" r="1.15"></circle>
+          <circle cx="8.5" cy="8" r="1.15"></circle>
+          <circle cx="3.5" cy="12.5" r="1.15"></circle>
+          <circle cx="8.5" cy="12.5" r="1.15"></circle>
+        </svg>
+      </button>
+
       <button type="button" id="islandViewTriggerBtn" class="island-view-pill" title="展开视图与分类筛选 (⌘K)">
         <span id="islandStatusDot" class="island-dot" aria-hidden="true"></span>
         <span id="islandActiveViewLabel" class="island-view-label">全部标签页</span>
@@ -30,8 +41,8 @@
       <span class="island-sep" aria-hidden="true"></span>
 
       <div class="island-compact-actions">
-        <button type="button" id="islandQuickScanBtn" class="island-mini-btn" title="第 1 步：只读扫描全部窗口标签页">扫描</button>
-        <button type="button" id="islandQuickClassifyBtn" class="island-seg-btn active" title="智能执行当前下一步">分类</button>
+        <button type="button" id="islandQuickScanBtn" class="island-mini-btn active" title="第 1 步：只读扫描全部窗口标签页">扫描</button>
+        <button type="button" id="islandQuickClassifyBtn" class="island-seg-btn" title="智能执行当前下一步">分类</button>
         <button type="button" id="islandBrandBtn" class="island-icon-btn" title="展开控制面板 (⌘K)" aria-label="展开控制中心">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M4 7h16M4 12h16M4 17h16"></path>
@@ -55,10 +66,10 @@
       </div>
     </div>
 
-    <!-- 灵动岛展开控制面板（按 1–4 步工作流组织） -->
+    <!-- 灵动岛展开控制面板（按 1–5 步工作流组织） -->
     <div id="islandDrawer" class="island-drawer hidden" role="dialog" aria-label="webss 控制面板">
       <div class="island-expanded-topbar">
-        <div class="island-expanded-brand">
+        <div class="island-expanded-brand" title="双击可恢复灵动岛顶部居中">
           <span class="island-brand-mark" aria-hidden="true"></span>
           <span class="island-brand-name">webss</span>
         </div>
@@ -67,17 +78,18 @@
           <span id="islandNavGlider" class="island-nav-glider" aria-hidden="true"></span>
           <button type="button" id="toggleImportBtn" class="island-tab" data-island-panel="import">1 收集</button>
           <button type="button" id="islandTabEngine" class="island-tab" data-island-panel="engine">2 引擎</button>
-          <button type="button" id="islandTabClassify" class="island-tab" data-island-panel="classify">3 分类</button>
-          <button type="button" id="islandTabOutput" class="island-tab" data-island-panel="output">4 保存</button>
+          <button type="button" id="toggleArchitectBtn" class="island-tab" data-island-panel="architect">3 架构师</button>
+          <button type="button" id="islandTabClassify" class="island-tab" data-island-panel="classify">4 分类</button>
+          <button type="button" id="islandTabOutput" class="island-tab" data-island-panel="output">5 保存</button>
           <span class="island-nav-sep" aria-hidden="true"></span>
           <button type="button" id="islandTabViews" class="island-tab" data-island-panel="views">视图</button>
           <button type="button" id="toggleCatsEditorBtn" class="island-tab" data-island-panel="categories">目录</button>
-          <button type="button" id="toggleArchitectBtn" class="island-tab" data-island-panel="architect">定制</button>
         </nav>
 
         <div class="island-drawer-meta">
           <kbd class="island-kbd">⌘K</kbd>
           <kbd class="island-kbd">ESC</kbd>
+          <button type="button" id="islandResetPosBtn" class="island-reset-pos-btn hidden" title="回到顶部居中位置">归位</button>
           <button type="button" id="islandCloseBtn" class="island-close-btn" title="收起 (Esc)" aria-label="收起控制面板">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
           </button>
@@ -99,7 +111,7 @@
               <strong>扫描当前 Chrome 窗口</strong>
               <span class="micro-hint">只读扫描全部窗口标签页并去重，不关闭、不唤醒休眠页</span>
             </div>
-            <button type="button" id="importPanelScanBtn" class="btn btn-island-primary">扫描 Chrome 标签页</button>
+            <button type="button" id="scanBtn" class="btn btn-island-primary">扫描 Chrome 标签页</button>
           </div>
 
           <div id="importDropzone" class="import-dropzone">
@@ -134,6 +146,11 @@
               </label>
             </div>
           </details>
+
+          <div class="panel-step-footer">
+            <span id="importStepStatus" class="micro-hint">尚未收集标签页</span>
+            <button type="button" id="importNextStepBtn" class="btn btn-island-ghost btn-sm">下一步：2. 连接 AI →</button>
+          </div>
         </section>
 
         <!-- 第 2 步：连接 AI 引擎 -->
@@ -243,13 +260,78 @@
               </div>
             </div>
           </details>
+
+          <div class="panel-step-footer">
+            <span class="micro-hint">先「实测并优选」模型，再定制目录或直接分类</span>
+            <div class="btn-inline-group">
+              <button type="button" id="engineToArchitectBtn" class="btn btn-island-ghost btn-sm">下一步：3. 信息架构师 →</button>
+              <button type="button" id="engineToClassifyBtn" class="btn btn-island-primary btn-sm">直接去 4. 分类 →</button>
+            </div>
+          </div>
         </section>
 
-        <!-- 第 3 步：智能分类执行与参数 -->
+        <!-- 第 3 步：信息架构师（目录规划与判断标准调优） -->
+        <section id="architectSection" class="island-panel hidden" data-panel="architect">
+          <div class="panel-row-head">
+            <span class="micro-hint">根据你的域名与标题定制互斥目录与 Criteria</span>
+            <div class="btn-inline-group">
+              <button type="button" id="toggleDecisionGuideBtn" class="btn btn-island-ghost btn-sm">分类原则 ▾</button>
+              <button type="button" id="architectToCatsBtn" class="btn btn-island-ghost btn-sm">手动编辑目录</button>
+              <button type="button" id="undoArchitectApplyBtn" class="btn btn-island-ghost btn-sm" disabled>撤回</button>
+              <button type="button" id="clearArchitectChatBtn" class="btn btn-island-ghost btn-sm" disabled>清空对话</button>
+            </div>
+          </div>
+
+          <div id="decisionGuideBox" class="decision-guide-box hidden"></div>
+
+          <div class="architect-preset-bar">
+            <div class="architect-preset-grid">
+              <div class="field-group">
+                <label for="methodologySelect">分类法</label>
+                <select id="methodologySelect"></select>
+              </div>
+              <div class="field-group">
+                <label for="namingStyleSelect">命名格式</label>
+                <select id="namingStyleSelect"></select>
+              </div>
+              <div class="btn-inline-group">
+                <button type="button" id="applyMethodologyBtn" class="btn btn-island-ghost btn-sm">套用预设</button>
+                <button type="button" id="suggestCatsBtn" class="btn btn-island-ghost btn-sm" disabled title="根据已扫描标签页一键生成推荐目录">一键建目录</button>
+                <button type="button" id="askMethodologyBtn" class="btn btn-island-primary btn-sm">AI 生成</button>
+              </div>
+            </div>
+            <div id="methodologyHint" class="micro-hint"></div>
+          </div>
+
+          <div id="architectChatLog" class="architect-chat-log"></div>
+          <div id="architectPromptChips" class="architect-chips-row"></div>
+
+          <div class="architect-composer">
+            <textarea
+              id="architectInput"
+              rows="2"
+              placeholder="描述你想怎么调整目录（如：按工作/学习/生活重组）… Enter 发送"
+            ></textarea>
+            <div class="action-row action-row-spread">
+              <div class="action-row">
+                <button type="button" id="sendArchitectBtn" class="btn btn-island-primary btn-sm">发送 ↵</button>
+                <button type="button" id="copyArchitectPromptBtn" class="btn btn-island-ghost btn-sm">复制提示词（免 Key）</button>
+              </div>
+              <span id="architectStatusHint" class="micro-hint"></span>
+            </div>
+          </div>
+
+          <div class="panel-step-footer">
+            <span class="micro-hint">确认应用目录后，即可按该标准批量分类</span>
+            <button type="button" id="architectNextStepBtn" class="btn btn-island-primary btn-sm">下一步：4. 开始分类 →</button>
+          </div>
+        </section>
+
+        <!-- 第 4 步：智能分类执行与参数 -->
         <section id="classifyPanel" class="island-panel hidden" data-panel="classify">
           <div class="island-progress-block">
             <div class="progress-meta">
-              <span id="progressText">等待扫描标签页...</span>
+              <span id="progressText">等待收集标签页</span>
               <span class="progress-meta-right">
                 <span class="classify-token-stat">Token <strong id="statTokens">0</strong></span>
                 <strong id="progressPercent">0%</strong>
@@ -258,7 +340,7 @@
             <div class="progress-track">
               <div class="progress-fill" id="progressFill" style="width: 0%"></div>
             </div>
-            <div class="progress-sub" id="progressSub">自动保存进度，支持随时暂停与断点续跑</div>
+            <div class="progress-sub" id="progressSub">第 1 步收集标签页后，一键开始实时分拣</div>
           </div>
 
           <div class="island-divider"></div>
@@ -269,6 +351,7 @@
                 自动归类阈值 <strong id="thresholdValue" class="mono-val">0.70</strong>
               </label>
               <input type="range" id="thresholdSlider" min="0.50" max="0.95" step="0.05" value="0.70" />
+              <span class="micro-hint">低于阈值自动归入「待人工确认」，可在分拣台随时滑块重算</span>
             </div>
             <div class="field-group">
               <label for="concurrencySelect">并发速率</label>
@@ -285,20 +368,25 @@
 
           <div class="action-row action-row-spread">
             <div class="action-row">
-              <button type="button" id="scanBtn" class="btn btn-island-ghost">扫描标签页</button>
-              <button type="button" id="startClassifyBtn" class="btn btn-island-primary" disabled>开始智能分类</button>
+              <button type="button" id="startClassifyBtn" class="btn btn-island-primary" disabled>开始分类</button>
               <button type="button" id="pauseClassifyBtn" class="btn btn-island-warning hidden">暂停</button>
-              <button type="button" id="suggestCatsBtn" class="btn btn-island-ghost" disabled>AI 定制目录</button>
+              <button type="button" id="reclassifyAllBtn" class="btn btn-island-ghost btn-sm" disabled>清空重跑</button>
             </div>
             <div class="action-row">
-              <button type="button" id="reclassifyAllBtn" class="btn btn-island-ghost btn-sm" disabled>重跑</button>
-              <button type="button" id="clearCacheBtn" class="btn btn-island-danger btn-sm">清空缓存</button>
+              <button type="button" id="clearCacheBtn" class="btn btn-island-danger btn-sm" disabled>清空缓存</button>
             </div>
+          </div>
+
+          <div class="panel-step-footer">
+            <span class="micro-hint">分类时自动切换到分拣视图播放实时飞入动效</span>
+            <button type="button" id="classifyNextStepBtn" class="btn btn-island-primary btn-sm">下一步：5. 保存结果 →</button>
           </div>
         </section>
 
-        <!-- 第 4 步：保存与导出 -->
+        <!-- 第 5 步：保存与导出 -->
         <section id="outputBar" class="island-panel hidden" data-panel="output">
+          <div id="outputPreviewSummary" class="output-preview-bar">收集标签页后将在此显示预计输出条数</div>
+
           <div class="output-checks">
             <label class="checkbox-label">
               <input type="checkbox" id="optDedup" checked />
@@ -344,79 +432,34 @@
           </div>
         </section>
 
-        <!-- 辅助视图 5：筛选与层级分类树 -->
+        <!-- 辅助工具：筛选与层级分类树 -->
         <section id="viewsPanel" class="island-panel hidden" data-panel="views">
           <div id="categoryNav" class="island-views-grid">
             <div class="empty-nav">完成第 1 步收集标签页后，可在此按队列或目录筛选</div>
           </div>
           <div class="panel-footer-bar">
-            <span class="micro-hint"><code>⌘K</code> 控制中心 · <code>1–4</code> 主流程 · <code>/</code> 搜索</span>
-            <button type="button" id="sidebarManageCatsBtn" class="btn btn-island-ghost btn-sm" title="管理分类目录">
-              管理目录
-            </button>
+            <span class="micro-hint"><code>⌘K</code> 控制中心 · <code>1–5</code> 主流程 · <code>/</code> 搜索</span>
+            <div class="btn-inline-group">
+              <button type="button" id="viewsToArchitectBtn" class="btn btn-island-ghost btn-sm">信息架构师</button>
+              <button type="button" id="sidebarManageCatsBtn" class="btn btn-island-ghost btn-sm" title="管理分类目录">
+                管理目录
+              </button>
+            </div>
           </div>
         </section>
 
-        <!-- 辅助视图 6：分类目录编辑器 -->
+        <!-- 辅助工具：分类目录编辑器 -->
         <section id="categoriesEditorSection" class="island-panel hidden" data-panel="categories">
           <div class="panel-row-head">
             <span class="micro-hint">共 <strong id="catCountBadge">10</strong> 个一级分类</span>
             <div class="btn-inline-group">
+              <button type="button" id="catsToArchitectBtn" class="btn btn-island-ghost btn-sm">用架构师优化</button>
               <button type="button" id="addCategoryBtn" class="btn btn-island-ghost btn-sm">+ 新增分类</button>
               <button type="button" id="resetCategoriesBtn" class="btn btn-island-ghost btn-sm">恢复默认</button>
               <button type="button" id="saveCategoriesBtn" class="btn btn-island-primary btn-sm">保存目录</button>
             </div>
           </div>
           <div id="categoriesList" class="categories-editor-list"></div>
-        </section>
-
-        <!-- 辅助视图 7：AI 目录定制 -->
-        <section id="architectSection" class="island-panel hidden" data-panel="architect">
-          <div class="panel-row-head panel-row-head-end">
-            <div class="btn-inline-group">
-              <button type="button" id="toggleDecisionGuideBtn" class="btn btn-island-ghost btn-sm">分类原则 ▾</button>
-              <button type="button" id="undoArchitectApplyBtn" class="btn btn-island-ghost btn-sm" disabled>撤回</button>
-              <button type="button" id="clearArchitectChatBtn" class="btn btn-island-ghost btn-sm">清空对话</button>
-            </div>
-          </div>
-
-          <div id="decisionGuideBox" class="decision-guide-box hidden"></div>
-
-          <div class="architect-preset-bar">
-            <div class="architect-preset-grid">
-              <div class="field-group">
-                <label for="methodologySelect">分类法</label>
-                <select id="methodologySelect"></select>
-              </div>
-              <div class="field-group">
-                <label for="namingStyleSelect">命名格式</label>
-                <select id="namingStyleSelect"></select>
-              </div>
-              <div class="btn-inline-group">
-                <button type="button" id="applyMethodologyBtn" class="btn btn-island-ghost btn-sm">套用预设</button>
-                <button type="button" id="askMethodologyBtn" class="btn btn-island-primary btn-sm">AI 生成</button>
-              </div>
-            </div>
-            <div id="methodologyHint" class="micro-hint"></div>
-          </div>
-
-          <div id="architectChatLog" class="architect-chat-log"></div>
-          <div id="architectPromptChips" class="architect-chips-row"></div>
-
-          <div class="architect-composer">
-            <textarea
-              id="architectInput"
-              rows="2"
-              placeholder="描述你想怎么调整目录（如：按工作/学习/生活重组）… Enter 发送"
-            ></textarea>
-            <div class="action-row action-row-spread">
-              <div class="action-row">
-                <button type="button" id="sendArchitectBtn" class="btn btn-island-primary btn-sm">发送 ↵</button>
-                <button type="button" id="copyArchitectPromptBtn" class="btn btn-island-ghost btn-sm">复制提示词（免 Key）</button>
-              </div>
-              <span id="architectStatusHint" class="micro-hint"></span>
-            </div>
-          </div>
         </section>
       </div>
     </div>
@@ -427,7 +470,7 @@
 
   <!-- 全屏 Linear × macOS 桌面级窗口框架 -->
   <div class="macos-frame">
-    <!-- 顶部 56px 极简窗眉栏（左：引擎状态，中：灵动岛，右：精简计数 + 显式浅色/深色开关） -->
+    <!-- 顶部 56px 极简窗眉栏（左：引擎状态，中：灵动岛，右：精简计数 + 三态主题切换） -->
     <div class="window-topbar" aria-label="状态栏">
       <div class="topbar-left">
         <h1 class="sr-only">webss 标签页整理工作台</h1>
@@ -444,22 +487,17 @@
           <span class="metric-chip"><span>重复</span><strong id="statDup">0</strong></span>
           <span class="metric-chip"><span>已分类</span><strong id="statDone">0</strong></span>
         </div>
-        <button type="button" id="themeToggleBtn" class="theme-toggle-btn" title="切换浅色 / 深色外观" aria-label="切换浅色或深色外观">
-          <svg class="icon-moon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-          </svg>
-          <svg class="icon-sun hidden" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="4.5"></circle>
-            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
-          </svg>
-          <span class="theme-toggle-text">深色</span>
-        </button>
+        <div id="themeSwitcher" class="theme-switcher" role="group" aria-label="界面主题切换">
+          <button type="button" id="themeLightBtn" class="theme-seg-btn active" data-theme-value="light" aria-pressed="true" title="浅色画布 + 浅色灵动岛">浅色</button>
+          <button type="button" id="themeObsidianBtn" class="theme-seg-btn" data-theme-value="obsidian" aria-pressed="false" title="浅色画布 + 黑曜石灵动岛（经典双拼）">黑岛</button>
+          <button type="button" id="themeDarkBtn" class="theme-seg-btn" data-theme-value="dark" aria-pressed="false" title="深色画布 + 深色灵动岛">深色</button>
+        </div>
       </div>
     </div>
 
-    <!-- 纯净全幅工作区 -->
+    <!-- 纯净全幅工作区（默认分拣动效视图） -->
     <main class="workspace">
-      <section class="results-pane">
+      <section class="results-pane is-sorting-mode">
         <div class="results-toolbar">
           <div class="toolbar-left">
             <button type="button" id="toolbarViewTriggerBtn" class="toolbar-view-trigger" title="切换筛选队列与分类目录">
@@ -480,8 +518,8 @@
 
           <div class="toolbar-right">
             <div class="view-mode-switch" role="group" aria-label="画布模式">
-              <button type="button" id="modeSortBtn" class="view-mode-btn" title="分类看板视图">分拣</button>
-              <button type="button" id="modeListBtn" class="view-mode-btn active" title="标签明细清单">清单</button>
+              <button type="button" id="modeSortBtn" class="view-mode-btn active" title="3D 实时分拣动效视图">分拣</button>
+              <button type="button" id="modeListBtn" class="view-mode-btn" title="标签明细清单视图">清单</button>
             </div>
             <select id="sourceFilterSelect" class="hidden" title="按浏览器来源筛选">
               <option value="__all__">全部来源</option>
@@ -515,14 +553,14 @@
 
         <div id="splitBanner" class="split-banner hidden"></div>
 
-        <div id="sortingStageContainer" class="sort-stage-container hidden"></div>
+        <div id="sortingStageContainer" class="sort-stage-container"></div>
 
-        <div id="tabsList" class="tabs-list">
+        <div id="tabsList" class="tabs-list hidden">
           <div class="onboarding-card">
-            <h3 class="onboarding-title">4 步整理浏览器标签页</h3>
+            <h3 class="onboarding-title">5 步完成浏览器标签页整理</h3>
             <p class="onboarding-lead">只读扫描，绝不自动关页或覆盖旧书签</p>
             <ol class="onboarding-steps">
-              <li class="onboarding-step">
+              <li class="onboarding-step is-active">
                 <span class="onboarding-step-num">1</span>
                 <div class="onboarding-step-body">
                   <strong>收集标签</strong>
@@ -532,22 +570,22 @@
               <li class="onboarding-step">
                 <span class="onboarding-step-num">2</span>
                 <div class="onboarding-step-body">
-                  <strong>连接 AI</strong>
+                  <strong>连接 AI 引擎</strong>
                   <span>填写 Key（优先实测免费 Gemini 4）或本地 Codex</span>
                 </div>
               </li>
               <li class="onboarding-step">
                 <span class="onboarding-step-num">3</span>
                 <div class="onboarding-step-body">
-                  <strong>自动分类</strong>
-                  <span>AI 按目录批量归类，低置信度项进待确认</span>
+                  <strong>信息架构师定制</strong>
+                  <span>选 PARA / 研发模板或让 AI 调优分类标准</span>
                 </div>
               </li>
               <li class="onboarding-step">
                 <span class="onboarding-step-num">4</span>
                 <div class="onboarding-step-body">
-                  <strong>保存结果</strong>
-                  <span>写入 Chrome 书签、标签组或导出备份</span>
+                  <strong>分拣分类 &amp; 5 保存</strong>
+                  <span>实时飞入各分类坞站，确认后一键写入书签</span>
                 </div>
               </li>
             </ol>
