@@ -16,6 +16,7 @@ import {
   testDecisionApiKey
 } from "./decisions-api.js";
 import {
+  GEMINI_STUDIO_BASE_URL,
   PROVIDER_PRESETS,
   buildTaxonomyPrompt,
   callGenerativeChat,
@@ -3444,7 +3445,7 @@ function isAuthFatalError(err) {
         err.status === 401 ||
         err.status === 403 ||
         (err.status === 400 &&
-          /API key|API_KEY_INVALID|认证失败|非英文|无效|Vertex AI/i.test(String(err.message || ""))))
+          /API key|API_KEY_INVALID|API_KEY_SERVICE_BLOCKED|ACCESS_TOKEN_TYPE_UNSUPPORTED|认证失败|非英文|无效|密钥格式/i.test(String(err.message || ""))))
   );
 }
 
@@ -3506,20 +3507,28 @@ async function handleProbeAndTest() {
 
     const probeRes = await probeProviderAndRecommendModel(pid, {
       apiKey: cfg.apiKey,
-      baseUrl: cfg.baseUrl
+      baseUrl: pid === "gemini" ? GEMINI_STUDIO_BASE_URL : cfg.baseUrl
     });
 
     state.providerConfigs[pid].models = probeRes.models;
     state.providerConfigs[pid].model = probeRes.recommendedModel;
+    if (probeRes.resolvedBaseUrl) {
+      state.providerConfigs[pid].baseUrl = probeRes.resolvedBaseUrl;
+    }
 
     let extraMsg = "";
     if (pid === "gemini") {
-      try {
-        const decTest = await testDecisionApiKey(cfg.apiKey);
-        extraMsg = ` | gemini-decision-1 ${decTest.latencyMs}ms`;
-      } catch {
+      if (probeRes.surface === "vertex_express" || probeRes.supportsDecisionApi === false) {
         state.classifyEngine = "active_provider_batch";
-        extraMsg = " | gemini-decision-1 暂不可用，已自动切为当前模型批量模式";
+        extraMsg = " | 已自动适配批量生成模式";
+      } else {
+        try {
+          const decTest = await testDecisionApiKey(cfg.apiKey);
+          extraMsg = ` | gemini-decision-1 ${decTest.latencyMs}ms`;
+        } catch {
+          state.classifyEngine = "active_provider_batch";
+          extraMsg = " | gemini-decision-1 暂不可用，已自动切为当前模型批量模式";
+        }
       }
     }
 
@@ -3609,7 +3618,9 @@ async function runClassification({
     return;
   }
 
-  const useDecisionApi = state.classifyEngine === "gemini_decision";
+  const useDecisionApi =
+    state.classifyEngine === "gemini_decision" &&
+    !(state.providerId === "gemini" && String(state.providerConfigs.gemini?.baseUrl || "").includes("aiplatform.googleapis.com"));
   const pid = state.providerId;
   const cfg = getCurrentProviderConfig();
   let customPermPromise = Promise.resolve(true);
@@ -3869,7 +3880,9 @@ async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}
   }
 
   const needGenerateTaxonomy = forceRegenerate || !Array.isArray(cat.children) || cat.children.length === 0;
-  const useDecisionApi = state.classifyEngine === "gemini_decision";
+  const useDecisionApi =
+    state.classifyEngine === "gemini_decision" &&
+    !(state.providerId === "gemini" && String(state.providerConfigs.gemini?.baseUrl || "").includes("aiplatform.googleapis.com"));
   const genCfg = getCurrentProviderConfig();
   const pid = state.providerId;
   let customPermPromise = Promise.resolve(true);
@@ -5792,7 +5805,7 @@ function bindEvents() {
       .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "_")
       .slice(0, 24);
     const extVersion =
-      (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.().version) || "2.7.0";
+      (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.().version) || "2.7.1";
     const payload = {
       version: extVersion,
       exportedAt: new Date().toISOString(),

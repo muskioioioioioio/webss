@@ -93,7 +93,7 @@
 - `resolveEffectiveCategoryKey` 保障历史/已删分类数据零静默丢失；`optSkipTemp` 可选过滤低价值临时页面；`closeDuplicateTabs` 基于实时标签页状态跳过后置固定页并绝不关闭任何 URL 的最后一个存活主页面。
 
 ### 4.7 多格式测试与零依赖发布打包 (`tests/`, `scripts/package.mjs`)
-- `node scripts/package.mjs` 运行全量测试，校验 MV3 清单、版本号、描述长度、PNG 图标像素尺寸、CSP 合规及零 `dev/` 残留后，输出仅包含运行时必需文件的 `dist/webss-v2.7.0.zip`。
+- `node scripts/package.mjs` 运行全量测试，校验 MV3 清单、版本号、描述长度、PNG 图标像素尺寸、CSP 合规及零 `dev/` 残留后，输出仅包含运行时必需文件的 `dist/webss-v2.7.1.zip`。
 
 ---
 

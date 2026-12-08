@@ -61,15 +61,31 @@ export function extractGeminiResponseText(data) {
     .join("");
 }
 
+export const GEMINI_STUDIO_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
+export const GEMINI_VERTEX_EXPRESS_BASE_URL = "https://aiplatform.googleapis.com/v1/publishers/google";
+
+export function isVertexExpressBaseUrl(url) {
+  return /aiplatform\.googleapis\.com/i.test(String(url || ""));
+}
+
+function isOfficialGeminiBaseUrl(url) {
+  const s = String(url || "").trim();
+  return (
+    !s ||
+    s.startsWith("https://generativelanguage.googleapis.com") ||
+    s.startsWith("https://aiplatform.googleapis.com")
+  );
+}
+
 export const PROVIDER_PRESETS = {
   gemini: {
     id: "gemini",
     name: "Google Gemini (AI Studio)",
     badge: "免费 Gemini 4 · 每日 10,000 次决策",
-    keyPlaceholder: "粘贴 AIza... 开头的 Google AI Studio API Key",
+    keyPlaceholder: "粘贴 AIza... 或 AQ.... 开头的 Google Gemini API Key",
     keyHelpUrl: "https://aistudio.google.com/apikey",
     keyHelpText: "Google AI Studio 免费申请 ↗",
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    baseUrl: GEMINI_STUDIO_BASE_URL,
     supportsDecisionApi: true,
     defaultGenModel: "gemini-4-hydrogen",
     recommendedGenOrder: [
@@ -88,7 +104,7 @@ export const PROVIDER_PRESETS = {
     ],
     batchSize: 20,
     defaultConcurrency: 2,
-    note: "同 Key 可调 Gemini 4 免费模型与每日 10,000 次免费决策。"
+    note: "支持 AIza... 与新版 AQ.... 密钥；实测自动优选 Gemini 4 并兼容 AI Studio / Vertex Express。"
   },
   deepseek: {
     id: "deepseek",
@@ -285,7 +301,12 @@ export function validateApiKeyAscii(apiKey) {
 /**
  * 将 API 返回的原始报错响应体（含 JSON / HTML）格式化为简洁可读中文提示，绝不把原始 JSON 堆到界面上
  */
-export function formatReadableApiError(rawText, status, providerId = "gemini", { apiKey = "" } = {}) {
+export function formatReadableApiError(
+  rawText,
+  status,
+  providerId = "gemini",
+  { apiKey = "", triedVertex = false } = {}
+) {
   const presetName = PROVIDER_PRESETS[providerId]?.name || providerId || "API";
   const text = String(rawText || "").trim();
   let parsed = null;
@@ -311,18 +332,31 @@ export function formatReadableApiError(rawText, status, providerId = "gemini", {
       /API_KEY_INVALID|API key not valid/i.test(extractedMsg) ||
       /API_KEY_INVALID/i.test(reason));
 
-  if (providerId === "gemini" && isKeyInvalid) {
-    const key = sanitizeApiKey(apiKey);
-    if (key.startsWith("AQ.")) {
-      return "检测到 AQ. 开头的 Vertex AI 密钥；Google Gemini (AI Studio) 需使用 AIza... 开头的免费 API Key，请点击右上角申请后粘贴。";
+  if (providerId === "gemini") {
+    if (/ACCESS_TOKEN_TYPE_UNSUPPORTED/i.test(text) || /ACCESS_TOKEN_TYPE_UNSUPPORTED/i.test(reason)) {
+      return "Google 服务端返回 401 (ACCESS_TOKEN_TYPE_UNSUPPORTED)：Google 暂未对该新版 AQ. 密钥所属项目开放此 REST 鉴权，建议在 Google AI Studio 新建项目重新生成密钥，或在 Cloud 控制台检查该密钥的 API 限制。";
     }
-    if (key && !key.startsWith("AIza")) {
-      return `当前输入的不是 AIza... 开头的 Google AI Studio Key（已输入 ${key.length} 位）。如为其他厂商请先切换上方「服务商」，或前往 AI Studio 申请免费 Key。`;
+    if (/API_KEY_SERVICE_BLOCKED/i.test(text) || /API_KEY_SERVICE_BLOCKED/i.test(reason)) {
+      return "密钥有效，但受 Google Cloud API 限制拦截（HTTP 403 API_KEY_SERVICE_BLOCKED）：请在 Cloud 控制台「凭据 → API 限制」中放行 Generative Language API 或 Vertex AI API。";
     }
-    if (key.startsWith("AIza") && key.length !== 39) {
-      return `Google AI Studio Key 无效（已输入 ${key.length} 位，标准为 39 位），请确认复制完整且未多粘字符。`;
+    if (isKeyInvalid) {
+      const key = sanitizeApiKey(apiKey);
+      if (key.startsWith("AQ.")) {
+        return triedVertex
+          ? "已同时实测 Google AI Studio 与 Vertex AI Express 均返回 Key 无效（HTTP 400），请确认完整复制了 AQ. 密钥、未被删除撤销，且对应项目已启用 Gemini / Vertex AI API。"
+          : "Google 返回该 AQ. 密钥无效（HTTP 400），请确认复制完整且未被撤销，并检查项目已启用对应 API。";
+      }
+      if (key.startsWith("AIza") && key.length !== 39) {
+        return `Google AI Studio Key 长度异常（已输入 ${key.length} 位，AIza 密钥标准为 39 位），请确认复制完整且未多粘字符。`;
+      }
+      if (key.startsWith("AIza")) {
+        return `Google AI Studio 返回 Key 无效或已停用（HTTP ${status}），请检查该 Key 是否被删除/限制并重新生成。`;
+      }
+      if (key) {
+        return `当前输入不符合 Google 密钥格式（标准为 AIza... 或 AQ....，已输入 ${key.length} 位）。如为其他厂商请先切换上方「服务商」。`;
+      }
+      return `Google AI Studio 返回 Key 无效或已停用（HTTP ${status}），请检查该 Key 是否被删除/限制并重新生成。`;
     }
-    return `Google AI Studio 返回 Key 无效或已停用（HTTP ${status}），请检查该 Key 是否被删除/限制并重新生成。`;
   }
 
   let cleanDetail = extractedMsg;
@@ -360,12 +394,12 @@ export function detectProviderFromApiKey(rawKey) {
   const key = sanitizeApiKey(rawKey);
   if (!key) return null;
   if (key.startsWith("AIza")) {
-    return { providerId: "gemini", reason: "检测到 AIza... 前缀，已自动匹配 Google Gemini (AI Studio)" };
+    return { providerId: "gemini", reason: "检测到 AIza... 前缀，已自动匹配 Google Gemini" };
   }
   if (key.startsWith("AQ.")) {
     return {
-      providerId: null,
-      warning: "检测到 AQ. 开头的 Vertex AI 密钥；Google Gemini (AI Studio) 需要 AIza... 开头的免费 API Key。"
+      providerId: "gemini",
+      reason: "检测到新版 AQ.... Google 密钥，已自动匹配 Google Gemini（自动兼容 AI Studio 与 Vertex Express）"
     };
   }
   if (key.startsWith("sk-or-v1-") || key.startsWith("sk-or-")) {
@@ -481,9 +515,93 @@ export async function fetchWithRetry(
 }
 
 /**
- * 探测服务商实时可用模型并自动推荐最优模型
+ * 实时探测单个 Gemini generateContent 模型是否可用
  */
-export async function probeProviderAndRecommendModel(providerId, { apiKey = "", baseUrl = "" } = {}) {
+async function probeSingleGeminiGenerate(baseUrl, modelId, cleanKey, timeoutMs = 12_000) {
+  const t0 = Date.now();
+  try {
+    const probeResp = await fetchWithRetry(
+      `${baseUrl}/models/${encodeURIComponent(modelId)}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": cleanKey
+        },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: "Reply OK" }] }],
+          generationConfig: buildGeminiGenerationConfig(modelId, {
+            temperature: 0,
+            expectJson: false,
+            thinkingLevel: "LOW",
+            maxOutputTokens: 128
+          })
+        })
+      },
+      { maxAttempts: 1, timeoutMs }
+    );
+    const latencyMs = Math.max(1, Date.now() - t0);
+    const rawText = await probeResp.text();
+    const isAuthError = parseGeminiAuthFailure(probeResp.status, rawText);
+
+    if (probeResp.ok) {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = null;
+      }
+      const cand0 = parsed?.candidates?.[0];
+      const replyText = extractGeminiResponseText(parsed).trim();
+      if (cand0 && (replyText.length > 0 || cand0.finishReason === "STOP")) {
+        return { ok: true, status: probeResp.status, latencyMs, rawText, isAuthError: false, error: "" };
+      }
+      return {
+        ok: false,
+        status: probeResp.status,
+        latencyMs,
+        rawText,
+        isAuthError: false,
+        error: "响应未包含有效候选输出"
+      };
+    }
+
+    return {
+      ok: false,
+      status: probeResp.status,
+      latencyMs,
+      rawText,
+      isAuthError,
+      error: rawText.slice(0, 140)
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: err.status || 0,
+      latencyMs: Math.max(1, Date.now() - t0),
+      rawText: err.message || "",
+      isAuthError: Boolean(err.isAuthError || err.status === 401),
+      error: err.message || "网络异常"
+    };
+  }
+}
+
+function selectBestGeminiFailure(...candidates) {
+  const valid = candidates.filter((c) => c && (c.status || c.rawText));
+  if (valid.length === 0) return { status: 400, rawText: "" };
+  const preferred = valid.find((c) =>
+    /ACCESS_TOKEN_TYPE_UNSUPPORTED|API_KEY_SERVICE_BLOCKED/i.test(String(c.rawText || ""))
+  );
+  return preferred || valid[0];
+}
+
+/**
+ * 探测各服务商可用模型 & 自动优选推荐模型（默认优先实测 Gemini 4 并自动兼容 Vertex Express）
+ */
+export async function probeProviderAndRecommendModel(
+  providerId,
+  { apiKey = "", baseUrl = "", vertexBaseUrl = undefined } = {}
+) {
   const preset = PROVIDER_PRESETS[providerId];
   if (!preset) {
     throw new Error(`未知服务商: ${providerId}`);
@@ -544,54 +662,63 @@ export async function probeProviderAndRecommendModel(providerId, { apiKey = "", 
     };
   }
 
-  // 3. Google Gemini（先验证 Key 并获取列表，再按优先级实测 Gemini 4 是否可用）
+  // 3. Google Gemini（先测 AI Studio /models + :generateContent，受阻或 AQ. 属于 Express 时自动探测 Vertex Express）
   if (providerId === "gemini") {
     if (!cleanKey) {
-      throw createHttpError("请先填写 Google AI Studio API Key", 400, { isAuthError: true });
+      throw createHttpError("请先填写 Google Gemini API Key", 400, { isAuthError: true });
     }
-    const resp = await fetchWithRetry(
-      `${effectiveBaseUrl}/models?pageSize=100`,
-      { headers: { "x-goog-api-key": cleanKey } },
-      { maxAttempts: 2, timeoutMs: 20_000 }
-    );
-    if (!resp.ok) {
-      const txt = await resp.text();
-      const isAuth =
-        resp.status === 401 ||
-        resp.status === 403 ||
-        (resp.status === 400 && /API_KEY_INVALID|API key not valid/i.test(txt));
-      throw createHttpError(
-        formatReadableApiError(txt, resp.status, "gemini", { apiKey: cleanKey }),
-        resp.status,
-        { isAuthError: isAuth }
+
+    const studioBaseUrl = isOfficialGeminiBaseUrl(baseUrl)
+      ? GEMINI_STUDIO_BASE_URL
+      : effectiveBaseUrl;
+    const resolvedVertexUrl =
+      vertexBaseUrl !== undefined
+        ? String(vertexBaseUrl || "").replace(/\/+$/, "")
+        : isOfficialGeminiBaseUrl(baseUrl)
+          ? GEMINI_VERTEX_EXPRESS_BASE_URL
+          : "";
+
+    let uniqueGenIds = [];
+    let hasDecision = false;
+    let studioModelsFailure = null;
+
+    try {
+      const resp = await fetchWithRetry(
+        `${studioBaseUrl}/models?pageSize=100`,
+        { headers: { "x-goog-api-key": cleanKey } },
+        { maxAttempts: 2, timeoutMs: 20_000 }
       );
+      if (resp.ok) {
+        const data = await resp.json();
+        const rawModels = Array.isArray(data.models) ? data.models : [];
+        const genIds = rawModels
+          .filter(
+            (m) =>
+              Array.isArray(m.supportedGenerationMethods) &&
+              m.supportedGenerationMethods.includes("generateContent")
+          )
+          .map((m) => String(m.name || "").replace(/^models\//, ""))
+          .filter(
+            (id) =>
+              /^gemini-/i.test(id) &&
+              !/(tts|image|embedding|live|robotics|computer|transcribe)/i.test(id)
+          );
+        uniqueGenIds = [...new Set(genIds)];
+        hasDecision = rawModels.some((m) => String(m.name || "").includes("gemini-decision-1"));
+      } else {
+        studioModelsFailure = { status: resp.status, rawText: await resp.text() };
+      }
+    } catch (err) {
+      studioModelsFailure = { status: err.status || 0, rawText: err.message || "" };
     }
-    const data = await resp.json();
-    const rawModels = Array.isArray(data.models) ? data.models : [];
-    const genIds = rawModels
-      .filter(
-        (m) =>
-          Array.isArray(m.supportedGenerationMethods) &&
-          m.supportedGenerationMethods.includes("generateContent")
-      )
-      .map((m) => String(m.name || "").replace(/^models\//, ""))
-      .filter(
-        (id) =>
-          /^gemini-/i.test(id) &&
-          !/(tts|image|embedding|live|robotics|computer|transcribe)/i.test(id)
-      );
 
-    const uniqueGenIds = [...new Set(genIds)];
-    const hasDecision = rawModels.some((m) => String(m.name || "").includes("gemini-decision-1"));
-
-    // 按优先级构建最多 4 个实测候选：永远优先实测 gemini-4-hydrogen
+    // Step B: 直接在 AI Studio 实测 :generateContent（即便 /models 被限制，新版 AQ. 密钥仍可直接调用 :generateContent）
     const probeCandidates = [];
     const pushCandidate = (id) => {
       if (id && !PAID_ONLY_GEMINI4_MODELS.has(id) && !probeCandidates.includes(id)) {
         probeCandidates.push(id);
       }
     };
-
     pushCandidate("gemini-4-hydrogen");
     for (const id of uniqueGenIds) {
       if (isGemini4Model(id)) pushCandidate(id);
@@ -613,148 +740,169 @@ export async function probeProviderAndRecommendModel(providerId, { apiKey = "", 
 
     const testedModels = [];
     let verifiedWinner = null;
+    let studioAuthFailure = null;
     for (const cand of candidatesToTest) {
-      const t0 = Date.now();
-      try {
-        const probeResp = await fetchWithRetry(
-          `${effectiveBaseUrl}/models/${encodeURIComponent(cand)}:generateContent`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "x-goog-api-key": cleanKey
-            },
-            body: JSON.stringify({
-              contents: [{ role: "user", parts: [{ text: "Reply OK" }] }],
-              generationConfig: buildGeminiGenerationConfig(cand, {
-                temperature: 0,
-                expectJson: false,
-                thinkingLevel: "LOW",
-                maxOutputTokens: 128
-              })
-            })
-          },
-          { maxAttempts: 1, timeoutMs: 12_000 }
-        );
-        const latencyMs = Math.max(1, Date.now() - t0);
-        const rawText = await probeResp.text();
-
-        if (
-          probeResp.status === 401 ||
-          ((probeResp.status === 400 || probeResp.status === 403) &&
-            /API_KEY_INVALID|API key not valid/i.test(rawText))
-        ) {
-          throw createHttpError(
-            formatReadableApiError(rawText, probeResp.status, "gemini", { apiKey: cleanKey }),
-            probeResp.status,
-            { isAuthError: true }
-          );
-        }
-
-        if (probeResp.ok) {
-          let parsed = null;
-          try {
-            parsed = JSON.parse(rawText);
-          } catch {
-            parsed = null;
-          }
-          const cand0 = parsed?.candidates?.[0];
-          const replyText = extractGeminiResponseText(parsed).trim();
-          if (cand0 && (replyText.length > 0 || cand0.finishReason === "STOP")) {
-            testedModels.push({ id: cand, ok: true, status: probeResp.status, latencyMs });
-            verifiedWinner = { id: cand, latencyMs };
-            break;
-          }
-          testedModels.push({
-            id: cand,
-            ok: false,
-            status: probeResp.status,
-            latencyMs,
-            error: "响应未包含有效候选输出"
-          });
-        } else {
-          testedModels.push({
-            id: cand,
-            ok: false,
-            status: probeResp.status,
-            latencyMs,
-            error: rawText.slice(0, 140)
-          });
-        }
-      } catch (err) {
-        if (err.isAuthError || err.status === 401) throw err;
-        testedModels.push({
-          id: cand,
-          ok: false,
-          status: err.status || 0,
-          latencyMs: Math.max(1, Date.now() - t0),
-          error: err.message
-        });
+      const probe = await probeSingleGeminiGenerate(studioBaseUrl, cand, cleanKey);
+      if (probe.ok) {
+        testedModels.push({ id: cand, ok: true, status: probe.status, latencyMs: probe.latencyMs });
+        verifiedWinner = { id: cand, latencyMs: probe.latencyMs };
+        break;
+      }
+      testedModels.push({
+        id: cand,
+        ok: false,
+        status: probe.status,
+        latencyMs: probe.latencyMs,
+        error: probe.error
+      });
+      if (probe.isAuthError) {
+        studioAuthFailure = { status: probe.status, rawText: probe.rawText };
+        break;
       }
     }
 
-    let recommended = verifiedWinner?.id || "";
-    if (!recommended) {
-      for (const candidate of preset.recommendedGenOrder) {
-        if (uniqueGenIds.includes(candidate)) {
-          recommended = candidate;
+    if (verifiedWinner || (uniqueGenIds.length > 0 && !studioAuthFailure)) {
+      let recommended = verifiedWinner?.id || "";
+      if (!recommended) {
+        for (const candidate of preset.recommendedGenOrder) {
+          if (uniqueGenIds.includes(candidate)) {
+            recommended = candidate;
+            break;
+          }
+        }
+      }
+      if (!recommended) {
+        recommended = uniqueGenIds[0] || preset.defaultGenModel;
+      }
+
+      const failedMap = new Map(testedModels.filter((t) => !t.ok).map((t) => [t.id, t]));
+      const orderedIds = [recommended];
+      if (!orderedIds.includes("gemini-4-hydrogen")) {
+        orderedIds.push("gemini-4-hydrogen");
+      }
+      for (const id of uniqueGenIds) {
+        if (!orderedIds.includes(id)) orderedIds.push(id);
+      }
+      for (const fb of preset.fallbackModels) {
+        if (!orderedIds.includes(fb.id) && uniqueGenIds.length === 0) {
+          orderedIds.push(fb.id);
+        }
+      }
+
+      const modelOptions = orderedIds.slice(0, 25).map((id) => {
+        if (id === recommended) {
+          return {
+            id,
+            label: verifiedWinner ? `${id}（实测可用 · 推荐）` : `${id}（推荐）`
+          };
+        }
+        const failed = failedMap.get(id);
+        if (failed) {
+          const tag = failed.status ? `HTTP ${failed.status}` : "超时/异常";
+          return { id, label: `${id}（暂不可用 ${tag}）` };
+        }
+        return { id, label: id };
+      });
+
+      const g4Probe = testedModels.find((t) => t.id === "gemini-4-hydrogen");
+      let message = `✓ Key 有效，已匹配 ${recommended}（实时探测暂受限，可直接重试）`;
+      if (verifiedWinner?.id === "gemini-4-hydrogen") {
+        message = `✓ Gemini 4 Hydrogen 实测可用 (${verifiedWinner.latencyMs}ms)`;
+      } else if (verifiedWinner && g4Probe && !g4Probe.ok) {
+        const tag = g4Probe.status ? `HTTP ${g4Probe.status}` : "不可用";
+        message = `✓ 已实测优选 ${recommended} (${verifiedWinner.latencyMs}ms)（Gemini 4 暂不可用 ${tag}，已自动回退）`;
+      } else if (verifiedWinner) {
+        message = `✓ 已实测优选 ${recommended} (${verifiedWinner.latencyMs}ms)`;
+      }
+
+      return {
+        ok: true,
+        hasDecisionModel: hasDecision,
+        supportsDecisionApi: true,
+        surface: "ai_studio",
+        resolvedBaseUrl: studioBaseUrl,
+        verifiedLive: Boolean(verifiedWinner),
+        testedModels,
+        models: modelOptions,
+        recommendedModel: recommended,
+        message
+      };
+    }
+
+    // Step C: 自动探测 Google Cloud Vertex AI Express Mode（支持企业通道 AQ. 密钥）
+    let vertexAuthFailure = null;
+    if (resolvedVertexUrl && (studioAuthFailure || studioModelsFailure)) {
+      const vertexCandidates = [
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash"
+      ];
+      const vertexTested = [];
+      let vertexWinner = null;
+
+      for (const cand of vertexCandidates) {
+        const probe = await probeSingleGeminiGenerate(resolvedVertexUrl, cand, cleanKey);
+        if (probe.ok) {
+          vertexTested.push({ id: cand, ok: true, status: probe.status, latencyMs: probe.latencyMs });
+          vertexWinner = { id: cand, latencyMs: probe.latencyMs };
+          break;
+        }
+        vertexTested.push({
+          id: cand,
+          ok: false,
+          status: probe.status,
+          latencyMs: probe.latencyMs,
+          error: probe.error
+        });
+        if (probe.isAuthError) {
+          vertexAuthFailure = { status: probe.status, rawText: probe.rawText };
           break;
         }
       }
-    }
-    if (!recommended) {
-      recommended = uniqueGenIds[0] || preset.defaultGenModel;
-    }
 
-    const failedMap = new Map(testedModels.filter((t) => !t.ok).map((t) => [t.id, t]));
-    const orderedIds = [recommended];
-    if (!orderedIds.includes("gemini-4-hydrogen")) {
-      orderedIds.push("gemini-4-hydrogen");
-    }
-    for (const id of uniqueGenIds) {
-      if (!orderedIds.includes(id)) orderedIds.push(id);
-    }
-    for (const fb of preset.fallbackModels) {
-      if (!orderedIds.includes(fb.id) && uniqueGenIds.length === 0) {
-        orderedIds.push(fb.id);
-      }
-    }
+      if (vertexWinner) {
+        const vFailed = new Map(vertexTested.filter((t) => !t.ok).map((t) => [t.id, t]));
+        const orderedVertexIds = [
+          vertexWinner.id,
+          ...vertexCandidates.filter((id) => id !== vertexWinner.id)
+        ];
+        const vertexModelOptions = orderedVertexIds.map((id) => {
+          if (id === vertexWinner.id) {
+            return { id, label: `${id}（实测可用 · Vertex Express）` };
+          }
+          const failed = vFailed.get(id);
+          if (failed) {
+            const tag = failed.status ? `HTTP ${failed.status}` : "暂不可用";
+            return { id, label: `${id}（暂不可用 ${tag}）` };
+          }
+          return { id, label: id };
+        });
 
-    const modelOptions = orderedIds.slice(0, 25).map((id) => {
-      if (id === recommended) {
         return {
-          id,
-          label: verifiedWinner ? `${id}（实测可用 · 推荐）` : `${id}（推荐）`
+          ok: true,
+          hasDecisionModel: false,
+          supportsDecisionApi: false,
+          surface: "vertex_express",
+          resolvedBaseUrl: resolvedVertexUrl,
+          verifiedLive: true,
+          testedModels: vertexTested,
+          models: vertexModelOptions,
+          recommendedModel: vertexWinner.id,
+          message: `✓ 已自动连接 Vertex AI Express · 实测可用 ${vertexWinner.id} (${vertexWinner.latencyMs}ms)`
         };
       }
-      const failed = failedMap.get(id);
-      if (failed) {
-        const tag = failed.status ? `HTTP ${failed.status}` : "超时/异常";
-        return { id, label: `${id}（暂不可用 ${tag}）` };
-      }
-      return { id, label: id };
-    });
-
-    const g4Probe = testedModels.find((t) => t.id === "gemini-4-hydrogen");
-    let message = `✓ Key 有效，已匹配 ${recommended}（实时探测暂受限，可直接重试）`;
-    if (verifiedWinner?.id === "gemini-4-hydrogen") {
-      message = `✓ Gemini 4 Hydrogen 实测可用 (${verifiedWinner.latencyMs}ms)`;
-    } else if (verifiedWinner && g4Probe && !g4Probe.ok) {
-      const tag = g4Probe.status ? `HTTP ${g4Probe.status}` : "不可用";
-      message = `✓ 已实测优选 ${recommended} (${verifiedWinner.latencyMs}ms)（Gemini 4 暂不可用 ${tag}，已自动回退）`;
-    } else if (verifiedWinner) {
-      message = `✓ 已实测优选 ${recommended} (${verifiedWinner.latencyMs}ms)`;
     }
 
-    return {
-      ok: true,
-      hasDecisionModel: hasDecision,
-      verifiedLive: Boolean(verifiedWinner),
-      testedModels,
-      models: modelOptions,
-      recommendedModel: recommended,
-      message
-    };
+    const bestFailure = selectBestGeminiFailure(studioAuthFailure, vertexAuthFailure, studioModelsFailure);
+    throw createHttpError(
+      formatReadableApiError(bestFailure.rawText, bestFailure.status, "gemini", {
+        apiKey: cleanKey,
+        triedVertex: Boolean(resolvedVertexUrl && (studioAuthFailure || studioModelsFailure))
+      }),
+      bestFailure.status || 400,
+      { isAuthError: true }
+    );
   }
 
   // 4. OpenAI 兼容服务商（DeepSeek / Groq / OpenRouter / SiliconFlow / Custom）
@@ -859,12 +1007,145 @@ export function extractJsonFromText(rawText) {
   }
 }
 
+function parseGeminiAuthFailure(status, rawText) {
+  return (
+    status === 401 ||
+    ((status === 400 || status === 403) &&
+      /API_KEY_INVALID|API key not valid|API_KEY_SERVICE_BLOCKED|ACCESS_TOKEN_TYPE_UNSUPPORTED|PERMISSION_DENIED/i.test(
+        rawText
+      ))
+  );
+}
+
+async function postGeminiGenerate(baseUrl, modelId, payload, cleanKey, { maxAttempts, timeoutMs, signal }) {
+  const endpoint = `${baseUrl}/models/${encodeURIComponent(modelId)}:generateContent`;
+  const resp = await fetchWithRetry(
+    endpoint,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": cleanKey
+      },
+      body: JSON.stringify(payload)
+    },
+    { maxAttempts, timeoutMs, signal }
+  );
+  const raw = await resp.text();
+  return { resp, raw };
+}
+
+async function callGeminiGenerateContent(
+  modelId,
+  payloadBuilder,
+  {
+    cleanKey,
+    effectiveBaseUrl,
+    signal,
+    maxAttempts = 4,
+    timeoutMs = 90_000,
+    vertexBaseUrl = undefined,
+    onEndpointResolved = null
+  }
+) {
+  if (!cleanKey) {
+    throw createHttpError("请先填写 Google Gemini API Key", 400, { isAuthError: true });
+  }
+
+  let activeBase = (effectiveBaseUrl || GEMINI_STUDIO_BASE_URL).replace(/\/+$/, "");
+  let activeModel = modelId;
+  let { resp, raw } = await postGeminiGenerate(
+    activeBase,
+    activeModel,
+    payloadBuilder(activeModel),
+    cleanKey,
+    { maxAttempts, timeoutMs, signal }
+  );
+
+  let triedVertex = isVertexExpressBaseUrl(activeBase);
+  const isStudioBase =
+    activeBase === GEMINI_STUDIO_BASE_URL ||
+    (!isVertexExpressBaseUrl(activeBase) && isOfficialGeminiBaseUrl(activeBase));
+  const shouldFallbackToVertex =
+    !resp.ok &&
+    cleanKey.startsWith("AQ.") &&
+    (isStudioBase || vertexBaseUrl !== undefined) &&
+    (resp.status === 400 || resp.status === 401 || resp.status === 403);
+
+  if (shouldFallbackToVertex) {
+    const vBase =
+      vertexBaseUrl !== undefined
+        ? String(vertexBaseUrl || "").replace(/\/+$/, "")
+        : GEMINI_VERTEX_EXPRESS_BASE_URL;
+    if (vBase && vBase !== activeBase) {
+      triedVertex = true;
+      const tryModels = [activeModel];
+      if (!tryModels.includes("gemini-3.8-flash")) tryModels.push("gemini-3.8-flash");
+      if (!tryModels.includes("gemini-2.5-flash")) tryModels.push("gemini-2.5-flash");
+
+      for (const candidateModel of tryModels) {
+        const vAttempt = await postGeminiGenerate(
+          vBase,
+          candidateModel,
+          payloadBuilder(candidateModel),
+          cleanKey,
+          { maxAttempts, timeoutMs, signal }
+        );
+        resp = vAttempt.resp;
+        raw = vAttempt.raw;
+        if (resp.ok) {
+          activeBase = vBase;
+          activeModel = candidateModel;
+          break;
+        }
+        if (resp.status !== 404) {
+          break;
+        }
+      }
+    }
+  }
+
+  if (!resp.ok) {
+    const isAuth = parseGeminiAuthFailure(resp.status, raw);
+    throw createHttpError(
+      formatReadableApiError(raw, resp.status, "gemini", { apiKey: cleanKey, triedVertex }),
+      resp.status,
+      { isAuthError: isAuth }
+    );
+  }
+
+  const data = JSON.parse(raw);
+  const text = extractGeminiResponseText(data);
+  const inputTokens = Number(data?.usageMetadata?.promptTokenCount || 0);
+  if (typeof onEndpointResolved === "function") {
+    try {
+      onEndpointResolved({ resolvedBaseUrl: activeBase, resolvedModel: activeModel });
+    } catch {
+      // ignore observer error
+    }
+  }
+  return {
+    text,
+    inputTokens,
+    resolvedBaseUrl: activeBase,
+    resolvedModel: activeModel
+  };
+}
+
 /**
  * 统一的底层文本生成调用（适配 Gemini / DeepSeek / Groq / OpenRouter / SiliconFlow / Local Codex / Chrome Built-in AI）
  */
 export async function callGenerativePrompt(
   prompt,
-  { providerId, apiKey = "", baseUrl = "", model = "", signal } = {}
+  {
+    providerId,
+    apiKey = "",
+    baseUrl = "",
+    model = "",
+    signal,
+    vertexBaseUrl = undefined,
+    onEndpointResolved = null
+  } = {}
 ) {
   const preset = PROVIDER_PRESETS[providerId];
   if (!preset) throw new Error(`未知服务商: ${providerId}`);
@@ -913,49 +1194,28 @@ export async function callGenerativePrompt(
     }
   }
 
-  // C. Google Gemini 原生 generateContent 接口
+  // C. Google Gemini 原生 generateContent 接口（自动兼容 AI Studio 与 Vertex Express Mode）
   if (providerId === "gemini") {
-    if (!cleanKey) {
-      throw createHttpError("请先填写 Google AI Studio API Key", 400, { isAuthError: true });
-    }
-    const endpoint = `${effectiveBaseUrl}/models/${encodeURIComponent(
-      effectiveModel
-    )}:generateContent`;
-    const resp = await fetchWithRetry(
-      endpoint,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": cleanKey
-        },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: buildGeminiGenerationConfig(effectiveModel, {
-            temperature: 0.15,
-            expectJson: true,
-            thinkingLevel: "LOW"
-          })
+    return callGeminiGenerateContent(
+      effectiveModel,
+      (mId) => ({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: buildGeminiGenerationConfig(mId, {
+          temperature: 0.15,
+          expectJson: true,
+          thinkingLevel: "LOW"
         })
-      },
-      { maxAttempts: 4, timeoutMs: 90_000, signal }
+      }),
+      {
+        cleanKey,
+        effectiveBaseUrl,
+        signal,
+        maxAttempts: 4,
+        timeoutMs: 90_000,
+        vertexBaseUrl,
+        onEndpointResolved
+      }
     );
-    const raw = await resp.text();
-    if (!resp.ok) {
-      const isAuth =
-        resp.status === 401 ||
-        resp.status === 403 ||
-        (resp.status === 400 && /API_KEY_INVALID|API key not valid/i.test(raw));
-      throw createHttpError(
-        formatReadableApiError(raw, resp.status, "gemini", { apiKey: cleanKey }),
-        resp.status,
-        { isAuthError: isAuth }
-      );
-    }
-    const data = JSON.parse(raw);
-    const text = extractGeminiResponseText(data);
-    const tokens = Number(data?.usageMetadata?.promptTokenCount || 0);
-    return { text, inputTokens: tokens };
   }
 
   // D. OpenAI Chat Completions 兼容接口（DeepSeek / Groq / OpenRouter / SiliconFlow / Custom）
@@ -1011,7 +1271,16 @@ export async function callGenerativePrompt(
  */
 export async function callGenerativeChat(
   messages,
-  { providerId, apiKey = "", baseUrl = "", model = "", signal, expectJson = true } = {}
+  {
+    providerId,
+    apiKey = "",
+    baseUrl = "",
+    model = "",
+    signal,
+    expectJson = true,
+    vertexBaseUrl = undefined,
+    onEndpointResolved = null
+  } = {}
 ) {
   const preset = PROVIDER_PRESETS[providerId];
   if (!preset) throw new Error(`未知服务商: ${providerId}`);
@@ -1076,58 +1345,37 @@ export async function callGenerativeChat(
     }
   }
 
-  // C. Google Gemini 原生多轮 generateContent（支持免费 Gemini 4 / 3.8 Flash / 3.5 Flash-Lite）
+  // C. Google Gemini 原生多轮 generateContent（支持 AI Studio 与 Vertex Express Mode）
   if (providerId === "gemini") {
-    if (!cleanKey) {
-      throw createHttpError("请先填写 Google AI Studio API Key", 400, { isAuthError: true });
-    }
-    const endpoint = `${effectiveBaseUrl}/models/${encodeURIComponent(
-      effectiveModel
-    )}:generateContent`;
-
-    const payload = {
-      contents: convoMessages.map((m) => ({
-        role: m.role === "assistant" ? "model" : "user",
-        parts: [{ text: m.content }]
-      })),
-      generationConfig: buildGeminiGenerationConfig(effectiveModel, {
-        temperature: 0.3,
-        expectJson,
-        thinkingLevel: "MEDIUM"
-      })
-    };
-    if (systemText) {
-      payload.systemInstruction = { parts: [{ text: systemText }] };
-    }
-
-    const resp = await fetchWithRetry(
-      endpoint,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": cleanKey
-        },
-        body: JSON.stringify(payload)
+    return callGeminiGenerateContent(
+      effectiveModel,
+      (mId) => {
+        const payload = {
+          contents: convoMessages.map((m) => ({
+            role: m.role === "assistant" ? "model" : "user",
+            parts: [{ text: m.content }]
+          })),
+          generationConfig: buildGeminiGenerationConfig(mId, {
+            temperature: 0.3,
+            expectJson,
+            thinkingLevel: "MEDIUM"
+          })
+        };
+        if (systemText) {
+          payload.systemInstruction = { parts: [{ text: systemText }] };
+        }
+        return payload;
       },
-      { maxAttempts: 4, timeoutMs: 90_000, signal }
+      {
+        cleanKey,
+        effectiveBaseUrl,
+        signal,
+        maxAttempts: 4,
+        timeoutMs: 90_000,
+        vertexBaseUrl,
+        onEndpointResolved
+      }
     );
-    const raw = await resp.text();
-    if (!resp.ok) {
-      const isAuth =
-        resp.status === 401 ||
-        resp.status === 403 ||
-        (resp.status === 400 && /API_KEY_INVALID|API key not valid/i.test(raw));
-      throw createHttpError(
-        formatReadableApiError(raw, resp.status, "gemini", { apiKey: cleanKey }),
-        resp.status,
-        { isAuthError: isAuth }
-      );
-    }
-    const data = JSON.parse(raw);
-    const text = extractGeminiResponseText(data);
-    const tokens = Number(data?.usageMetadata?.promptTokenCount || 0);
-    return { text, inputTokens: tokens };
   }
 
   // D. OpenAI Chat Completions 兼容接口（DeepSeek / Groq / OpenRouter / SiliconFlow / Custom Ollama）
@@ -1222,7 +1470,11 @@ ${summaryLines.join("\n")}`;
  */
 export async function generateTaxonomyWithProvider(tabs, providerConfig, options = {}) {
   const prompt = buildTaxonomyPrompt(tabs, options);
-  const { text } = await callGenerativePrompt(prompt, providerConfig);
+  const { text } = await callGenerativePrompt(prompt, {
+    ...providerConfig,
+    vertexBaseUrl: options?.vertexBaseUrl ?? providerConfig?.vertexBaseUrl,
+    onEndpointResolved: options?.onEndpointResolved ?? providerConfig?.onEndpointResolved
+  });
   const parsed = extractJsonFromText(text);
   const arr = Array.isArray(parsed) ? parsed : parsed?.categories;
   if (!Array.isArray(arr) || arr.length < 2) {
@@ -1251,7 +1503,7 @@ export async function classifyBatchWithGenerativeProvider(
   tabsBatch,
   categories,
   providerConfig,
-  { confidenceThreshold = 0.7, signal } = {}
+  { confidenceThreshold = 0.7, signal, vertexBaseUrl = undefined, onEndpointResolved = null } = {}
 ) {
   const catDefs = categories
     .map((c) => `- "${c.key}" (${c.label}): ${c.description}`)
@@ -1295,7 +1547,9 @@ ${JSON.stringify(itemsPayload)}
 
   const { text, inputTokens } = await callGenerativePrompt(prompt, {
     ...providerConfig,
-    signal
+    signal,
+    vertexBaseUrl: vertexBaseUrl !== undefined ? vertexBaseUrl : providerConfig?.vertexBaseUrl,
+    onEndpointResolved: onEndpointResolved || providerConfig?.onEndpointResolved
   });
   const parsed = extractJsonFromText(text);
   const list = Array.isArray(parsed) ? parsed : parsed?.results;
@@ -1421,10 +1675,15 @@ ${summaryLines.join("\n")}${extraTitles.length > 0 ? `\n\n代表性页面标题�
 export async function generateSubcategoriesWithProvider(
   parentCategory,
   tabsInCategory,
-  providerConfig
+  providerConfig,
+  options = {}
 ) {
   const prompt = buildSubcategoryTaxonomyPrompt(parentCategory, tabsInCategory);
-  const { text, inputTokens } = await callGenerativePrompt(prompt, providerConfig);
+  const { text, inputTokens } = await callGenerativePrompt(prompt, {
+    ...providerConfig,
+    vertexBaseUrl: options?.vertexBaseUrl ?? providerConfig?.vertexBaseUrl,
+    onEndpointResolved: options?.onEndpointResolved ?? providerConfig?.onEndpointResolved
+  });
   const parsed = extractJsonFromText(text);
   const arr = Array.isArray(parsed)
     ? parsed
@@ -1446,7 +1705,7 @@ export async function classifySubcategoryBatchWithGenerativeProvider(
   parentCategory,
   subcategories,
   providerConfig,
-  { confidenceThreshold = 0.7, signal } = {}
+  { confidenceThreshold = 0.7, signal, vertexBaseUrl = undefined, onEndpointResolved = null } = {}
 ) {
   const subDefs = subcategories
     .map((s) => `- "${s.key}" (${s.label}): ${s.description}`)
@@ -1482,7 +1741,9 @@ ${JSON.stringify(itemsPayload)}
 
   const { text, inputTokens } = await callGenerativePrompt(prompt, {
     ...providerConfig,
-    signal
+    signal,
+    vertexBaseUrl: vertexBaseUrl !== undefined ? vertexBaseUrl : providerConfig?.vertexBaseUrl,
+    onEndpointResolved: onEndpointResolved || providerConfig?.onEndpointResolved
   });
   const parsed = extractJsonFromText(text);
   const list = Array.isArray(parsed) ? parsed : parsed?.results;

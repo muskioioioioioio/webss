@@ -608,7 +608,7 @@ test("v2.7 production static integrity: zero dev junk, zero innerHTML clears, ze
   }
 
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
-  assert.equal(manifest.version, "2.7.0");
+  assert.equal(manifest.version, "2.7.1");
   assert.ok(Array.isArray(manifest.optional_host_permissions) && manifest.optional_host_permissions.length > 0);
   assert.ok(manifest.description.length <= 132);
   assert.ok(manifest.name.includes("webss"), "manifest.name must identify webss");
@@ -659,8 +659,8 @@ test("v2.7 API key sanitization, prefix diagnostics, and readable HTTP 400/401 f
   assert.equal(gem?.providerId, "gemini");
 
   const vertex = detectProviderFromApiKey("AQ.AbcDefGhIjKlMnOpQrStUvWxYz1234567890");
-  assert.equal(vertex?.providerId, null);
-  assert.ok(vertex?.warning && vertex.warning.includes("Vertex AI"));
+  assert.equal(vertex?.providerId, "gemini");
+  assert.equal(Boolean(vertex?.warning), false);
 
   const openaiProj = detectProviderFromApiKey("sk-proj-abc123def456");
   assert.equal(openaiProj?.providerId, "custom_openai");
@@ -688,8 +688,8 @@ test("v2.7 API key sanitization, prefix diagnostics, and readable HTTP 400/401 f
   assert.equal(nonAizaErr.includes("INVALID_ARGUMENT"), false);
 
   const vertexErr = formatReadableApiError(rawGoogle400, 400, "gemini", { apiKey: "AQ.VertexTokenExample" });
-  assert.ok(vertexErr.includes("Vertex AI"));
   assert.equal(vertexErr.includes('"error"'), false);
+  assert.equal(vertexErr.includes("INVALID_ARGUMENT"), false);
 
   const shortAizaErr = formatReadableApiError(rawGoogle400, 400, "gemini", { apiKey: "AIzaShortKey" });
   assert.ok(shortAizaErr.includes("39 位"));

@@ -11,7 +11,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Chrome-Manifest%20V3-4f8cff?style=flat-square" alt="Chrome Manifest V3" />
-  <img src="https://img.shields.io/badge/Version-2.7.0-22c55e?style=flat-square" alt="Version 2.7.0" />
+  <img src="https://img.shields.io/badge/Version-2.7.1-22c55e?style=flat-square" alt="Version 2.7.1" />
   <img src="https://img.shields.io/badge/Zero%20Build-Vanilla%20ESM-a855f7?style=flat-square" alt="Zero Build Vanilla ESM" />
   <img src="https://img.shields.io/badge/License-MIT-94a3b8?style=flat-square" alt="MIT License" />
 </p>
@@ -75,7 +75,7 @@
 
 ---
 
-## 已实现功能清单（v2.7.0）
+## 已实现功能清单（v2.7.1）
 
 | 模块 | 核心实现能力 | 对应文件 |
 |---|---|---|
@@ -86,7 +86,7 @@
 | **全屏多会话 AI 对话工作台（分拣 \| 清单 \| AI 对话）** | 独立全屏两栏聊天工作室（左侧多会话管理与删除 + 上下文卡片，右侧自适应 `field-sizing` 输入框、`停止` 生成控制、思考动效、错误行内重试及 Diff 预览撤回），自动忽略错误轮次，不再挤在灵动岛弹窗中。 | [`dashboard.html`](dashboard.html) [`js/taxonomy-architect.js`](js/taxonomy-architect.js) [`js/app.js`](js/app.js) |
 | **Key 智能清洗诊断 & Gemini 4 实测优选** | 自动清洗零宽字符 / `Bearer ` / 引号并屏蔽非 ASCII 字符；识别 `AIza...`、`AQ.` Vertex AI 误用、`sk-proj-` / `gsk_` / `sk-or-` 等前缀，HTTP 400/401/403 全量翻译为可读中文排查指引（绝不裸露 JSON 报错）并快速中止无效循环。 | [`js/decisions-api.js`](js/decisions-api.js) [`js/llm-providers.js`](js/llm-providers.js) |
 | **大分类二级子目录拆分与安全回写** | 单类超过 50 条自动提示拆分（≥ 6 条可手动触发）；`resolveEffectiveCategoryKey` 防止旧目录 key 导出丢数据；支持输出条数实时预览、三层 Chrome 书签与 Tab Groups，以及基于存活状态的安全关闭重复页。 | [`js/categories.js`](js/categories.js) [`js/organizer.js`](js/organizer.js) |
-| **本地 Codex CLI 只读桥接与打包** | 零依赖 Node.js 本地服务（仅监听 `127.0.0.1:18765`、空体 204、优雅停机）；提供发布打包脚本 `scripts/package.mjs`，一键运行全量单测并校验 MV3 清单、图标与 CSP 后输出纯净的 `dist/webss-v2.7.0.zip`。 | [`local-codex-bridge/`](local-codex-bridge/) [`scripts/package.mjs`](scripts/package.mjs) |
+| **本地 Codex CLI 只读桥接与打包** | 零依赖 Node.js 本地服务（仅监听 `127.0.0.1:18765`、空体 204、优雅停机）；提供发布打包脚本 `scripts/package.mjs`，一键运行全量单测并校验 MV3 清单、图标与 CSP 后输出纯净的 `dist/webss-v2.7.1.zip`。 | [`local-codex-bridge/`](local-codex-bridge/) [`scripts/package.mjs`](scripts/package.mjs) |
 
 ---
 
@@ -114,7 +114,7 @@
 方式 A — 构建纯净发布包后解压加载（推荐）：
 ```bash
 node scripts/package.mjs
-# 生成纯净安装包 dist/webss-v2.7.0.zip，解压后在 chrome://extensions/ 加载即可
+# 生成纯净安装包 dist/webss-v2.7.1.zip，解压后在 chrome://extensions/ 加载即可
 ```
 
 方式 B — 直接克隆仓库开发加载：
@@ -160,7 +160,7 @@ node scripts/package.mjs
 
 ```text
 webss/
-├── manifest.json                 # Chrome Extension Manifest V3 清单 (v2.7.0)
+├── manifest.json                 # Chrome Extension Manifest V3 清单 (v2.7.1)
 ├── background.js                 # 扩展后台脚本：点击图标打开/聚焦工作台标签页
 ├── dashboard.html                # 全屏工作台页面（可拖动灵动岛 + 分拣/清单/AI对话三视图 + 原生模态 <dialog>）
 ├── styles.css                    # 工作台样式表（浅色/黑岛/深色三主题 + Bento 分拣 + 全屏对话工作室）

@@ -200,10 +200,21 @@ export async function callGeminiDecisions(body, apiKey, { maxAttempts = 5, timeo
       response.status === 400 &&
       (safetyCodes.has(errCode.toLowerCase()) || /safety|blocked|harmful/i.test(rawDetail));
 
+    const isTokenTypeUnsupported =
+      response.status === 401 &&
+      (/ACCESS_TOKEN_TYPE_UNSUPPORTED/i.test(rawText) || /ACCESS_TOKEN_TYPE_UNSUPPORTED/i.test(rawDetail));
+    const isServiceBlocked =
+      (response.status === 401 || response.status === 403) &&
+      (/API_KEY_SERVICE_BLOCKED|PERMISSION_DENIED/i.test(rawText) || /API_KEY_SERVICE_BLOCKED/i.test(rawDetail));
     const isKeyInvalid =
       (response.status === 400 || response.status === 401 || response.status === 403) &&
       (/API_KEY_INVALID|API key not valid/i.test(rawText) || /API_KEY_INVALID/i.test(rawDetail));
-    const isAuthError = response.status === 401 || response.status === 403 || isKeyInvalid;
+    const isAuthError =
+      response.status === 401 ||
+      response.status === 403 ||
+      isKeyInvalid ||
+      isTokenTypeUnsupported ||
+      isServiceBlocked;
 
     const retryable = response.status === 429 || response.status >= 500;
 
@@ -211,11 +222,17 @@ export async function callGeminiDecisions(body, apiKey, { maxAttempts = 5, timeo
       let friendlyMsg = rawDetail
         ? `HTTP ${response.status}: ${rawDetail}`
         : `HTTP ${response.status}`;
-      if (isKeyInvalid) {
+      if (isTokenTypeUnsupported) {
+        friendlyMsg =
+          "gemini-decision-1 暂不支持此 AQ. 密钥直连（HTTP 401），已可自动切为当前模型批量模式";
+      } else if (isServiceBlocked) {
+        friendlyMsg =
+          "该密钥未开启 Generative Language (gemini-decision-1) 接口权限（HTTP 403），如为 Vertex Express 密钥可切用批量模式";
+      } else if (isKeyInvalid) {
         friendlyMsg = cleanKey.startsWith("AQ.")
-          ? "检测到 AQ. 开头的 Vertex AI 密钥，gemini-decision-1 需使用 AIza... 开头的 Google AI Studio Key"
+          ? "gemini-decision-1 暂未识别该 AQ. 密钥，若该密钥属 Vertex Express 请切用当前模型批量模式"
           : !cleanKey.startsWith("AIza")
-            ? `当前密钥非 AIza... 开头（${cleanKey.length} 位），请核对或切换为当前服务商批量模式`
+            ? `当前密钥非 Google 密钥格式（标准为 AIza... 或 AQ....，已输入 ${cleanKey.length} 位），请核对或切为当前服务商批量模式`
             : `Gemini API Key 无效（HTTP ${response.status}），请检查或重新生成 Key`;
       } else if (response.status === 429) {
         friendlyMsg = `触发限流或免费额度已用尽（HTTP 429），请稍后重试`;
