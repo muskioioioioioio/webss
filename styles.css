@@ -4996,3 +4996,6 @@ dialog::backdrop {
     width: 170px;
   }
 }
+
+/* 逐轮分类入口（锚点样式对齐 island-tab） */
+a.island-tab { text-decoration: none; }

@@ -11,7 +11,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Chrome-Manifest%20V3-4f8cff?style=flat-square" alt="Chrome Manifest V3" />
-  <img src="https://img.shields.io/badge/Version-2.7.1-22c55e?style=flat-square" alt="Version 2.7.1" />
+  <img src="https://img.shields.io/badge/Version-2.8.0-22c55e?style=flat-square" alt="Version 2.8.0" />
   <img src="https://img.shields.io/badge/Zero%20Build-Vanilla%20ESM-a855f7?style=flat-square" alt="Zero Build Vanilla ESM" />
   <img src="https://img.shields.io/badge/License-MIT-94a3b8?style=flat-square" alt="MIT License" />
 </p>
@@ -35,6 +35,19 @@
 - **按需申请自定义域名权限 & 数据只存本机**：所有 API Key 与分类缓存仅存放在浏览器本地 `chrome.storage.local`，直连所选模型接口，非预设自定义域名通过 `optional_host_permissions` 按需申请。
 
 ---
+
+## 逐轮分类（v2.8）
+
+灵动岛导航里的「逐轮分类」打开独立工作台 `rounds.html`，用多轮收敛代替一次性全量分类：
+
+- **未分类池**：没归类的网页都在池里；新扫描/导入的网页自动进池并带「新增」标记，不会自动归类。
+- **任意深度目录树**：每个目录只需起名；判断标准按公式 `收录…；不收录…` 由 AI 生成，可一键接受或修改。
+- **聚焦轮**：选一个目录，AI 只判断「属于/不属于」，不属于的留在池里；也可「从父目录直属网页中细分」。
+- **AI 聚类提议 + 手动起名**：同一流程，勾选、改名、指定父目录后创建。
+- **锁定与迁移提示**：人工确认/验证通过的网页不会被后续轮次改动；新目录发现更合适的已归类网页时只给迁移提示，由你决定。
+- **放回池子**：单条、多选、整目录均可；原目录记为负例，反复被退回的目录会提示「AI 建议收紧标准」。
+- **全量验证**：用完整目录树对所有已归类网页重判（只读），给出一致率与分歧清单，逐条采纳/保留/放回池子。
+- **导出**：按实际层级递归保存 Chrome 书签（新建独立根目录）、书签 HTML、Markdown、JSON 备份。
 
 ## 完整工作流程
 
