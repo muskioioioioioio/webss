@@ -9,6 +9,8 @@
  * - 退回 rejections[tabKey] = [nodeId...]：网页被放回池子时记录原目录，作为后续轮次的负例
  */
 
+import { cleanUrlForClassification } from "./rate-limiter.js";
+
 export const ROUNDS_STATE_VERSION = 1;
 export const NONE_KEY = "none";
 export const SOURCE_HUMAN = "human";
@@ -351,13 +353,10 @@ export function getNegativeExamples(state, tabs, nodeId, limit = 8) {
 /* ───────────── 通用选项判断（Decision API / 聊天模型共用） ───────────── */
 
 function tabPayload(tab) {
-  const p = {
-    title: (tab.title || "").slice(0, 240),
-    domain: tab.domain || "",
-    path: (tab.path || "").slice(0, 260),
-    url: (tab.cleanUrl || tab.url || "").slice(0, 420)
+  return {
+    title: String(tab.title || "").replace(/\s+/g, " ").trim().slice(0, 80),
+    url: cleanUrlForClassification(tab.cleanUrl || tab.url || "", { maxLen: 96 })
   };
-  return p;
 }
 
 export function buildChoiceDecisionRequest(tab, options, instructions, model = "gemini-decision-1") {

@@ -215,8 +215,8 @@
                 <div class="field-group">
                   <label for="classifyEngineSelect">批量分类引擎</label>
                   <select id="classifyEngineSelect">
-                    <option value="gemini_decision">Gemini Decision 1（原生概率决策 · 10,000 次/天）</option>
-                    <option value="active_provider_batch">当前服务商批量模式（每批 20–25 页）</option>
+                    <option value="gemini_decision">Gemini Decision 1（批量概率决策 · 18页/批 · 40K TPM 保护）</option>
+                    <option value="active_provider_batch">当前服务商批量模式（每批 18–25 页）</option>
                   </select>
                 </div>
                 <div class="field-group hidden" id="separateGeminiKeyBox">
@@ -305,9 +305,9 @@
               <label for="concurrencySelect">并发速率</label>
               <select id="concurrencySelect">
                 <option value="1">1 并发（本地 Codex / 端侧 AI）</option>
-                <option value="2" selected>2 并发（免费层稳妥 · 防限流）</option>
-                <option value="5">5 并发（标准模式）</option>
-                <option value="10">10 并发（高速 · Tier 1+）</option>
+                <option value="2" selected>2 并发（推荐 · 免费层稳妥防限流）</option>
+                <option value="5">5 并发（标准 · Gemini 自动限 ≤2 防 429）</option>
+                <option value="10">10 并发（高速 · Gemini 仍受 40K TPM 与 ≤2 并发保护）</option>
               </select>
             </div>
           </div>

@@ -100,6 +100,7 @@ export class SortingStage {
     this.onRequestEngine = options.onRequestEngine || (() => {});
     this.onRequestSplitCategory = options.onRequestSplitCategory || (() => {});
     this.onStateChange = options.onStateChange || (() => {});
+    this.onSpeedChange = options.onSpeedChange || (() => {});
 
     this.categories = [];
     this.validCategoryKeys = new Set();
@@ -112,6 +113,7 @@ export class SortingStage {
 
     this.threshold = 0.7;
     this.speed = 1;
+    this.statusNotice = "";
     this.isLiveRunning = false;
     this.engineReady = false;
     this.categoriesChanged = false;
@@ -153,6 +155,7 @@ export class SortingStage {
             <div class="sort-progress-track" aria-hidden="true">
               <div class="sort-progress-fill" data-sort-progress-bar></div>
             </div>
+            <div class="sort-rate-banner hidden" data-sort-rate-banner role="status" aria-live="polite"></div>
           </header>
 
           <section class="sort-deck-zone" aria-label="待分拣卡片叠层">
@@ -237,6 +240,7 @@ export class SortingStage {
     this.auraEl = this.root.querySelector("[data-sort-aura]");
     this.progressEl = this.root.querySelector("[data-sort-progress]");
     this.progressBarEl = this.root.querySelector("[data-sort-progress-bar]");
+    this.rateBannerEl = this.root.querySelector("[data-sort-rate-banner]");
 
     this.deckPillEl = this.root.querySelector("[data-sort-deck-pill]");
     this.deckPillPrefixEl = this.root.querySelector("[data-sort-deck-pill-prefix]");
@@ -351,6 +355,7 @@ export class SortingStage {
       btn.addEventListener("click", () => {
         this.speed = Number(btn.dataset.speed) || 1;
         this.root.querySelectorAll("[data-speed]").forEach((b) => b.classList.toggle("active", b === btn));
+        this.onSpeedChange(this.speed);
       });
     });
 
@@ -364,6 +369,15 @@ export class SortingStage {
     this.root.querySelector("[data-sort-ins-close]").addEventListener("click", () => this._closeSheet());
     this.sheetBackdropEl.addEventListener("click", () => this._closeSheet());
     document.addEventListener("keydown", this._onKeyDown);
+  }
+
+  setStatusNotice(text = "") {
+    this.statusNotice = String(text || "").trim();
+    if (this.rateBannerEl) {
+      this.rateBannerEl.textContent = this.statusNotice;
+      this.rateBannerEl.classList.toggle("hidden", !this.statusNotice);
+    }
+    this.progressEl?.classList.toggle("is-rate-limit", Boolean(this.statusNotice));
   }
 
   openDockInspector(dockKey) {
@@ -600,10 +614,11 @@ export class SortingStage {
     const alreadyDocked = (this.dockItems.get(evalRes.targetKey) || []).some(
       (x) => x.item.id === tab.id
     );
-    if (alreadyDocked) return;
+    const alreadyQueued = this.liveQueue.some((x) => x.item.id === tab.id);
+    if (alreadyDocked || alreadyQueued) return;
 
-    // 避免同时飞行过多导致动画拥堵：积压超过 8 条时先行归入磁贴，保留最新卡片顺滑飞入
-    if (this.liveQueue.length >= 8) {
+    // 批量拉取结果后保留足够队列深度（40），让批内条目按当前速度顺滑逐条飞入；超限时先行结算最早项避免拥堵
+    if (this.liveQueue.length >= 40) {
       const dropped = this.liveQueue.shift();
       this._commitSettledItem(dropped.item, dropped.evalRes);
     }
@@ -618,6 +633,7 @@ export class SortingStage {
     if (this.livePumpTimer || this.isBusy || this.liveQueue.length === 0) return;
     const next = this.liveQueue.shift();
     const deckIdx = this.deck.findIndex((d) => d.id === next.item.id);
+    const gap = Math.max(40, Math.round(120 / (this.speed || 1)));
 
     // 若当前不在视口首张，将其提到首位以展示真实飞入动效
     if (deckIdx > 0) {
@@ -637,7 +653,7 @@ export class SortingStage {
         this.livePumpTimer = setTimeout(() => {
           this.livePumpTimer = null;
           this._pumpLiveQueue();
-        }, 60);
+        }, gap);
       }
       return;
     }
@@ -648,7 +664,7 @@ export class SortingStage {
           this.livePumpTimer = setTimeout(() => {
             this.livePumpTimer = null;
             this._pumpLiveQueue();
-          }, 90);
+          }, gap);
         }
       }
     });
@@ -1120,12 +1136,14 @@ export class SortingStage {
     const undecidedTotal = total - decidedTotal;
     const rev = (this.dockItems.get("__review__") || []).length;
     const ratio = total > 0 ? Math.min(1, Math.max(0, done / total)) : 0;
+    const isLiveAnimating =
+      this.isLiveRunning || (!this.isReplaying && (this.liveQueue.length > 0 || this.activeFlights > 0));
 
     if (this.progressBarEl) {
       this.progressBarEl.style.transform = `scaleX(${ratio})`;
     }
 
-    if (this.isLiveRunning) {
+    if (isLiveAnimating) {
       this.progressEl.textContent = `实时分拣 ${done} / ${total}`;
     } else if (this.isReplaying || this.activeFlights > 0) {
       this.progressEl.textContent = `回放中 ${done} / ${decidedTotal}`;
@@ -1211,6 +1229,11 @@ export class SortingStage {
       }
       this.stepBtn.disabled = decidedTotal === 0;
       this.resetBtn.disabled = false;
+    }
+
+    if (!this.isLiveRunning && isLiveAnimating) {
+      if (this.replayBtn) this.replayBtn.disabled = true;
+      this.stepBtn.disabled = true;
     }
   }
 

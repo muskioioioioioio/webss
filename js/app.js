@@ -10,9 +10,10 @@ import {
   resolveEffectiveCategoryKey
 } from "./categories.js";
 import {
+  DECISION_BATCH_SIZE,
   VALUE_LABELS,
-  classifyTabSubcategoryWithDecisionModel,
-  classifyTabWithDecisionModel,
+  classifySubcategoryBatchWithDecisionModel,
+  classifyTabBatchWithDecisionModel,
   testDecisionApiKey
 } from "./decisions-api.js";
 import {
@@ -221,6 +222,8 @@ const state = {
   totalInputTokens: 0,
   isRunning: false,
   runningLabel: "",
+  sortingSpeed: 1,
+  rateLimitNotice: "",
   splitProgress: null, // { categoryLabel, done, total }
   abortController: null,
   activeFilter: "__all__",
@@ -674,7 +677,10 @@ function ensureSortingStage() {
     onRequestScan: () => el.scanBtn.click(),
     onRequestImport: () => openIslandPanel("import"),
     onRequestEngine: () => openIslandPanel("engine", { focusEl: el.apiKeyInput }),
-    onRequestSplitCategory: (catKey) => runSubcategorySplit(catKey, { forceRegenerate: false })
+    onRequestSplitCategory: (catKey) => runSubcategorySplit(catKey, { forceRegenerate: false }),
+    onSpeedChange: (speed) => {
+      state.sortingSpeed = Number(speed) || 1;
+    }
   });
   return sortingStage;
 }
@@ -1878,7 +1884,7 @@ function renderStatsAndProgress() {
   const usingDecisionApi = state.classifyEngine === "gemini_decision";
   const cfg = getCurrentProviderConfig();
   const engineLabel = usingDecisionApi
-    ? "gemini-decision-1（原生决策）"
+    ? "gemini-decision-1（批量决策 · 18页/批）"
     : `${PROVIDER_PRESETS[state.providerId].name} · ${cfg.model}`;
 
   if (total === 0) {
@@ -1886,10 +1892,12 @@ function renderStatsAndProgress() {
     el.progressSub.textContent = "第 1 步收集标签页后，一键开始实时分拣";
   } else if (state.isRunning && state.splitProgress) {
     el.progressText.textContent = `正在细分「${state.splitProgress.categoryLabel}」：${state.splitProgress.done} / ${state.splitProgress.total}`;
-    el.progressSub.textContent = `${engineLabel} · 已输入 ${state.totalInputTokens.toLocaleString()} tokens`;
+    el.progressSub.textContent =
+      state.rateLimitNotice || `${engineLabel} · 已输入 ${state.totalInputTokens.toLocaleString()} tokens`;
   } else if (state.isRunning) {
     el.progressText.textContent = state.runningLabel || `分类中：${doneUnique} / ${uniqueCount}`;
-    el.progressSub.textContent = `${engineLabel} · 已输入 ${state.totalInputTokens.toLocaleString()} tokens`;
+    el.progressSub.textContent =
+      state.rateLimitNotice || `${engineLabel} · 已输入 ${state.totalInputTokens.toLocaleString()} tokens`;
   } else if (doneUnique === uniqueCount && uniqueCount > 0) {
     const srcText = sourceStats.length > 1 ? ` · ${sourceStats.length} 个来源` : "";
     el.progressText.textContent = drift
@@ -1946,7 +1954,7 @@ function renderStatsAndProgress() {
       });
     }
     if (willLive) {
-      el.islandLiveText.textContent = el.progressText.textContent;
+      el.islandLiveText.textContent = state.rateLimitNotice || el.progressText.textContent;
       el.islandLivePercent.textContent = `${pct}%`;
       el.islandLiveFill.style.width = `${pct}%`;
     }
@@ -3551,6 +3559,49 @@ async function handleProbeAndTest() {
   }
 }
 
+function setRateLimitNotice(info) {
+  let msg = "";
+  if (info && typeof info === "object") {
+    const sec = Math.max(1, Number(info.remainSec) || 1);
+    if (info.phase === "retry429") {
+      msg = `触发 API 速率保护，${sec} 秒后自动继续（第 ${info.attempt}/${info.maxRetries} 次重试）…`;
+    } else if (info.phase === "window") {
+      msg = `接近 API 每分钟限额保护线，${sec} 秒后自动继续…`;
+    }
+  }
+  if (state.rateLimitNotice === msg) return;
+  state.rateLimitNotice = msg;
+  sortingStage?.setStatusNotice(msg);
+  renderStatsAndProgress();
+}
+
+function getEffectiveClassificationConcurrency(isGeminiOrDecision) {
+  const pid = state.providerId;
+  if (pid === "local_codex" || pid === "chrome_builtin") {
+    return 1;
+  }
+  if (isGeminiOrDecision || pid === "gemini") {
+    if (state.sortingSpeed <= 0.6) return 1;
+    return Math.min(2, Math.max(1, Number(state.concurrency) || 2));
+  }
+  if (state.sortingSpeed <= 0.6) return 1;
+  return Math.max(1, Math.min(5, Number(state.concurrency) || 2));
+}
+
+function createDerivedLoopController(signal) {
+  const ctrl = new AbortController();
+  const onAbort = () => ctrl.abort();
+  if (signal?.aborted) {
+    ctrl.abort();
+  } else if (signal) {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+  return {
+    ctrl,
+    cleanup: () => signal?.removeEventListener("abort", onAbort)
+  };
+}
+
 /**
  * 执行分类或可重复的局部/全量重新验证分拣：
  * - scope = "auto"：有未分类网页时先完成增量；全部已分完时自动支持重新验证分拣
@@ -3658,6 +3709,8 @@ async function runClassification({
   closeIsland();
   if (state.viewMode !== "sorting") setWorkspaceMode("sorting");
   state.isRunning = true;
+  state.rateLimitNotice = "";
+  sortingStage?.setStatusNotice("");
   state.runningLabel =
     label || (isReverifyPass ? `重新验证分拣（${pending.length} 条）...` : "");
   state.abortController = new AbortController();
@@ -3666,26 +3719,33 @@ async function runClassification({
   syncSortingStage({ resetState: true });
 
   let fatalErrorMsg = "";
+  let allowBatchFallback = false;
+  const setFatal = (msg, { allowFallback = false } = {}) => {
+    fatalErrorMsg = msg;
+    allowBatchFallback = allowFallback;
+  };
 
   try {
     if (useDecisionApi) {
-      await runGeminiDecisionLoop(pending, signal, (msg) => (fatalErrorMsg = msg));
+      await runGeminiDecisionLoop(pending, signal, setFatal);
       if (
         fatalErrorMsg &&
+        allowBatchFallback &&
         !signal.aborted &&
         state.providerId === "gemini" &&
         pending.every((t) => !t.decision || t.decision.status === "error")
       ) {
         fatalErrorMsg = "";
+        allowBatchFallback = false;
         for (const t of pending) t.decision = null;
         syncDuplicateDecisions();
         state.classifyEngine = "active_provider_batch";
         await saveSettings();
         showToast("gemini-decision-1 暂不支持当前密钥，已自动切换为 Gemini 批量模式继续分类", "info", 5000);
-        await runGenerativeBatchLoop(pending, signal, (msg) => (fatalErrorMsg = msg));
+        await runGenerativeBatchLoop(pending, signal, setFatal);
       }
     } else {
-      await runGenerativeBatchLoop(pending, signal, (msg) => (fatalErrorMsg = msg));
+      await runGenerativeBatchLoop(pending, signal, setFatal);
     }
   } finally {
     const postStats = getReverifyStats();
@@ -3705,11 +3765,12 @@ async function runClassification({
     state.isRunning = false;
     state.runningLabel = "";
     state.abortController = null;
+    setRateLimitNotice(null);
     await saveSession();
     renderStatsAndProgress();
     renderCategoryNav();
     renderTabsList();
-    syncSortingStage({ resetState: false });
+    syncSortingStage({ resetState: Boolean(signal.aborted) });
   }
 
   const remaining = getUniqueTabs().filter((t) => !t.decision).length;
@@ -3735,78 +3796,85 @@ async function runClassification({
 async function runGeminiDecisionLoop(pending, signal, onFatal) {
   const apiKey = state.providerConfigs.gemini.apiKey.trim();
   const activeFp = computeCategoriesFingerprint(state.categories);
-  const concurrency = Math.max(1, Math.min(12, state.concurrency || 2));
+  const batchSize = DECISION_BATCH_SIZE;
+  const batches = [];
+  for (let i = 0; i < pending.length; i += batchSize) {
+    batches.push(pending.slice(i, i + batchSize));
+  }
+
+  const maxConc = getEffectiveClassificationConcurrency(true);
+  const { ctrl: loopCtrl, cleanup } = createDerivedLoopController(signal);
   let cursor = 0;
-  let completed = 0;
   let consecutiveErrors = 0;
 
   async function worker() {
-    while (cursor < pending.length && !signal.aborted) {
-      const tab = pending[cursor++];
+    while (cursor < batches.length && !loopCtrl.signal.aborted) {
+      const batchIdx = cursor++;
+      const batch = batches[batchIdx];
       try {
-        const decision = await classifyTabWithDecisionModel(
-          tab,
+        const { decisions, totalPromptTokens } = await classifyTabBatchWithDecisionModel(
+          batch,
           state.categories,
           apiKey,
-          { confidenceThreshold: state.confidenceThreshold, signal }
+          {
+            confidenceThreshold: state.confidenceThreshold,
+            signal: loopCtrl.signal,
+            onRateLimitStatus: setRateLimitNotice,
+            batchLabel: `${batchIdx + 1}/${batches.length}`
+          }
         );
-        decision.categoriesFingerprint = activeFp;
-        tab.decision = decision;
-        state.totalInputTokens += decision.inputTokens || 0;
+
+        for (let i = 0; i < batch.length; i++) {
+          decisions[i].categoriesFingerprint = activeFp;
+          batch[i].decision = decisions[i];
+        }
+        state.totalInputTokens += totalPromptTokens || 0;
         consecutiveErrors = 0;
-        completed += 1;
 
         syncDuplicateDecisions();
         if (state.viewMode === "sorting") {
-          sortingStage?.ingestRealDecision(tab);
+          for (const tab of batch) {
+            sortingStage?.ingestRealDecision(tab);
+          }
         }
-        if (completed % 5 === 0) await saveSession();
+        await saveSession();
         renderStatsAndProgress();
-        if (completed % 3 === 0 || cursor >= pending.length) {
-          renderCategoryNav();
-          renderTabsList();
-        }
+        renderCategoryNav();
+        renderTabsList();
       } catch (err) {
-        if (err.name === "AbortError") break;
+        if (err.name === "AbortError" || loopCtrl.signal.aborted || signal.aborted) break;
         if (isAuthFatalError(err)) {
-          onFatal(`Gemini API Key 认证失败：${err.message}`);
-          state.abortController.abort();
+          onFatal(`Gemini API Key 认证失败：${err.message}`, { allowFallback: true });
+          loopCtrl.abort();
+          break;
+        }
+        if (err.isRateLimit || err.status === 429) {
+          await saveSession();
+          onFatal(
+            "触发 API 速率保护上限，已无损保存当前全部已分类进度；请稍后点击「继续分类」从断点续跑。",
+            { allowFallback: false }
+          );
+          loopCtrl.abort();
           break;
         }
         consecutiveErrors += 1;
-        tab.decision = {
-          predictedCategory: "other",
-          finalCategory: "__review__",
-          categoryConfidence: 0,
-          topCandidates: [],
-          valueScore: 1,
-          valueLevel: 1,
-          usefulProb: 0.5,
-          usefulConfidence: 0.5,
-          needsReview: true,
-          likelyTemporary: false,
-          inputTokens: 0,
-          categoriesFingerprint: activeFp,
-          status: "error",
-          errorMessage: err.message.slice(0, 90)
-        };
-        syncDuplicateDecisions();
-        if (state.viewMode === "sorting") {
-          sortingStage?.ingestRealDecision(tab);
-        }
-        renderStatsAndProgress();
-        if (consecutiveErrors >= 5) {
-          onFatal(`连续 5 次请求失败，已自动暂停：${err.message}`);
-          state.abortController.abort();
+        if (consecutiveErrors >= 3) {
+          await saveSession();
+          onFatal(`批量分类连续出错，已无损保存当前进度：${err.message}`, { allowFallback: false });
+          loopCtrl.abort();
           break;
         }
       }
     }
   }
 
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, pending.length) }, () => worker())
-  );
+  try {
+    await Promise.all(
+      Array.from({ length: Math.min(maxConc, batches.length) }, () => worker())
+    );
+  } finally {
+    cleanup();
+  }
 }
 
 async function runGenerativeBatchLoop(pending, signal, onFatal) {
@@ -3814,32 +3882,36 @@ async function runGenerativeBatchLoop(pending, signal, onFatal) {
   const preset = PROVIDER_PRESETS[pid];
   const cfg = getCurrentProviderConfig();
   const activeFp = computeCategoriesFingerprint(state.categories);
-  const batchSize = preset.batchSize || 20;
+  const batchSize = preset.batchSize || 18;
 
-  // 将待分类列表切成每批 20~25 个标签页
+  // 将待分类列表切成每批 18~25 个标签页
   const batches = [];
   for (let i = 0; i < pending.length; i += batchSize) {
     batches.push(pending.slice(i, i + batchSize));
   }
 
-  // 本地 Codex / 端侧 AI 强制单并发，云端 API 按用户并发上限跑
-  const maxConc =
-    pid === "local_codex" || pid === "chrome_builtin"
-      ? 1
-      : Math.max(1, Math.min(5, state.concurrency || 2));
+  // Gemini 免费层强制 <= 2 并发并走 40K TPM 滑动限流器；本地 Codex / 端侧 AI 单并发
+  const maxConc = getEffectiveClassificationConcurrency(pid === "gemini");
+  const { ctrl: loopCtrl, cleanup } = createDerivedLoopController(signal);
 
   let cursor = 0;
   let consecutiveErrors = 0;
 
   async function worker() {
-    while (cursor < batches.length && !signal.aborted) {
-      const batch = batches[cursor++];
+    while (cursor < batches.length && !loopCtrl.signal.aborted) {
+      const batchIdx = cursor++;
+      const batch = batches[batchIdx];
       try {
         const decisions = await classifyBatchWithGenerativeProvider(
           batch,
           state.categories,
           cfg,
-          { confidenceThreshold: state.confidenceThreshold, signal }
+          {
+            confidenceThreshold: state.confidenceThreshold,
+            signal: loopCtrl.signal,
+            onRateLimitStatus: setRateLimitNotice,
+            batchLabel: `${batchIdx + 1}/${batches.length}`
+          }
         );
         for (let i = 0; i < batch.length; i++) {
           decisions[i].categoriesFingerprint = activeFp;
@@ -3858,25 +3930,39 @@ async function runGenerativeBatchLoop(pending, signal, onFatal) {
         renderCategoryNav();
         renderTabsList();
       } catch (err) {
-        if (err.name === "AbortError") break;
+        if (err.name === "AbortError" || loopCtrl.signal.aborted || signal.aborted) break;
         if (isAuthFatalError(err)) {
-          onFatal(`${preset.name} Key 认证失败：${err.message}`);
-          state.abortController.abort();
+          onFatal(`${preset.name} Key 认证失败：${err.message}`, { allowFallback: false });
+          loopCtrl.abort();
+          break;
+        }
+        if (err.isRateLimit || err.status === 429) {
+          await saveSession();
+          onFatal(
+            `${preset.name} 触发速率保护上限，已无损保存当前全部已分类进度；请稍后点击「继续分类」从断点续跑。`,
+            { allowFallback: false }
+          );
+          loopCtrl.abort();
           break;
         }
         consecutiveErrors += 1;
         if (consecutiveErrors >= 3) {
-          onFatal(`批量分类连续出错，已暂停：${err.message}`);
-          state.abortController.abort();
+          await saveSession();
+          onFatal(`批量分类连续出错，已暂停并保存进度：${err.message}`, { allowFallback: false });
+          loopCtrl.abort();
           break;
         }
       }
     }
   }
 
-  await Promise.all(
-    Array.from({ length: Math.min(maxConc, batches.length) }, () => worker())
-  );
+  try {
+    await Promise.all(
+      Array.from({ length: Math.min(maxConc, batches.length) }, () => worker())
+    );
+  } finally {
+    cleanup();
+  }
 }
 
 /**
@@ -3931,6 +4017,8 @@ async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}
 
   closeIsland();
   state.isRunning = true;
+  state.rateLimitNotice = "";
+  sortingStage?.setStatusNotice("");
   state.runningLabel = `正在为「${cat.label}」生成二级子目录方案...`;
   state.splitProgress = null;
   state.abortController = new AbortController();
@@ -3947,7 +4035,7 @@ async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}
       const { subcategories, inputTokens } = await generateSubcategoriesWithProvider(
         cat,
         uniqueInCat,
-        genCfg
+        { ...genCfg, signal }
       );
       if (signal.aborted) return;
 
@@ -4003,6 +4091,7 @@ async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}
     state.runningLabel = "";
     state.splitProgress = null;
     state.abortController = null;
+    setRateLimitNotice(null);
     await saveSession();
     renderStatsAndProgress();
     renderSourcesUi();
@@ -4038,104 +4127,121 @@ async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}
 
 async function runSubcategoryDecisionLoop(parentCat, pending, signal, onFatal) {
   const apiKey = state.providerConfigs.gemini.apiKey.trim();
-  const concurrency = Math.max(1, Math.min(12, state.concurrency || 2));
+  const batchSize = DECISION_BATCH_SIZE;
+  const batches = [];
+  for (let i = 0; i < pending.length; i += batchSize) {
+    batches.push(pending.slice(i, i + batchSize));
+  }
+
+  const maxConc = getEffectiveClassificationConcurrency(true);
+  const { ctrl: loopCtrl, cleanup } = createDerivedLoopController(signal);
   let cursor = 0;
-  let completed = 0;
   let consecutiveErrors = 0;
 
   async function worker() {
-    while (cursor < pending.length && !signal.aborted) {
-      const tab = pending[cursor++];
+    while (cursor < batches.length && !loopCtrl.signal.aborted) {
+      const batchIdx = cursor++;
+      const batch = batches[batchIdx];
       try {
-        const subDecision = await classifyTabSubcategoryWithDecisionModel(
-          tab,
+        const { decisions, totalPromptTokens } = await classifySubcategoryBatchWithDecisionModel(
+          batch,
           parentCat,
           parentCat.children,
           apiKey,
-          { confidenceThreshold: state.confidenceThreshold, signal }
+          {
+            confidenceThreshold: state.confidenceThreshold,
+            signal: loopCtrl.signal,
+            onRateLimitStatus: setRateLimitNotice,
+            batchLabel: `sub-${batchIdx + 1}/${batches.length}`
+          }
         );
-        Object.assign(tab.decision, {
-          predictedSubcategory: subDecision.predictedSubcategory,
-          finalSubcategory: subDecision.finalSubcategory,
-          subcategoryConfidence: subDecision.subcategoryConfidence,
-          subTopCandidates: subDecision.subTopCandidates,
-          subNeedsReview: subDecision.subNeedsReview,
-          subManualOverride: false
-        });
-        state.totalInputTokens += subDecision.inputTokens || 0;
+
+        for (let i = 0; i < batch.length; i++) {
+          const subDecision = decisions[i];
+          Object.assign(batch[i].decision, {
+            predictedSubcategory: subDecision.predictedSubcategory,
+            finalSubcategory: subDecision.finalSubcategory,
+            subcategoryConfidence: subDecision.subcategoryConfidence,
+            subTopCandidates: subDecision.subTopCandidates,
+            subNeedsReview: subDecision.subNeedsReview,
+            subManualOverride: false
+          });
+        }
+        state.totalInputTokens += totalPromptTokens || 0;
         consecutiveErrors = 0;
-        completed += 1;
-        if (state.splitProgress) state.splitProgress.done += 1;
+        if (state.splitProgress) state.splitProgress.done += batch.length;
 
         syncDuplicateDecisions();
-        if (completed % 5 === 0) await saveSession();
+        await saveSession();
         renderStatsAndProgress();
-        if (completed % 3 === 0 || cursor >= pending.length) {
-          renderCategoryNav();
-          renderTabsList();
-        }
+        renderCategoryNav();
+        renderTabsList();
       } catch (err) {
-        if (err.name === "AbortError") break;
+        if (err.name === "AbortError" || loopCtrl.signal.aborted || signal.aborted) break;
         if (isAuthFatalError(err)) {
           onFatal(`Gemini API Key 认证失败：${err.message}`);
-          state.abortController.abort();
+          loopCtrl.abort();
+          break;
+        }
+        if (err.isRateLimit || err.status === 429) {
+          await saveSession();
+          onFatal("触发 API 速率保护上限，已保存当前二级细分进度，请稍后继续。");
+          loopCtrl.abort();
           break;
         }
         consecutiveErrors += 1;
-        Object.assign(tab.decision, {
-          predictedSubcategory: "other",
-          finalSubcategory: "other",
-          subcategoryConfidence: 0,
-          subTopCandidates: [],
-          subNeedsReview: true,
-          subManualOverride: false
-        });
-        if (state.splitProgress) state.splitProgress.done += 1;
-        syncDuplicateDecisions();
-        renderStatsAndProgress();
-        if (consecutiveErrors >= 5) {
-          onFatal(`二级细分连续 5 次失败，已自动暂停：${err.message}`);
-          state.abortController.abort();
+        if (consecutiveErrors >= 3) {
+          await saveSession();
+          onFatal(`二级细分连续失败，已暂停并保存进度：${err.message}`);
+          loopCtrl.abort();
           break;
         }
       }
     }
   }
 
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, pending.length) }, () => worker())
-  );
+  try {
+    await Promise.all(
+      Array.from({ length: Math.min(maxConc, batches.length) }, () => worker())
+    );
+  } finally {
+    cleanup();
+  }
 }
 
 async function runSubcategoryGenerativeBatchLoop(parentCat, pending, signal, onFatal) {
   const pid = state.providerId;
   const preset = PROVIDER_PRESETS[pid];
   const cfg = getCurrentProviderConfig();
-  const batchSize = preset.batchSize || 20;
+  const batchSize = preset.batchSize || 18;
 
   const batches = [];
   for (let i = 0; i < pending.length; i += batchSize) {
     batches.push(pending.slice(i, i + batchSize));
   }
 
-  const maxConc =
-    pid === "local_codex" || pid === "chrome_builtin"
-      ? 1
-      : Math.max(1, Math.min(5, state.concurrency || 2));
+  const maxConc = getEffectiveClassificationConcurrency(pid === "gemini");
+  const { ctrl: loopCtrl, cleanup } = createDerivedLoopController(signal);
 
   let cursor = 0;
   let consecutiveErrors = 0;
 
   async function worker() {
-    while (cursor < batches.length && !signal.aborted) {
-      const batch = batches[cursor++];
+    while (cursor < batches.length && !loopCtrl.signal.aborted) {
+      const batchIdx = cursor++;
+      const batch = batches[batchIdx];
       try {
         const subDecisions = await classifySubcategoryBatchWithGenerativeProvider(
           batch,
           parentCat,
           parentCat.children,
           cfg,
-          { confidenceThreshold: state.confidenceThreshold, signal }
+          {
+            confidenceThreshold: state.confidenceThreshold,
+            signal: loopCtrl.signal,
+            onRateLimitStatus: setRateLimitNotice,
+            batchLabel: `sub-${batchIdx + 1}/${batches.length}`
+          }
         );
         for (let i = 0; i < batch.length; i++) {
           const sd = subDecisions[i];
@@ -4157,25 +4263,36 @@ async function runSubcategoryGenerativeBatchLoop(parentCat, pending, signal, onF
         renderCategoryNav();
         renderTabsList();
       } catch (err) {
-        if (err.name === "AbortError") break;
+        if (err.name === "AbortError" || loopCtrl.signal.aborted || signal.aborted) break;
         if (isAuthFatalError(err)) {
           onFatal(`${preset.name} Key 认证失败：${err.message}`);
-          state.abortController.abort();
+          loopCtrl.abort();
+          break;
+        }
+        if (err.isRateLimit || err.status === 429) {
+          await saveSession();
+          onFatal(`${preset.name} 触发速率保护上限，已保存当前二级细分进度，请稍后继续。`);
+          loopCtrl.abort();
           break;
         }
         consecutiveErrors += 1;
         if (consecutiveErrors >= 3) {
-          onFatal(`二级细分批量分类连续出错，已暂停：${err.message}`);
-          state.abortController.abort();
+          await saveSession();
+          onFatal(`二级细分批量分类连续出错，已暂停并保存进度：${err.message}`);
+          loopCtrl.abort();
           break;
         }
       }
     }
   }
 
-  await Promise.all(
-    Array.from({ length: Math.min(maxConc, batches.length) }, () => worker())
-  );
+  try {
+    await Promise.all(
+      Array.from({ length: Math.min(maxConc, batches.length) }, () => worker())
+    );
+  } finally {
+    cleanup();
+  }
 }
 
 async function clearCategorySubcategories(categoryKey) {

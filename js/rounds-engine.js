@@ -57,9 +57,10 @@ export async function classifyChoices(
   if (!useChat) {
     let consecutiveFail = 0;
     let anySuccess = false;
+    const effectiveConc = deps.callDecisions ? concurrency : Math.max(1, Math.min(concurrency, 2));
     await runPool(
       tabs.map((t, i) => i),
-      concurrency,
+      effectiveConc,
       async (i) => {
         if (useChat) return;
         try {
