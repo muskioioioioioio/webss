@@ -618,17 +618,20 @@ export function buildArchitectMessages(
   const snapshot = buildArchitectContextSnapshot(tabs, categories);
   const systemPrompt = buildArchitectSystemPrompt(snapshot, options);
 
-  const recent = (chatHistory || []).slice(-10).map((turn) => ({
-    role: turn.role === "assistant" ? "assistant" : "user",
-    content:
-      turn.role === "assistant"
-        ? JSON.stringify({
-            reply: turn.reply || "",
-            tips: turn.tips || [],
-            proposed_categories: turn.proposedCategories || null
-          })
-        : String(turn.content || "")
-  }));
+  const recent = (chatHistory || [])
+    .filter((turn) => turn && !turn.isError)
+    .slice(-10)
+    .map((turn) => ({
+      role: turn.role === "assistant" ? "assistant" : "user",
+      content:
+        turn.role === "assistant"
+          ? JSON.stringify({
+              reply: turn.reply || "",
+              tips: turn.tips || [],
+              proposed_categories: turn.proposedCategories || null
+            })
+          : String(turn.content || "")
+    }));
 
   return [
     { role: "system", content: systemPrompt },
@@ -650,6 +653,7 @@ export function buildSingleTurnClipboardPrompt(
   const snapshot = buildArchitectContextSnapshot(tabs, categories);
   const systemPrompt = buildArchitectSystemPrompt(snapshot, options);
   const historyLines = (chatHistory || [])
+    .filter((m) => m && !m.isError)
     .slice(-6)
     .map((m) => `${m.role === "assistant" ? "AI架构师" : "我"}：${m.role === "assistant" ? m.reply : m.content}`)
     .join("\n");

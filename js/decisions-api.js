@@ -20,14 +20,41 @@ export const VALUE_LABELS = [
 ];
 
 export class DecisionApiError extends Error {
-  constructor(message, { status = 0, code = "", retryable = false, isSafety = false, cause = undefined } = {}) {
+  constructor(
+    message,
+    { status = 0, code = "", retryable = false, isSafety = false, isAuthError = false, cause = undefined } = {}
+  ) {
     super(message, cause !== undefined ? { cause } : undefined);
     this.name = "DecisionApiError";
     this.status = status;
     this.code = code;
     this.retryable = retryable;
     this.isSafety = isSafety;
+    this.isAuthError = Boolean(isAuthError);
   }
+}
+
+function cleanDecisionApiKey(rawKey) {
+  let key = String(rawKey || "")
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, "")
+    .trim();
+  const stripQuotes = (s) => {
+    let out = s.trim();
+    if (
+      out.length >= 2 &&
+      ((out.startsWith('"') && out.endsWith('"')) ||
+        (out.startsWith("'") && out.endsWith("'")) ||
+        (out.startsWith("`") && out.endsWith("`")))
+    ) {
+      out = out.slice(1, -1).trim();
+    }
+    return out;
+  };
+  key = stripQuotes(key);
+  key = key.replace(/^(?:authorization\s*:\s*)?bearer\s+/i, "").trim();
+  key = key.replace(/^(?:api[\s_-]*key|key)\s*[:=]\s*/i, "").trim();
+  key = stripQuotes(key);
+  return key.replace(/\s+/g, "");
 }
 
 /**
@@ -105,6 +132,20 @@ function sleep(ms, signal) {
  * 调用 POST /v1beta/decisions，内置单次超时控制、429/5xx 指数退避重试与 400 安全拦截识别
  */
 export async function callGeminiDecisions(body, apiKey, { maxAttempts = 5, timeoutMs = 45_000, signal } = {}) {
+  const cleanKey = cleanDecisionApiKey(apiKey);
+  if (!cleanKey) {
+    throw new DecisionApiError("请先填写 Google AI Studio API Key", {
+      status: 400,
+      isAuthError: true
+    });
+  }
+  if (/[^\x21-\x7E]/.test(cleanKey)) {
+    throw new DecisionApiError("API Key 包含非法空白、中文或全角字符，请重新复制纯英文密钥", {
+      status: 400,
+      isAuthError: true
+    });
+  }
+
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let response;
     const attemptSignal = signal
@@ -116,7 +157,7 @@ export async function callGeminiDecisions(body, apiKey, { maxAttempts = 5, timeo
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-goog-api-key": apiKey
+          "x-goog-api-key": cleanKey
         },
         body: JSON.stringify(body),
         signal: attemptSignal
@@ -146,7 +187,7 @@ export async function callGeminiDecisions(body, apiKey, { maxAttempts = 5, timeo
 
     const apiErr = parsed?.error || {};
     const errCode = String(apiErr.code || apiErr.status || "");
-    const errMsg = String(apiErr.message || rawText.slice(0, 260) || `HTTP ${response.status}`);
+    const rawDetail = String(apiErr.message || (parsed ? "" : rawText.slice(0, 180))).trim();
 
     const safetyCodes = new Set([
       "safety",
@@ -157,16 +198,34 @@ export async function callGeminiDecisions(body, apiKey, { maxAttempts = 5, timeo
     ]);
     const isSafety =
       response.status === 400 &&
-      (safetyCodes.has(errCode.toLowerCase()) || /safety|blocked|harmful/i.test(errMsg));
+      (safetyCodes.has(errCode.toLowerCase()) || /safety|blocked|harmful/i.test(rawDetail));
+
+    const isKeyInvalid =
+      (response.status === 400 || response.status === 401 || response.status === 403) &&
+      (/API_KEY_INVALID|API key not valid/i.test(rawText) || /API_KEY_INVALID/i.test(rawDetail));
+    const isAuthError = response.status === 401 || response.status === 403 || isKeyInvalid;
 
     const retryable = response.status === 429 || response.status >= 500;
 
     if (!retryable || attempt === maxAttempts) {
-      throw new DecisionApiError(`HTTP ${response.status}: ${errMsg}`, {
+      let friendlyMsg = rawDetail
+        ? `HTTP ${response.status}: ${rawDetail}`
+        : `HTTP ${response.status}`;
+      if (isKeyInvalid) {
+        friendlyMsg = cleanKey.startsWith("AQ.")
+          ? "检测到 AQ. 开头的 Vertex AI 密钥，gemini-decision-1 需使用 AIza... 开头的 Google AI Studio Key"
+          : !cleanKey.startsWith("AIza")
+            ? `当前密钥非 AIza... 开头（${cleanKey.length} 位），请核对或切换为当前服务商批量模式`
+            : `Gemini API Key 无效（HTTP ${response.status}），请检查或重新生成 Key`;
+      } else if (response.status === 429) {
+        friendlyMsg = `触发限流或免费额度已用尽（HTTP 429），请稍后重试`;
+      }
+      throw new DecisionApiError(friendlyMsg, {
         status: response.status,
         code: errCode,
         retryable,
-        isSafety
+        isSafety,
+        isAuthError
       });
     }
 

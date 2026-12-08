@@ -22,10 +22,14 @@ import {
   buildSubcategoryTaxonomyPrompt,
   buildTaxonomyPrompt,
   callGenerativeChat,
+  detectProviderFromApiKey,
   extractGeminiResponseText,
   fetchWithRetry,
+  formatReadableApiError,
   isGemini4Model,
-  probeProviderAndRecommendModel
+  probeProviderAndRecommendModel,
+  sanitizeApiKey,
+  validateApiKeyAscii
 } from "../js/llm-providers.js";
 import {
   buildMarkdownReport,
@@ -545,7 +549,13 @@ test("v2.6 triple-theme, custom tag composer, multi-pass reverify, default sorti
     "saveAndReverifyCatsBtn",
     "reverifyReviewBtn",
     "optPreserveManual",
-    "classifyDriftHint"
+    "classifyDriftHint",
+    "modeChatBtn",
+    "newArchitectSessionBtn",
+    "architectSessionsList",
+    "architectEngineBadge",
+    "stopArchitectBtn",
+    "chatToolbarTitle"
   ]) {
     assert.ok(html.includes(`id="${id}"`), `dashboard.html must contain #${id}`);
   }
@@ -574,13 +584,17 @@ test("v2.6 triple-theme, custom tag composer, multi-pass reverify, default sorti
     ".cat-quick-tag-chip",
     ".tab-reverify-btn",
     ".classify-drift-banner",
-    ".sort-complete-badge.is-drift"
+    ".sort-complete-badge.is-drift",
+    ".architect-workspace",
+    ".architect-sidebar",
+    ".architect-session-item",
+    ".hint-text.warn"
   ]) {
     assert.ok(css.includes(selector), `styles.css must define ${selector}`);
   }
 });
 
-test("v2.6 production static integrity: zero dev junk, zero innerHTML clears, zero fake sorting fallbacks, reverify hooks & CSS completeness", () => {
+test("v2.7 production static integrity: zero dev junk, zero innerHTML clears, zero fake sorting fallbacks, reverify hooks & CSS completeness", () => {
   assert.equal(fs.existsSync(path.join(ROOT, "dev")), false, "dev/ directory must not exist");
   const legacyStageName = `js/${["pr", "ism"].join("")}-stage.js`;
   const legacyBrandPrefix = ["tab", "pr", "ism"].join("");
@@ -594,7 +608,7 @@ test("v2.6 production static integrity: zero dev junk, zero innerHTML clears, ze
   }
 
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
-  assert.equal(manifest.version, "2.6.0");
+  assert.equal(manifest.version, "2.7.0");
   assert.ok(Array.isArray(manifest.optional_host_permissions) && manifest.optional_host_permissions.length > 0);
   assert.ok(manifest.description.length <= 132);
   assert.ok(manifest.name.includes("webss"), "manifest.name must identify webss");
@@ -635,6 +649,61 @@ test("v2.6 production static integrity: zero dev junk, zero innerHTML clears, ze
   for (const selector of [".mini-badge", ".conf-high", ".conf-mid", ".conf-low", ".confirm-dialog"]) {
     assert.ok(css.includes(selector), `styles.css must define ${selector}`);
   }
+});
+
+test("v2.7 API key sanitization, prefix diagnostics, and readable HTTP 400/401 formatting (zero raw JSON)", () => {
+  assert.equal(sanitizeApiKey('  "\u200BBearer \uFEFFAIzaSyTest1234567890"  '), "AIzaSyTest1234567890");
+  assert.equal(sanitizeApiKey("  'api_key=gsk_abc123'  "), "gsk_abc123");
+
+  const gem = detectProviderFromApiKey("AIzaSy12345678901234567890123456789012345");
+  assert.equal(gem?.providerId, "gemini");
+
+  const vertex = detectProviderFromApiKey("AQ.AbcDefGhIjKlMnOpQrStUvWxYz1234567890");
+  assert.equal(vertex?.providerId, null);
+  assert.ok(vertex?.warning && vertex.warning.includes("Vertex AI"));
+
+  const openaiProj = detectProviderFromApiKey("sk-proj-abc123def456");
+  assert.equal(openaiProj?.providerId, "custom_openai");
+  assert.equal(openaiProj?.suggestedBaseUrl, "https://api.openai.com/v1");
+
+  const groq = detectProviderFromApiKey("gsk_testkey123456");
+  assert.equal(groq?.providerId, "groq");
+
+  const openrouter = detectProviderFromApiKey("sk-or-v1-testkey123456");
+  assert.equal(openrouter?.providerId, "openrouter");
+
+  const rawGoogle400 = JSON.stringify({
+    error: {
+      code: 400,
+      message: "API key not valid. Please pass a valid API key.",
+      status: "INVALID_ARGUMENT",
+      details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "API_KEY_INVALID" }]
+    }
+  });
+
+  const nonAizaErr = formatReadableApiError(rawGoogle400, 400, "gemini", { apiKey: "x".repeat(50) });
+  assert.ok(nonAizaErr.includes("AIza"));
+  assert.ok(nonAizaErr.includes("50"));
+  assert.equal(nonAizaErr.includes('"error"'), false);
+  assert.equal(nonAizaErr.includes("INVALID_ARGUMENT"), false);
+
+  const vertexErr = formatReadableApiError(rawGoogle400, 400, "gemini", { apiKey: "AQ.VertexTokenExample" });
+  assert.ok(vertexErr.includes("Vertex AI"));
+  assert.equal(vertexErr.includes('"error"'), false);
+
+  const shortAizaErr = formatReadableApiError(rawGoogle400, 400, "gemini", { apiKey: "AIzaShortKey" });
+  assert.ok(shortAizaErr.includes("39 位"));
+  assert.equal(shortAizaErr.includes('"error"'), false);
+
+  let asciiErr = null;
+  try {
+    validateApiKeyAscii("AIza测试中文密钥");
+  } catch (err) {
+    asciiErr = err;
+  }
+  assert.ok(asciiErr);
+  assert.equal(asciiErr.isAuthError, true);
+  assert.ok(asciiErr.message.includes("纯英文密钥"));
 });
 
 test("v2.6 concise tag categories, presets, color meta, fingerprint drift & taxonomy prompts", () => {

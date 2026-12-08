@@ -111,6 +111,13 @@ test("buildArchitectMessages and clipboard prompt preserve multi-turn history an
       reply: "已生成 PARA 草案",
       tips: ["保持互斥"],
       proposedCategories: getMethodologyById("para").categories
+    },
+    {
+      role: "assistant",
+      reply: "请求失败：临时异常",
+      tips: [],
+      proposedCategories: null,
+      isError: true
     }
   ];
 
@@ -119,6 +126,8 @@ test("buildArchitectMessages and clipboard prompt preserve multi-turn history an
     namingStyleId: "numbered_emoji"
   });
 
+  assert.equal(msgs.length, 4);
+  assert.equal(msgs.some((m) => m.content.includes("请求失败：临时异常")), false);
   assert.equal(msgs[0].role, "system");
   assert.ok(msgs[0].content.includes("PARA"));
   assert.ok(msgs[0].content.includes("两位序号"));
@@ -134,6 +143,7 @@ test("buildArchitectMessages and clipboard prompt preserve multi-turn history an
   assert.ok(clip.includes("研发 / 极客知识库"));
   assert.ok(clip.includes("此前对话摘要"));
   assert.ok(clip.includes("帮我检查重叠"));
+  assert.equal(clip.includes("请求失败：临时异常"), false);
 });
 
 test("parseArchitectResponse handles strict JSON, fenced JSON, raw category array, and plain prose", () => {
@@ -193,9 +203,9 @@ test("diffCategories accurately identifies added, modified, removed, and unchang
   assert.equal(diff.unchanged.length, 1);
 });
 
-test("v2.3 manifest version and system prompt guide integrity", () => {
+test("v2.7 manifest version and system prompt guide integrity", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
-  assert.equal(manifest.version, "2.6.0");
+  assert.equal(manifest.version, "2.7.0");
 
   const snap = buildArchitectContextSnapshot([], normalizeCategories(DEFAULT_CATEGORIES));
   const sys = buildArchitectSystemPrompt(snap);

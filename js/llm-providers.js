@@ -244,19 +244,142 @@ export const PROVIDER_PRESETS = {
 };
 
 /**
+ * 清洗粘贴的 API Key：去除不可见零宽/BOM字符、Bearer/key= 前缀、首尾引号与内部空白/换行
+ */
+export function sanitizeApiKey(rawKey) {
+  let key = String(rawKey || "")
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, "")
+    .trim();
+  const stripQuotes = (s) => {
+    let out = s.trim();
+    if (
+      out.length >= 2 &&
+      ((out.startsWith('"') && out.endsWith('"')) ||
+        (out.startsWith("'") && out.endsWith("'")) ||
+        (out.startsWith("`") && out.endsWith("`")))
+    ) {
+      out = out.slice(1, -1).trim();
+    }
+    return out;
+  };
+  key = stripQuotes(key);
+  key = key.replace(/^(?:authorization\s*:\s*)?bearer\s+/i, "").trim();
+  key = key.replace(/^(?:api[\s_-]*key|key)\s*[:=]\s*/i, "").trim();
+  key = stripQuotes(key);
+  return key.replace(/\s+/g, "");
+}
+
+/**
+ * 校验 API Key 仅含可见 ASCII 字符，防止非 ISO-8859-1 字符导致浏览器 fetch() headers 直接抛底层 TypeError
+ */
+export function validateApiKeyAscii(apiKey) {
+  const key = sanitizeApiKey(apiKey);
+  if (key && /[^\x21-\x7E]/.test(key)) {
+    throw createHttpError("API Key 包含非法空白、中文或全角字符，请重新复制纯英文密钥", 400, {
+      isAuthError: true
+    });
+  }
+  return key;
+}
+
+/**
+ * 将 API 返回的原始报错响应体（含 JSON / HTML）格式化为简洁可读中文提示，绝不把原始 JSON 堆到界面上
+ */
+export function formatReadableApiError(rawText, status, providerId = "gemini", { apiKey = "" } = {}) {
+  const presetName = PROVIDER_PRESETS[providerId]?.name || providerId || "API";
+  const text = String(rawText || "").trim();
+  let parsed = null;
+  if (text.startsWith("{") || text.startsWith("[")) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  const errObj = Array.isArray(parsed) ? parsed[0]?.error : parsed?.error;
+  const extractedMsg = String(
+    errObj?.message || parsed?.message || parsed?.detail || ""
+  ).trim();
+  const reason = Array.isArray(errObj?.details)
+    ? errObj.details.map((d) => d?.reason).filter(Boolean).join(" ")
+    : "";
+
+  const isKeyInvalid =
+    (status === 400 || status === 401 || status === 403) &&
+    (/API_KEY_INVALID|API key not valid|invalid api key|incorrect api key/i.test(text) ||
+      /API_KEY_INVALID|API key not valid/i.test(extractedMsg) ||
+      /API_KEY_INVALID/i.test(reason));
+
+  if (providerId === "gemini" && isKeyInvalid) {
+    const key = sanitizeApiKey(apiKey);
+    if (key.startsWith("AQ.")) {
+      return "检测到 AQ. 开头的 Vertex AI 密钥；Google Gemini (AI Studio) 需使用 AIza... 开头的免费 API Key，请点击右上角申请后粘贴。";
+    }
+    if (key && !key.startsWith("AIza")) {
+      return `当前输入的不是 AIza... 开头的 Google AI Studio Key（已输入 ${key.length} 位）。如为其他厂商请先切换上方「服务商」，或前往 AI Studio 申请免费 Key。`;
+    }
+    if (key.startsWith("AIza") && key.length !== 39) {
+      return `Google AI Studio Key 无效（已输入 ${key.length} 位，标准为 39 位），请确认复制完整且未多粘字符。`;
+    }
+    return `Google AI Studio 返回 Key 无效或已停用（HTTP ${status}），请检查该 Key 是否被删除/限制并重新生成。`;
+  }
+
+  let cleanDetail = extractedMsg;
+  if (!cleanDetail && text && !text.startsWith("{") && !text.startsWith("[") && !text.startsWith("<")) {
+    cleanDetail = text.replace(/\s+/g, " ").slice(0, 140);
+  }
+  if (cleanDetail.length > 140) {
+    cleanDetail = `${cleanDetail.slice(0, 137)}...`;
+  }
+
+  if (status === 401 || isKeyInvalid) {
+    return `${presetName} API Key 认证失败（HTTP ${status || 401}）${
+      cleanDetail ? `：${cleanDetail}` : "，请核对密钥是否正确且与当前服务商匹配"
+    }`;
+  }
+  if (status === 403) {
+    return `${presetName} 权限不足或地区/配额受限（HTTP 403）${cleanDetail ? `：${cleanDetail}` : ""}`;
+  }
+  if (status === 404) {
+    return `接口地址或模型不存在（HTTP 404）${cleanDetail ? `：${cleanDetail}` : ""}`;
+  }
+  if (status === 429) {
+    return "触发接口限流或免费额度已用尽（HTTP 429），请稍后重试或切换其他免费模型";
+  }
+  if (status >= 500) {
+    return `${presetName} 服务端暂时异常（HTTP ${status}），请稍后重试`;
+  }
+  return `${presetName} 请求异常（HTTP ${status || "?"}）${cleanDetail ? `：${cleanDetail}` : ""}`;
+}
+
+/**
  * 根据用户粘贴的 API Key 前缀自动识别服务商
  */
 export function detectProviderFromApiKey(rawKey) {
-  const key = String(rawKey || "").trim();
+  const key = sanitizeApiKey(rawKey);
   if (!key) return null;
   if (key.startsWith("AIza")) {
     return { providerId: "gemini", reason: "检测到 AIza... 前缀，已自动匹配 Google Gemini (AI Studio)" };
+  }
+  if (key.startsWith("AQ.")) {
+    return {
+      providerId: null,
+      warning: "检测到 AQ. 开头的 Vertex AI 密钥；Google Gemini (AI Studio) 需要 AIza... 开头的免费 API Key。"
+    };
   }
   if (key.startsWith("sk-or-v1-") || key.startsWith("sk-or-")) {
     return { providerId: "openrouter", reason: "检测到 sk-or-... 前缀，已自动匹配 OpenRouter（优先推荐 :free 免费模型）" };
   }
   if (key.startsWith("gsk_")) {
     return { providerId: "groq", reason: "检测到 gsk_... 前缀，已自动匹配 Groq 免费高速 API" };
+  }
+  if (key.startsWith("sk-proj-") || key.startsWith("sk-svcacct-")) {
+    return {
+      providerId: "custom_openai",
+      suggestedBaseUrl: "https://api.openai.com/v1",
+      reason: "检测到 OpenAI 官方 Key 前缀 (sk-proj-...)，已切至自定义 OpenAI 兼容接口"
+    };
   }
   if (key.startsWith("sk-")) {
     return {
@@ -285,9 +408,20 @@ function sleepMs(ms, signal) {
   });
 }
 
-function createHttpError(message, status, cause) {
+function createHttpError(message, status, optsOrCause) {
+  const isOpts =
+    optsOrCause &&
+    typeof optsOrCause === "object" &&
+    !(optsOrCause instanceof Error) &&
+    ("cause" in optsOrCause || "isAuthError" in optsOrCause);
+  const cause = isOpts ? optsOrCause.cause : optsOrCause;
   const err = new Error(message, cause !== undefined ? { cause } : undefined);
   err.status = status;
+  if (isOpts && optsOrCause.isAuthError) {
+    err.isAuthError = true;
+  } else if (status === 401 || status === 403) {
+    err.isAuthError = true;
+  }
   return err;
 }
 
@@ -355,6 +489,7 @@ export async function probeProviderAndRecommendModel(providerId, { apiKey = "", 
     throw new Error(`未知服务商: ${providerId}`);
   }
 
+  const cleanKey = validateApiKeyAscii(apiKey);
   const effectiveBaseUrl = (baseUrl || preset.baseUrl || "").replace(/\/+$/, "");
 
   // 1. 本地 Codex CLI 桥接检测
@@ -411,15 +546,25 @@ export async function probeProviderAndRecommendModel(providerId, { apiKey = "", 
 
   // 3. Google Gemini（先验证 Key 并获取列表，再按优先级实测 Gemini 4 是否可用）
   if (providerId === "gemini") {
-    if (!apiKey) throw new Error("请先填写 Google AI Studio API Key");
+    if (!cleanKey) {
+      throw createHttpError("请先填写 Google AI Studio API Key", 400, { isAuthError: true });
+    }
     const resp = await fetchWithRetry(
       `${effectiveBaseUrl}/models?pageSize=100`,
-      { headers: { "x-goog-api-key": apiKey } },
+      { headers: { "x-goog-api-key": cleanKey } },
       { maxAttempts: 2, timeoutMs: 20_000 }
     );
     if (!resp.ok) {
       const txt = await resp.text();
-      throw createHttpError(`Gemini Key 验证失败 (HTTP ${resp.status}): ${txt.slice(0, 220)}`, resp.status);
+      const isAuth =
+        resp.status === 401 ||
+        resp.status === 403 ||
+        (resp.status === 400 && /API_KEY_INVALID|API key not valid/i.test(txt));
+      throw createHttpError(
+        formatReadableApiError(txt, resp.status, "gemini", { apiKey: cleanKey }),
+        resp.status,
+        { isAuthError: isAuth }
+      );
     }
     const data = await resp.json();
     const rawModels = Array.isArray(data.models) ? data.models : [];
@@ -477,7 +622,7 @@ export async function probeProviderAndRecommendModel(providerId, { apiKey = "", 
             method: "POST",
             headers: {
               "Content-Type": "application/json",
-              "x-goog-api-key": apiKey
+              "x-goog-api-key": cleanKey
             },
             body: JSON.stringify({
               contents: [{ role: "user", parts: [{ text: "Reply OK" }] }],
@@ -494,8 +639,16 @@ export async function probeProviderAndRecommendModel(providerId, { apiKey = "", 
         const latencyMs = Math.max(1, Date.now() - t0);
         const rawText = await probeResp.text();
 
-        if (probeResp.status === 401 || /API_KEY_INVALID|API key not valid/i.test(rawText)) {
-          throw createHttpError(`Gemini Key 无效 (HTTP ${probeResp.status})`, probeResp.status);
+        if (
+          probeResp.status === 401 ||
+          ((probeResp.status === 400 || probeResp.status === 403) &&
+            /API_KEY_INVALID|API key not valid/i.test(rawText))
+        ) {
+          throw createHttpError(
+            formatReadableApiError(rawText, probeResp.status, "gemini", { apiKey: cleanKey }),
+            probeResp.status,
+            { isAuthError: true }
+          );
         }
 
         if (probeResp.ok) {
@@ -529,7 +682,7 @@ export async function probeProviderAndRecommendModel(providerId, { apiKey = "", 
           });
         }
       } catch (err) {
-        if (err.status === 401 || /Key 无效/i.test(err.message)) throw err;
+        if (err.isAuthError || err.status === 401) throw err;
         testedModels.push({
           id: cand,
           ok: false,
@@ -605,16 +758,22 @@ export async function probeProviderAndRecommendModel(providerId, { apiKey = "", 
   }
 
   // 4. OpenAI 兼容服务商（DeepSeek / Groq / OpenRouter / SiliconFlow / Custom）
+  if (!cleanKey && providerId !== "custom_openai") {
+    throw createHttpError(`请先填写 ${preset.name} 的 API Key`, 400, { isAuthError: true });
+  }
   const headers = { "Content-Type": "application/json" };
-  if (apiKey) {
-    headers.Authorization = `Bearer ${apiKey}`;
+  if (cleanKey) {
+    headers.Authorization = `Bearer ${cleanKey}`;
   }
 
   const modelsUrl = `${effectiveBaseUrl}/models`;
   const resp = await fetchWithRetry(modelsUrl, { method: "GET", headers }, { maxAttempts: 2, timeoutMs: 20_000 });
   if (!resp.ok) {
     const txt = await resp.text();
-    throw createHttpError(`${preset.name} 验证失败 (HTTP ${resp.status}): ${txt.slice(0, 220)}`, resp.status);
+    throw createHttpError(
+      formatReadableApiError(txt, resp.status, providerId, { apiKey: cleanKey }),
+      resp.status
+    );
   }
   const data = await resp.json();
   let ids = (Array.isArray(data.data) ? data.data : [])
@@ -710,6 +869,7 @@ export async function callGenerativePrompt(
   const preset = PROVIDER_PRESETS[providerId];
   if (!preset) throw new Error(`未知服务商: ${providerId}`);
 
+  const cleanKey = validateApiKeyAscii(apiKey);
   const effectiveBaseUrl = (baseUrl || preset.baseUrl || "").replace(/\/+$/, "");
   const effectiveModel = model || preset.defaultGenModel;
 
@@ -755,7 +915,9 @@ export async function callGenerativePrompt(
 
   // C. Google Gemini 原生 generateContent 接口
   if (providerId === "gemini") {
-    if (!apiKey) throw new Error("请先填写 Google AI Studio API Key");
+    if (!cleanKey) {
+      throw createHttpError("请先填写 Google AI Studio API Key", 400, { isAuthError: true });
+    }
     const endpoint = `${effectiveBaseUrl}/models/${encodeURIComponent(
       effectiveModel
     )}:generateContent`;
@@ -765,7 +927,7 @@ export async function callGenerativePrompt(
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-goog-api-key": apiKey
+          "x-goog-api-key": cleanKey
         },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: prompt }] }],
@@ -780,7 +942,15 @@ export async function callGenerativePrompt(
     );
     const raw = await resp.text();
     if (!resp.ok) {
-      throw createHttpError(`Gemini (${effectiveModel}) 请求失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`, resp.status);
+      const isAuth =
+        resp.status === 401 ||
+        resp.status === 403 ||
+        (resp.status === 400 && /API_KEY_INVALID|API key not valid/i.test(raw));
+      throw createHttpError(
+        formatReadableApiError(raw, resp.status, "gemini", { apiKey: cleanKey }),
+        resp.status,
+        { isAuthError: isAuth }
+      );
     }
     const data = JSON.parse(raw);
     const text = extractGeminiResponseText(data);
@@ -789,8 +959,11 @@ export async function callGenerativePrompt(
   }
 
   // D. OpenAI Chat Completions 兼容接口（DeepSeek / Groq / OpenRouter / SiliconFlow / Custom）
+  if (!cleanKey && providerId !== "custom_openai") {
+    throw createHttpError(`请先填写 ${preset.name} 的 API Key`, 400, { isAuthError: true });
+  }
   const headers = { "Content-Type": "application/json" };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  if (cleanKey) headers.Authorization = `Bearer ${cleanKey}`;
   if (providerId === "openrouter") {
     headers["HTTP-Referer"] = "https://github.com/muskioioioioioio/webss";
     headers["X-Title"] = "webss";
@@ -821,7 +994,10 @@ export async function callGenerativePrompt(
 
   const raw = await resp.text();
   if (!resp.ok) {
-    throw createHttpError(`${preset.name} (${effectiveModel}) 请求失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`, resp.status);
+    throw createHttpError(
+      formatReadableApiError(raw, resp.status, providerId, { apiKey: cleanKey }),
+      resp.status
+    );
   }
   const data = JSON.parse(raw);
   const text = data?.choices?.[0]?.message?.content || "";
@@ -840,6 +1016,7 @@ export async function callGenerativeChat(
   const preset = PROVIDER_PRESETS[providerId];
   if (!preset) throw new Error(`未知服务商: ${providerId}`);
 
+  const cleanKey = validateApiKeyAscii(apiKey);
   const effectiveBaseUrl = (baseUrl || preset.baseUrl || "").replace(/\/+$/, "");
   const effectiveModel = model || preset.defaultGenModel;
 
@@ -871,7 +1048,7 @@ export async function callGenerativeChat(
 
     return callGenerativePrompt(flattened, {
       providerId,
-      apiKey,
+      apiKey: cleanKey,
       baseUrl: effectiveBaseUrl,
       model: effectiveModel,
       signal
@@ -901,7 +1078,9 @@ export async function callGenerativeChat(
 
   // C. Google Gemini 原生多轮 generateContent（支持免费 Gemini 4 / 3.8 Flash / 3.5 Flash-Lite）
   if (providerId === "gemini") {
-    if (!apiKey) throw new Error("请先填写 Google AI Studio API Key");
+    if (!cleanKey) {
+      throw createHttpError("请先填写 Google AI Studio API Key", 400, { isAuthError: true });
+    }
     const endpoint = `${effectiveBaseUrl}/models/${encodeURIComponent(
       effectiveModel
     )}:generateContent`;
@@ -927,7 +1106,7 @@ export async function callGenerativeChat(
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-goog-api-key": apiKey
+          "x-goog-api-key": cleanKey
         },
         body: JSON.stringify(payload)
       },
@@ -935,7 +1114,15 @@ export async function callGenerativeChat(
     );
     const raw = await resp.text();
     if (!resp.ok) {
-      throw createHttpError(`Gemini (${effectiveModel}) 多轮对话失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`, resp.status);
+      const isAuth =
+        resp.status === 401 ||
+        resp.status === 403 ||
+        (resp.status === 400 && /API_KEY_INVALID|API key not valid/i.test(raw));
+      throw createHttpError(
+        formatReadableApiError(raw, resp.status, "gemini", { apiKey: cleanKey }),
+        resp.status,
+        { isAuthError: isAuth }
+      );
     }
     const data = JSON.parse(raw);
     const text = extractGeminiResponseText(data);
@@ -944,8 +1131,11 @@ export async function callGenerativeChat(
   }
 
   // D. OpenAI Chat Completions 兼容接口（DeepSeek / Groq / OpenRouter / SiliconFlow / Custom Ollama）
+  if (!cleanKey && providerId !== "custom_openai") {
+    throw createHttpError(`请先填写 ${preset.name} 的 API Key`, 400, { isAuthError: true });
+  }
   const headers = { "Content-Type": "application/json" };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  if (cleanKey) headers.Authorization = `Bearer ${cleanKey}`;
   if (providerId === "openrouter") {
     headers["HTTP-Referer"] = "https://github.com/muskioioioioioio/webss";
     headers["X-Title"] = "webss";
@@ -972,7 +1162,10 @@ export async function callGenerativeChat(
 
   const raw = await resp.text();
   if (!resp.ok) {
-    throw createHttpError(`${preset.name} (${effectiveModel}) 多轮对话失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`, resp.status);
+    throw createHttpError(
+      formatReadableApiError(raw, resp.status, providerId, { apiKey: cleanKey }),
+      resp.status
+    );
   }
   const data = JSON.parse(raw);
   const text = data?.choices?.[0]?.message?.content || "";

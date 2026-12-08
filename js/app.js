@@ -25,7 +25,8 @@ import {
   generateSubcategoriesWithProvider,
   generateTaxonomyWithProvider,
   parseManualTaxonomyJson,
-  probeProviderAndRecommendModel
+  probeProviderAndRecommendModel,
+  sanitizeApiKey
 } from "./llm-providers.js";
 import { sanitizeFavIconUrl, scanAllChromeTabs } from "./scanner.js";
 import { SortingStage } from "./sorting-stage.js";
@@ -203,8 +204,11 @@ const state = {
   currentSourceLabel: "Chrome-当前",
   methodologyId: "balanced_panorama",
   namingStyleId: "tag_concise",
+  architectSessions: [],
+  activeArchitectSessionId: null,
   architectChat: [],
   architectBusy: false,
+  architectAbortController: null,
   previousCategoriesBackup: null,
   editorDraftCategories: null,
   newCatColor: "blue",
@@ -310,6 +314,11 @@ const el = {
   suggestCatsBtn: document.getElementById("suggestCatsBtn"),
   toggleArchitectBtn: document.getElementById("toggleArchitectBtn"),
   architectSection: document.getElementById("architectSection"),
+  newArchitectSessionBtn: document.getElementById("newArchitectSessionBtn"),
+  architectSessionsList: document.getElementById("architectSessionsList"),
+  architectContextCard: document.getElementById("architectContextCard"),
+  architectSessionTitle: document.getElementById("architectSessionTitle"),
+  architectEngineBadge: document.getElementById("architectEngineBadge"),
   toggleDecisionGuideBtn: document.getElementById("toggleDecisionGuideBtn"),
   architectToCatsBtn: document.getElementById("architectToCatsBtn"),
   undoArchitectApplyBtn: document.getElementById("undoArchitectApplyBtn"),
@@ -323,6 +332,7 @@ const el = {
   architectChatLog: document.getElementById("architectChatLog"),
   architectPromptChips: document.getElementById("architectPromptChips"),
   architectInput: document.getElementById("architectInput"),
+  stopArchitectBtn: document.getElementById("stopArchitectBtn"),
   sendArchitectBtn: document.getElementById("sendArchitectBtn"),
   copyArchitectPromptBtn: document.getElementById("copyArchitectPromptBtn"),
   architectStatusHint: document.getElementById("architectStatusHint"),
@@ -402,6 +412,8 @@ const el = {
   sortSelect: document.getElementById("sortSelect"),
   modeSortBtn: document.getElementById("modeSortBtn"),
   modeListBtn: document.getElementById("modeListBtn"),
+  modeChatBtn: document.getElementById("modeChatBtn"),
+  chatToolbarTitle: document.getElementById("chatToolbarTitle"),
   sortingStageContainer: document.getElementById("sortingStageContainer"),
   acceptAllSuggestionsBtn: document.getElementById("acceptAllSuggestionsBtn"),
   tabsList: document.getElementById("tabsList"),
@@ -667,13 +679,24 @@ function ensureSortingStage() {
 }
 
 function setWorkspaceMode(mode) {
-  const next = mode === "sorting" ? "sorting" : "list";
+  const next = mode === "sorting" || mode === "chat" ? mode : "list";
   state.viewMode = next;
   el.modeSortBtn?.classList.toggle("active", next === "sorting");
   el.modeListBtn?.classList.toggle("active", next === "list");
+  el.modeChatBtn?.classList.toggle("active", next === "chat");
+  el.modeSortBtn?.setAttribute("aria-pressed", next === "sorting" ? "true" : "false");
+  el.modeListBtn?.setAttribute("aria-pressed", next === "list" ? "true" : "false");
+  el.modeChatBtn?.setAttribute("aria-pressed", next === "chat" ? "true" : "false");
+  el.toggleArchitectBtn?.classList.toggle("active", next === "chat" && !state.activeIslandPanel);
+
   el.sortingStageContainer?.classList.toggle("hidden", next !== "sorting");
-  el.tabsList?.classList.toggle("hidden", next === "sorting");
-  document.querySelector(".results-pane")?.classList.toggle("is-sorting-mode", next === "sorting");
+  el.tabsList?.classList.toggle("hidden", next !== "list");
+  el.architectSection?.classList.toggle("hidden", next !== "chat");
+  el.chatToolbarTitle?.classList.toggle("hidden", next !== "chat");
+
+  const resultsPane = document.querySelector(".results-pane");
+  resultsPane?.classList.toggle("is-sorting-mode", next === "sorting");
+  resultsPane?.classList.toggle("is-chat-mode", next === "chat");
 
   if (next === "sorting") {
     const stage = ensureSortingStage();
@@ -686,8 +709,15 @@ function setWorkspaceMode(mode) {
       categoriesChanged: stats.categoriesChanged,
       resetState: false
     });
-  } else if (sortingStage) {
-    sortingStage.pauseReplay();
+  } else {
+    if (sortingStage) {
+      sortingStage.pauseReplay();
+    }
+    if (next === "chat") {
+      renderArchitectControls();
+      renderArchitectChat();
+      syncArchitectEngineBadge();
+    }
   }
   renderWorkflowGuideBar();
 }
@@ -697,7 +727,6 @@ function getIslandPanelsMap() {
     views: el.viewsPanel,
     engine: el.enginePanel,
     classify: el.classifyPanel,
-    architect: el.architectSection,
     categories: el.categoriesEditorSection,
     import: el.importSection,
     output: el.outputBar
@@ -709,7 +738,6 @@ function getIslandTabsMap() {
     views: el.islandTabViews,
     engine: el.islandTabEngine,
     classify: el.islandTabClassify,
-    architect: el.toggleArchitectBtn,
     categories: el.toggleCatsEditorBtn,
     import: el.toggleImportBtn,
     output: el.islandTabOutput
@@ -1008,6 +1036,11 @@ function morphDynamicIsland(mutateFn) {
 }
 
 function openIslandPanel(panelId, { focusEl = null } = {}) {
+  if (panelId === "architect") {
+    openArchitectWorkspace({ focusInput: true });
+    return;
+  }
+
   const panels = getIslandPanelsMap();
   const tabs = getIslandTabsMap();
   const meta = ISLAND_PANEL_META[panelId];
@@ -1024,6 +1057,7 @@ function openIslandPanel(panelId, { focusEl = null } = {}) {
     for (const [id, tabBtn] of Object.entries(tabs)) {
       tabBtn?.classList.toggle("active", id === panelId);
     }
+    el.toggleArchitectBtn?.classList.remove("active");
 
     el.islandDrawerTitle.textContent = meta.title;
     el.islandDrawerSubtitle.textContent = meta.subtitle;
@@ -1036,9 +1070,6 @@ function openIslandPanel(panelId, { focusEl = null } = {}) {
     } else if (panelId === "categories") {
       state.editorDraftCategories = structuredClone(state.categories);
       renderCategoriesEditor();
-    } else if (panelId === "architect") {
-      renderArchitectControls();
-      renderArchitectChat();
     } else if (panelId === "import") {
       renderSourcesUi();
       renderStepFootersAndOutputPreview();
@@ -1073,6 +1104,7 @@ function closeIsland() {
     for (const tabBtn of Object.values(tabs)) {
       tabBtn?.classList.remove("active");
     }
+    el.toggleArchitectBtn?.classList.toggle("active", state.viewMode === "chat");
 
     el.dynamicIsland.dataset.expanded = "false";
     el.dynamicIsland.dataset.wide = "false";
@@ -1241,11 +1273,19 @@ function flushPendingSaves() {
 }
 
 async function saveArchitectState() {
+  const active = ensureArchitectSessions();
   await storageSet({
     [STORAGE_KEYS.ARCHITECT]: {
       methodologyId: state.methodologyId,
       namingStyleId: state.namingStyleId,
-      chat: state.architectChat.slice(-24)
+      activeSessionId: state.activeArchitectSessionId || active.id,
+      sessions: state.architectSessions.slice(0, 20).map((s) => ({
+        id: s.id,
+        title: s.title,
+        updatedAt: s.updatedAt,
+        messages: (s.messages || []).slice(-30)
+      })),
+      chat: (active.messages || []).slice(-30)
     }
   });
 }
@@ -1332,10 +1372,24 @@ async function loadState() {
   if (architect && typeof architect === "object") {
     state.methodologyId = getMethodologyById(architect.methodologyId).id;
     state.namingStyleId = getNamingStyleById(architect.namingStyleId).id;
-    if (Array.isArray(architect.chat)) {
+    if (Array.isArray(architect.sessions) && architect.sessions.length > 0) {
+      state.architectSessions = architect.sessions
+        .filter((s) => s && typeof s === "object")
+        .slice(0, 20)
+        .map((s) => ({
+          id: String(s.id || makeArchitectSessionId()),
+          title: String(s.title || "新分类对话"),
+          updatedAt: Number(s.updatedAt) || Date.now(),
+          messages: Array.isArray(s.messages) ? s.messages.slice(-30) : []
+        }));
+      state.activeArchitectSessionId = String(architect.activeSessionId || "");
+    } else if (Array.isArray(architect.chat)) {
       state.architectChat = architect.chat;
+      state.architectSessions = [];
+      state.activeArchitectSessionId = null;
     }
   }
+  ensureArchitectSessions();
 
   validateActiveFilter();
   el.thresholdSlider.value = String(state.confidenceThreshold);
@@ -1445,8 +1499,8 @@ function syncDuplicateDecisions() {
   for (const t of state.tabs) {
     if (t.isDuplicate && t.duplicateOfId) {
       const primary = primaryMap.get(t.duplicateOfId);
-      if (primary?.decision) {
-        t.decision = structuredClone(primary.decision);
+      if (primary) {
+        t.decision = primary.decision ? structuredClone(primary.decision) : null;
       }
     }
   }
@@ -1582,7 +1636,10 @@ function renderWorkflowGuideBar() {
   const uniqueCount = rStats.uniqueTabs.length;
   const doneUnique = rStats.doneUnique;
   const allClassified = uniqueCount > 0 && doneUnique === uniqueCount;
-  const reviewCount = state.tabs.filter((t) => t.decision?.finalCategory === "__review__").length;
+  const catMap = getCategoryMap();
+  const reviewCount = rStats.uniqueTabs.filter(
+    (t) => resolveEffectiveCategoryKey(t.decision, catMap) === "__review__"
+  ).length;
   const engineReady = isEngineConfigured();
 
   const left = document.createElement("div");
@@ -1629,7 +1686,7 @@ function renderWorkflowGuideBar() {
     archBtn.className = "btn btn-subtle btn-sm";
     archBtn.textContent = "3. 信息架构师";
     archBtn.addEventListener("click", () => {
-      openIslandPanel("architect");
+      openArchitectWorkspace();
     });
     actions.append(primaryBtn, archBtn);
   } else if (allClassified && rStats.categoriesChanged) {
@@ -1669,6 +1726,7 @@ function renderWorkflowGuideBar() {
       } else {
         state.activeFilter = "__review__";
         state.page = 1;
+        if (state.viewMode === "chat") setWorkspaceMode("list");
         renderCategoryNav();
         renderTabsList();
       }
@@ -1753,7 +1811,7 @@ function renderStepFootersAndOutputPreview() {
       const skipTemp = Boolean(el.optSkipTemp?.checked);
       const baseTabs = dedup ? uniqueTabs : state.tabs;
       const keptTabs = skipTemp
-        ? baseTabs.filter((t) => !(t.decision && t.decision.valueLevel === 0))
+        ? baseTabs.filter((t) => !(t.decision?.likelyTemporary))
         : baseTabs;
       const skippedTempCount = baseTabs.length - keptTabs.length;
       const parts = [`预计输出 ${keptTabs.length} 条${dedup ? "（已去重）" : ""}`];
@@ -1854,7 +1912,10 @@ function renderStatsAndProgress() {
   const hasTabs = total > 0;
   const hasAnyDecision = doneUnique > 0;
   const allClassified = hasTabs && doneUnique === uniqueCount;
-  const reviewCount = state.tabs.filter((t) => t.decision?.finalCategory === "__review__").length;
+  const catMap = getCategoryMap();
+  const reviewCount = uniqueTabs.filter(
+    (t) => resolveEffectiveCategoryKey(t.decision, catMap) === "__review__"
+  ).length;
   const engineReady = isEngineConfigured();
 
   // Sync workspace engine badge & readiness LED
@@ -1984,6 +2045,12 @@ function renderStatsAndProgress() {
   el.reclassifyAllBtn.disabled = !hasAnyDecision || state.isRunning;
   el.clearCacheBtn.disabled = !hasTabs || state.isRunning;
 
+  if (el.saveCategoriesBtn) {
+    el.saveCategoriesBtn.disabled = state.isRunning;
+  }
+  if (el.resetCategoriesBtn) {
+    el.resetCategoriesBtn.disabled = state.isRunning;
+  }
   el.saveAndReverifyCatsBtn?.classList.toggle("hidden", doneUnique === 0);
   if (el.saveAndReverifyCatsBtn) {
     el.saveAndReverifyCatsBtn.disabled = state.isRunning;
@@ -1998,6 +2065,7 @@ function renderStatsAndProgress() {
 
   renderWorkflowGuideBar();
   renderStepFootersAndOutputPreview();
+  syncArchitectEngineBadge();
 }
 
 function renderCategoryNav() {
@@ -3367,10 +3435,59 @@ function readCategoriesFromEditor() {
 }
 
 /**
+ * 判定错误是否属于认证失败 / Key 无效（遇到后立即中断重试循环）
+ */
+function isAuthFatalError(err) {
+  return Boolean(
+    err &&
+      (err.isAuthError ||
+        err.status === 401 ||
+        err.status === 403 ||
+        (err.status === 400 &&
+          /API key|API_KEY_INVALID|认证失败|非英文|无效|Vertex AI/i.test(String(err.message || ""))))
+  );
+}
+
+/**
  * 探测模型 & 测试连通（统一处理所有服务商 + Gemini Decision 1 实时连通测试）
  */
 async function handleProbeAndTest() {
-  const pid = state.providerId;
+  let pid = state.providerId;
+  if (pid !== "local_codex" && pid !== "chrome_builtin" && el.apiKeyInput) {
+    const clean = sanitizeApiKey(el.apiKeyInput.value);
+    if (clean !== el.apiKeyInput.value) {
+      el.apiKeyInput.value = clean;
+    }
+    state.providerConfigs[pid].apiKey = clean;
+  }
+  if (el.baseUrlInput && !el.baseUrlInput.disabled) {
+    state.providerConfigs[pid].baseUrl = el.baseUrlInput.value.trim();
+  }
+
+  const cleanKey = sanitizeApiKey(state.providerConfigs[pid]?.apiKey || "");
+  const detected = detectProviderFromApiKey(cleanKey);
+  if (detected?.warning) {
+    el.apiTestStatus.className = "hint-text warn";
+    el.apiTestStatus.textContent = detected.warning;
+    showToast(detected.warning, "warning", 5200);
+    return;
+  }
+  if (
+    detected?.providerId &&
+    detected.providerId !== pid &&
+    !(detected.providerId === "deepseek" && (pid === "siliconflow" || pid === "custom_openai"))
+  ) {
+    pid = detected.providerId;
+    state.providerId = pid;
+    state.providerConfigs[pid].apiKey = cleanKey;
+    if (detected.suggestedBaseUrl) {
+      state.providerConfigs[pid].baseUrl = detected.suggestedBaseUrl;
+    }
+    state.classifyEngine = pid === "gemini" ? "gemini_decision" : "active_provider_batch";
+    renderProviderControls();
+    showToast(detected.reason, "info", 4200);
+  }
+
   const cfg = getCurrentProviderConfig();
   const permPromise = requestCustomOriginPermissionIfNeeded(pid, cfg.baseUrl);
   el.testKeyBtn.disabled = true;
@@ -3400,14 +3517,16 @@ async function handleProbeAndTest() {
       try {
         const decTest = await testDecisionApiKey(cfg.apiKey);
         extraMsg = ` | gemini-decision-1 ${decTest.latencyMs}ms`;
-      } catch (e) {
-        extraMsg = ` | gemini-decision-1 不可用 (${e.message})`;
+      } catch {
+        state.classifyEngine = "active_provider_batch";
+        extraMsg = " | gemini-decision-1 暂不可用，已自动切为当前模型批量模式";
       }
     }
 
     await saveSettings();
     renderProviderControls();
     renderStatsAndProgress();
+    syncArchitectEngineBadge();
     if (state.tabs.length === 0) renderTabsList();
 
     el.apiTestStatus.className = "hint-text ok";
@@ -3624,7 +3743,7 @@ async function runGeminiDecisionLoop(pending, signal, onFatal) {
         }
       } catch (err) {
         if (err.name === "AbortError") break;
-        if (err.status === 401 || err.status === 403) {
+        if (isAuthFatalError(err)) {
           onFatal(`Gemini API Key 认证失败：${err.message}`);
           state.abortController.abort();
           break;
@@ -3715,8 +3834,8 @@ async function runGenerativeBatchLoop(pending, signal, onFatal) {
         renderTabsList();
       } catch (err) {
         if (err.name === "AbortError") break;
-        if (err.status === 401 || err.status === 403) {
-          onFatal(`${preset.name} 认证失败（HTTP ${err.status}）：${err.message}`);
+        if (isAuthFatalError(err)) {
+          onFatal(`${preset.name} Key 认证失败：${err.message}`);
           state.abortController.abort();
           break;
         }
@@ -3930,7 +4049,7 @@ async function runSubcategoryDecisionLoop(parentCat, pending, signal, onFatal) {
         }
       } catch (err) {
         if (err.name === "AbortError") break;
-        if (err.status === 401 || err.status === 403) {
+        if (isAuthFatalError(err)) {
           onFatal(`Gemini API Key 认证失败：${err.message}`);
           state.abortController.abort();
           break;
@@ -4012,8 +4131,8 @@ async function runSubcategoryGenerativeBatchLoop(parentCat, pending, signal, onF
         renderTabsList();
       } catch (err) {
         if (err.name === "AbortError") break;
-        if (err.status === 401 || err.status === 403) {
-          onFatal(`${preset.name} 认证失败（HTTP ${err.status}）：${err.message}`);
+        if (isAuthFatalError(err)) {
+          onFatal(`${preset.name} Key 认证失败：${err.message}`);
           state.abortController.abort();
           break;
         }
@@ -4227,15 +4346,21 @@ function renderArchitectControls() {
   const currentMethod = getMethodologyById(state.methodologyId);
   el.methodologyHint.textContent = currentMethod.tagline;
 
-  el.undoArchitectApplyBtn.disabled = !state.previousCategoriesBackup || state.isRunning;
+  el.undoArchitectApplyBtn.disabled =
+    !state.previousCategoriesBackup || state.isRunning || state.architectBusy;
   el.undoArchitectApplyBtn.title = state.previousCategoriesBackup
     ? "恢复上一次应用前的分类目录"
     : "尚未应用过新目录，暂无可撤回版本";
+
+  const activeSession = ensureArchitectSessions();
   if (el.clearArchitectChatBtn) {
     el.clearArchitectChatBtn.disabled =
-      state.architectChat.length === 0 || state.architectBusy || state.isRunning;
+      activeSession.messages.length === 0 || state.architectBusy || state.isRunning;
     el.clearArchitectChatBtn.title =
-      state.architectChat.length === 0 ? "当前暂无对话记录" : "清空当前信息架构师对话记录";
+      activeSession.messages.length === 0 ? "当前会话暂无对话记录" : "清空当前会话对话记录";
+  }
+  if (el.newArchitectSessionBtn) {
+    el.newArchitectSessionBtn.disabled = state.architectBusy;
   }
 
   // 预制快捷提示词胶囊
@@ -4255,14 +4380,25 @@ function renderArchitectControls() {
   el.architectPromptChips.replaceChildren(chipsFrag);
 
   el.sendArchitectBtn.disabled = state.architectBusy || state.isRunning;
+  el.sendArchitectBtn.classList.toggle("hidden", state.architectBusy);
+  if (el.stopArchitectBtn) {
+    el.stopArchitectBtn.classList.toggle("hidden", !state.architectBusy);
+    el.stopArchitectBtn.disabled = !state.architectBusy;
+  }
   el.askMethodologyBtn.disabled = state.architectBusy || state.isRunning;
   el.applyMethodologyBtn.disabled = state.architectBusy || state.isRunning;
+  syncArchitectEngineBadge();
+  renderArchitectSessions();
 }
 
 /**
  * 将 AI 提案或预设分类法应用为当前工作台分类目录（自动备份上一版支持一键撤回）
  */
 async function applyCategoriesDraft(newCategories, toastMessage) {
+  if (state.isRunning) {
+    showToast("分拣进行中，请先暂停再修改目录", "warning");
+    return;
+  }
   state.previousCategoriesBackup = structuredClone(state.categories);
 
   // 如果新目录保留了旧目录中某个 key 且原本有二级子目录 children，平滑保留其 children
@@ -4299,27 +4435,263 @@ async function applyCategoriesDraft(newCategories, toastMessage) {
   showToast(toastMessage || defaultToast, "success", 5200);
 }
 
+function makeArchitectSessionId() {
+  return `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function deriveSessionTitle(text) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return "新分类对话";
+  return clean.length > 18 ? `${clean.slice(0, 18)}…` : clean;
+}
+
+function ensureArchitectSessions() {
+  if (!Array.isArray(state.architectSessions)) {
+    state.architectSessions = [];
+  }
+  if (state.architectSessions.length === 0) {
+    const initialMsgs = Array.isArray(state.architectChat) ? state.architectChat : [];
+    const firstUser = initialMsgs.find((m) => m.role === "user");
+    const session = {
+      id: makeArchitectSessionId(),
+      title: firstUser ? deriveSessionTitle(firstUser.content) : "新分类对话",
+      updatedAt: Date.now(),
+      messages: initialMsgs
+    };
+    state.architectSessions = [session];
+    state.activeArchitectSessionId = session.id;
+  }
+  let active = state.architectSessions.find((s) => s.id === state.activeArchitectSessionId);
+  if (!active) {
+    active = state.architectSessions[0];
+    state.activeArchitectSessionId = active.id;
+  }
+  if (!Array.isArray(active.messages)) active.messages = [];
+  state.architectChat = active.messages;
+  return active;
+}
+
+function getActiveArchitectSession() {
+  return ensureArchitectSessions();
+}
+
+function fmtShortSessionTime(ts) {
+  if (!ts) return "";
+  try {
+    const d = new Date(ts);
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    return `${hh}:${mm}`;
+  } catch {
+    return "";
+  }
+}
+
+function isGenerativeEngineConfigured() {
+  const pid = state.providerId;
+  if (pid === "local_codex" || pid === "chrome_builtin") return true;
+  if (pid === "custom_openai") {
+    return Boolean((state.providerConfigs.custom_openai?.baseUrl || "").trim());
+  }
+  return Boolean((state.providerConfigs[pid]?.apiKey || "").trim());
+}
+
+function syncArchitectEngineBadge() {
+  const active = ensureArchitectSessions();
+  if (el.architectSessionTitle) {
+    el.architectSessionTitle.textContent = active?.title || "新分类对话";
+  }
+
+  const pid = state.providerId;
+  const preset = PROVIDER_PRESETS[pid];
+  const cfg = getCurrentProviderConfig();
+  const ready = isGenerativeEngineConfigured();
+  if (el.architectEngineBadge) {
+    el.architectEngineBadge.classList.toggle("is-ready", ready);
+    el.architectEngineBadge.classList.toggle("is-unconfigured", !ready);
+    const labelSpan = el.architectEngineBadge.querySelector("span:last-child");
+    if (labelSpan) {
+      labelSpan.textContent = ready
+        ? `${preset?.name || pid} · ${cfg.model || preset?.defaultGenModel || ""}`
+        : `未配 Key（${preset?.name || pid} · 点击设置）`;
+    }
+  }
+
+  if (el.architectContextCard) {
+    const uniqueTabs = getUniqueTabs();
+    const uniqueCount = uniqueTabs.length;
+    const classifiedCount = uniqueTabs.filter(
+      (t) => t.decision && t.decision.status === "ok"
+    ).length;
+    const catMap = getCategoryMap();
+    const reviewCount = uniqueTabs.filter(
+      (t) => resolveEffectiveCategoryKey(t.decision, catMap) === "__review__"
+    ).length;
+    const method = getMethodologyById(state.methodologyId);
+    const naming = getNamingStyleById(state.namingStyleId);
+    el.architectContextCard.textContent =
+      uniqueCount > 0
+        ? `标签页 ${uniqueCount} 条（已分 ${classifiedCount} / 待确认 ${reviewCount}） · 目录 ${state.categories.length} 类 · ${method.name} / ${naming.label}`
+        : `当前尚无标签页 · 目录 ${state.categories.length} 类 · ${method.name} / ${naming.label}`;
+  }
+}
+
+function renderArchitectSessions() {
+  if (!el.architectSessionsList) return;
+  const active = ensureArchitectSessions();
+  const frag = document.createDocumentFragment();
+
+  for (const session of state.architectSessions) {
+    const item = document.createElement("div");
+    item.className = `architect-session-item${session.id === active.id ? " is-active" : ""}`;
+    item.setAttribute("role", "button");
+    item.tabIndex = 0;
+
+    const body = document.createElement("div");
+    body.className = "architect-session-body";
+
+    const name = document.createElement("div");
+    name.className = "architect-session-name";
+    name.textContent = session.title || "新分类对话";
+
+    const meta = document.createElement("div");
+    meta.className = "architect-session-meta";
+    meta.textContent =
+      session.messages.length === 0
+        ? "新会话 · 暂无消息"
+        : `${session.messages.length} 条消息 · ${fmtShortSessionTime(session.updatedAt)}`;
+
+    body.append(name, meta);
+    item.appendChild(body);
+
+    if (state.architectSessions.length > 1) {
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "architect-session-del";
+      delBtn.textContent = "×";
+      delBtn.title = "删除此对话会话";
+      delBtn.setAttribute("aria-label", `删除对话 ${session.title || "新分类对话"}`);
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteArchitectSession(session.id);
+      });
+      item.appendChild(delBtn);
+    }
+
+    const activate = () => switchArchitectSession(session.id);
+    item.addEventListener("click", activate);
+    item.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        activate();
+      }
+    });
+
+    frag.appendChild(item);
+  }
+
+  el.architectSessionsList.replaceChildren(frag);
+}
+
+function createArchitectSession({ switchToChat = true, initialTitle = "新分类对话" } = {}) {
+  if (state.architectBusy) {
+    showToast("AI 正在生成回复，请先点击停止再新建会话", "warning");
+    return;
+  }
+  ensureArchitectSessions();
+  const session = {
+    id: makeArchitectSessionId(),
+    title: initialTitle,
+    updatedAt: Date.now(),
+    messages: []
+  };
+  state.architectSessions = [session, ...state.architectSessions].slice(0, 20);
+  state.activeArchitectSessionId = session.id;
+  state.architectChat = session.messages;
+  if (el.architectStatusHint) el.architectStatusHint.textContent = "";
+  saveArchitectState();
+  if (switchToChat) {
+    setWorkspaceMode("chat");
+    requestAnimationFrame(() => el.architectInput?.focus({ preventScroll: true }));
+  } else {
+    renderArchitectSessions();
+    renderArchitectControls();
+    renderArchitectChat();
+  }
+}
+
+function switchArchitectSession(sessionId) {
+  if (state.architectBusy) {
+    showToast("AI 正在生成回复，请先点击停止", "warning");
+    return;
+  }
+  const target = state.architectSessions.find((s) => s.id === sessionId);
+  if (!target) return;
+  state.activeArchitectSessionId = target.id;
+  state.architectChat = target.messages;
+  if (el.architectStatusHint) el.architectStatusHint.textContent = "";
+  saveArchitectState();
+  renderArchitectSessions();
+  renderArchitectControls();
+  renderArchitectChat();
+}
+
+function deleteArchitectSession(sessionId) {
+  if (state.architectBusy) {
+    showToast("AI 正在生成回复，请稍候", "warning");
+    return;
+  }
+  state.architectSessions = state.architectSessions.filter((s) => s.id !== sessionId);
+  if (state.architectSessions.length === 0) {
+    createArchitectSession({ switchToChat: false });
+    return;
+  }
+  if (state.activeArchitectSessionId === sessionId) {
+    state.activeArchitectSessionId = state.architectSessions[0].id;
+    state.architectChat = state.architectSessions[0].messages;
+  }
+  saveArchitectState();
+  renderArchitectSessions();
+  renderArchitectControls();
+  renderArchitectChat();
+}
+
+function openArchitectWorkspace({ focusInput = true } = {}) {
+  closeIsland();
+  setWorkspaceMode("chat");
+  if (focusInput) {
+    requestAnimationFrame(() => {
+      el.architectInput?.focus({ preventScroll: true });
+    });
+  }
+}
+
+function stopArchitectGeneration() {
+  state.architectAbortController?.abort();
+}
+
 /**
  * 渲染多轮对话流与目录变更预览卡片
  */
 function renderArchitectChat() {
-  if (!state.architectChat || state.architectChat.length === 0) {
+  ensureArchitectSessions();
+  if ((!state.architectChat || state.architectChat.length === 0) && !state.architectBusy) {
     const emptyBox = document.createElement("div");
     emptyBox.className = "chat-empty";
 
     const p1 = document.createElement("p");
     const strong1 = document.createElement("strong");
-    strong1.textContent = "还没开始讨论";
+    strong1.textContent = "开始和 AI 架构师对话";
     p1.appendChild(strong1);
     p1.appendChild(
       document.createTextNode(
-        " — 可先在上方选一套分类法模板，或直接点击下方任意快捷提示词胶囊，和 AI 多轮迭代出最趁手的书签目录与判断标准。"
+        " — 可先在上方选一套分类法与命名格式，点击快捷胶囊或直接输入需求，在全屏对话中反复微调最趁手的书签目录。"
       )
     );
 
     const p2 = document.createElement("p");
     p2.textContent =
-      "提示：即使还没扫描标签页也能先聊目录；若已扫描或刚跑完一轮分类，AI 会自动读取你的高频域名与「待人工确认」低置信度样本进行针对性优化！";
+      "提示：支持多会话独立保存；若已扫描标签页或完成一轮分拣，AI 会自动读取你的高频域名与低置信度样本来优化目录结构。";
 
     emptyBox.appendChild(p1);
     emptyBox.appendChild(p2);
@@ -4330,14 +4702,16 @@ function renderArchitectChat() {
   const frag = document.createDocumentFragment();
   for (const turn of state.architectChat) {
     const bubble = document.createElement("div");
-    bubble.className = `chat-bubble ${turn.role === "assistant" ? "assistant" : "user"}`;
+    bubble.className = `chat-bubble ${turn.role === "assistant" ? "assistant" : "user"}${turn.isError ? " is-error" : ""}`;
 
     const roleLine = document.createElement("div");
     roleLine.className = "chat-role-line";
     const roleName = document.createElement("span");
     roleName.textContent =
       turn.role === "assistant"
-        ? `信息架构师${turn.model ? ` · ${turn.model}` : ""}`
+        ? turn.isError
+          ? `执行出错${turn.model ? ` · ${turn.model}` : ""}`
+          : `信息架构师${turn.model ? ` · ${turn.model}` : ""}`
         : "我";
     roleLine.appendChild(roleName);
     bubble.appendChild(roleLine);
@@ -4346,6 +4720,35 @@ function renderArchitectChat() {
     textDiv.className = "chat-reply-text";
     textDiv.textContent = turn.role === "assistant" ? turn.reply || "" : turn.content || "";
     bubble.appendChild(textDiv);
+
+    if (turn.role === "assistant" && turn.isError) {
+      const errActions = document.createElement("div");
+      errActions.className = "chat-error-actions";
+      if (turn.retryPrompt) {
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "btn btn-subtle btn-sm";
+        retryBtn.textContent = "重新发送";
+        retryBtn.disabled = state.architectBusy || state.isRunning;
+        retryBtn.addEventListener("click", () => {
+          sendArchitectMessage(turn.retryPrompt);
+        });
+        errActions.appendChild(retryBtn);
+      }
+      if (turn.isAuthError) {
+        const fixKeyBtn = document.createElement("button");
+        fixKeyBtn.type = "button";
+        fixKeyBtn.className = "btn btn-primary-mono btn-sm";
+        fixKeyBtn.textContent = "检查 Key / 模型";
+        fixKeyBtn.addEventListener("click", () => {
+          openIslandPanel("engine", { focusEl: el.apiKeyInput });
+        });
+        errActions.appendChild(fixKeyBtn);
+      }
+      if (errActions.childNodes.length > 0) {
+        bubble.appendChild(errActions);
+      }
+    }
 
     if (turn.role === "assistant" && Array.isArray(turn.tips) && turn.tips.length > 0) {
       const tipsBox = document.createElement("div");
@@ -4409,7 +4812,7 @@ function renderArchitectChat() {
       applyBtn.type = "button";
       applyBtn.className = "btn btn-success btn-sm";
       applyBtn.textContent = diff.hasChanges ? "应用此版目录" : "已应用";
-      applyBtn.disabled = !diff.hasChanges || state.isRunning;
+      applyBtn.disabled = !diff.hasChanges || state.isRunning || state.architectBusy;
       applyBtn.addEventListener("click", () => {
         applyCategoriesDraft(
           turn.proposedCategories,
@@ -4450,6 +4853,23 @@ function renderArchitectChat() {
     frag.appendChild(bubble);
   }
 
+  if (state.architectBusy) {
+    const thinking = document.createElement("div");
+    thinking.className = "chat-thinking-bubble";
+    const dots = document.createElement("span");
+    dots.className = "chat-thinking-dots";
+    dots.setAttribute("aria-hidden", "true");
+    dots.append(
+      document.createElement("span"),
+      document.createElement("span"),
+      document.createElement("span")
+    );
+    const label = document.createElement("span");
+    label.textContent = `正在由 ${PROVIDER_PRESETS[state.providerId]?.name || state.providerId} 规划目录方案...`;
+    thinking.append(dots, label);
+    frag.appendChild(thinking);
+  }
+
   el.architectChatLog.replaceChildren(frag);
   el.architectChatLog.scrollTop = el.architectChatLog.scrollHeight;
 }
@@ -4463,12 +4883,14 @@ async function sendArchitectMessage(rawText) {
 
   const pid = state.providerId;
   const cfg = getCurrentProviderConfig();
-  if (pid !== "local_codex" && pid !== "chrome_builtin" && pid !== "custom_openai" && !cfg.apiKey.trim()) {
+  const cleanKey = sanitizeApiKey(cfg.apiKey);
+  if (pid !== "local_codex" && pid !== "chrome_builtin" && pid !== "custom_openai" && !cleanKey) {
     showToast(
       `请先在「2 引擎」填写 ${PROVIDER_PRESETS[pid].name} 的 API Key（或点击「复制提示词」免 Key 去网页版 Gemini 讨论）`,
       "warning",
       5800
     );
+    openIslandPanel("engine", { focusEl: el.apiKeyInput });
     return;
   }
   const permPromise =
@@ -4480,15 +4902,25 @@ async function sendArchitectMessage(rawText) {
     return;
   }
 
+  const activeSession = ensureArchitectSessions();
+  const historySnapshot = [...activeSession.messages];
   const messages = buildArchitectMessages(
-    state.architectChat,
+    historySnapshot,
     text,
     state.tabs,
     state.categories,
     { methodologyId: state.methodologyId, namingStyleId: state.namingStyleId }
   );
 
-  state.architectChat.push({ role: "user", content: text });
+  if (activeSession.title === "新分类对话" && activeSession.messages.length === 0) {
+    activeSession.title = deriveSessionTitle(text);
+  }
+  activeSession.updatedAt = Date.now();
+  activeSession.messages.push({ role: "user", content: text });
+  state.architectChat = activeSession.messages;
+
+  const controller = new AbortController();
+  state.architectAbortController = controller;
   state.architectBusy = true;
   el.architectInput.value = "";
   el.architectStatusHint.textContent = `正在与 ${PROVIDER_PRESETS[pid].name} (${cfg.model}) 规划目录方案...`;
@@ -4498,11 +4930,14 @@ async function sendArchitectMessage(rawText) {
   try {
     const { text: replyRaw, inputTokens } = await callGenerativeChat(messages, {
       ...cfg,
+      apiKey: cleanKey,
+      signal: controller.signal,
       expectJson: true
     });
     const parsed = parseArchitectResponse(replyRaw);
     state.totalInputTokens += inputTokens || 0;
-    state.architectChat.push({
+    activeSession.updatedAt = Date.now();
+    activeSession.messages.push({
       role: "assistant",
       model: cfg.model,
       reply: parsed.reply,
@@ -4514,17 +4949,37 @@ async function sendArchitectMessage(rawText) {
       ? `已生成 ${parsed.proposedCategories.length} 个分类草案，可预览后一键应用或继续追问微调`
       : "已回复，可继续追问调整细节";
   } catch (err) {
-    state.architectChat.push({
-      role: "assistant",
-      model: cfg.model,
-      reply: `请求失败：${err.message}\n\n提示：如果是免费模型限流，可稍后重试、切换其他免费模型，或点击下方「复制提示词」粘贴到网页版 Gemini 继续讨论。`,
-      tips: [],
-      proposedCategories: null
-    });
-    el.architectStatusHint.textContent = `对话出错：${err.message}`;
-    showToast(`信息架构师调用失败：${err.message}`, "error", 6000);
+    activeSession.updatedAt = Date.now();
+    if (err.name === "AbortError") {
+      activeSession.messages.push({
+        role: "assistant",
+        model: cfg.model,
+        reply: "已手动停止本次生成。",
+        tips: [],
+        proposedCategories: null,
+        isError: false
+      });
+      await saveArchitectState();
+      el.architectStatusHint.textContent = "已手动停止生成";
+    } else {
+      const readableMsg = err.message || "未知请求错误";
+      activeSession.messages.push({
+        role: "assistant",
+        model: cfg.model,
+        reply: `${readableMsg}\n\n提示：如果是限流或 Key 配置异常，可点击下方按钮重试或检查服务商配置；也可点击「复制提示词（免 Key）」。`,
+        tips: [],
+        proposedCategories: null,
+        isError: true,
+        isAuthError: isAuthFatalError(err),
+        retryPrompt: text
+      });
+      await saveArchitectState();
+      el.architectStatusHint.textContent = `对话出错：${readableMsg}`;
+      showToast(`信息架构师调用失败：${readableMsg}`, "error", 6000);
+    }
   } finally {
     state.architectBusy = false;
+    state.architectAbortController = null;
     renderStatsAndProgress();
     renderArchitectControls();
     renderArchitectChat();
@@ -4579,6 +5034,8 @@ function bindEvents() {
         } else {
           el.searchInput.blur();
         }
+      } else if (document.activeElement === el.architectInput) {
+        el.architectInput.blur();
       }
       return;
     }
@@ -4594,7 +5051,11 @@ function bindEvents() {
     }
     if (!isTyping && state.activeIslandPanel && /^[1-7]$/.test(e.key)) {
       const targetPanel = ISLAND_SHORTCUT_PANELS[Number(e.key) - 1];
-      if (targetPanel) openIslandPanel(targetPanel);
+      if (targetPanel === "architect") {
+        openArchitectWorkspace();
+      } else if (targetPanel) {
+        openIslandPanel(targetPanel);
+      }
     }
   });
 
@@ -4664,13 +5125,13 @@ function bindEvents() {
   el.importNextStepBtn?.addEventListener("click", () =>
     openIslandPanel("engine", { focusEl: isEngineConfigured() ? null : el.apiKeyInput })
   );
-  el.engineToArchitectBtn?.addEventListener("click", () => openIslandPanel("architect"));
+  el.engineToArchitectBtn?.addEventListener("click", () => openArchitectWorkspace());
   el.engineToClassifyBtn?.addEventListener("click", () => openIslandPanel("classify"));
   el.architectToCatsBtn?.addEventListener("click", () => openIslandPanel("categories"));
   el.architectNextStepBtn?.addEventListener("click", () => openIslandPanel("classify"));
   el.classifyNextStepBtn?.addEventListener("click", () => openIslandPanel("output"));
-  el.viewsToArchitectBtn?.addEventListener("click", () => openIslandPanel("architect"));
-  el.catsToArchitectBtn?.addEventListener("click", () => openIslandPanel("architect"));
+  el.viewsToArchitectBtn?.addEventListener("click", () => openArchitectWorkspace());
+  el.catsToArchitectBtn?.addEventListener("click", () => openArchitectWorkspace());
 
   // 空状态与筛选清空快捷按钮事件委托（严格符合 MV3 CSP，无内联事件）
   el.tabsList.addEventListener("click", (e) => {
@@ -4698,23 +5159,22 @@ function bindEvents() {
     }
   });
 
-  // 切换服务商
+  // 切换服务商（同步重置批量分类引擎并清空旧探测状态）
   el.providerSelect.addEventListener("change", async () => {
     state.providerId = el.providerSelect.value;
     const preset = PROVIDER_PRESETS[state.providerId];
-    // 如果切换为非 Gemini 且尚未填写 Gemini Key，则自动切为当前服务商批量模式，开箱即用
-    if (state.providerId === "gemini") {
-      state.classifyEngine = "gemini_decision";
-    } else if (!state.providerConfigs.gemini?.apiKey) {
-      state.classifyEngine = "active_provider_batch";
-    }
+    state.classifyEngine =
+      state.providerId === "gemini" ? "gemini_decision" : "active_provider_batch";
     if (preset.defaultConcurrency) {
       state.concurrency = preset.defaultConcurrency;
       el.concurrencySelect.value = String(state.concurrency);
     }
+    el.apiTestStatus.className = "hint-text";
+    el.apiTestStatus.textContent = "";
     await saveSettings();
     renderProviderControls();
     renderStatsAndProgress();
+    syncArchitectEngineBadge();
   });
 
   // 切换模型
@@ -4722,45 +5182,91 @@ function bindEvents() {
     state.providerConfigs[state.providerId].model = el.modelSelect.value;
     await saveSettings();
     renderStatsAndProgress();
+    syncArchitectEngineBadge();
   });
 
-  // 粘贴 API Key 自动识别厂商并即时同步引擎就绪状态
+  // 粘贴 API Key 自动清洗、识别厂商并即时同步引擎就绪状态
   el.apiKeyInput.addEventListener("input", async () => {
-    const val = el.apiKeyInput.value.trim();
-    const detected = detectProviderFromApiKey(val);
+    const rawVal = el.apiKeyInput.value;
+    const cleanVal = sanitizeApiKey(rawVal);
+    if (cleanVal !== rawVal) {
+      el.apiKeyInput.value = cleanVal;
+    }
+
+    el.apiTestStatus.className = "hint-text";
+    el.apiTestStatus.textContent = "";
+
+    const detected = detectProviderFromApiKey(cleanVal);
+    if (detected?.warning) {
+      state.providerConfigs[state.providerId].apiKey = cleanVal;
+      scheduleSaveSettings();
+      renderStatsAndProgress();
+      syncArchitectEngineBadge();
+      el.apiTestStatus.className = "hint-text warn";
+      el.apiTestStatus.textContent = detected.warning;
+      return;
+    }
 
     // 若用户输入的新前缀明确指向另一个厂商（且不是同为 sk- 的硅基流动/自定义），自动切换
     if (
       detected &&
+      detected.providerId &&
       detected.providerId !== state.providerId &&
-      !(detected.providerId === "deepseek" && (state.providerId === "siliconflow" || state.providerId === "custom_openai"))
+      !(
+        detected.providerId === "deepseek" &&
+        (state.providerId === "siliconflow" || state.providerId === "custom_openai")
+      )
     ) {
       state.providerId = detected.providerId;
-      state.providerConfigs[state.providerId].apiKey = val;
+      state.providerConfigs[state.providerId].apiKey = cleanVal;
+      if (detected.suggestedBaseUrl) {
+        state.providerConfigs[state.providerId].baseUrl = detected.suggestedBaseUrl;
+      }
       state.classifyEngine =
         state.providerId === "gemini" ? "gemini_decision" : "active_provider_batch";
       await saveSettings();
       renderProviderControls();
       renderStatsAndProgress();
+      syncArchitectEngineBadge();
       showToast(detected.reason, "info", 4200);
       return;
     }
 
-    state.providerConfigs[state.providerId].apiKey = val;
+    state.providerConfigs[state.providerId].apiKey = cleanVal;
     scheduleSaveSettings();
     renderStatsAndProgress();
+    syncArchitectEngineBadge();
   });
   el.apiKeyInput.addEventListener("change", flushPendingSaves);
+  el.apiKeyInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      handleProbeAndTest();
+    }
+  });
 
   el.baseUrlInput.addEventListener("input", () => {
     state.providerConfigs[state.providerId].baseUrl = el.baseUrlInput.value.trim();
+    el.apiTestStatus.className = "hint-text";
+    el.apiTestStatus.textContent = "";
     scheduleSaveSettings();
     renderStatsAndProgress();
+    syncArchitectEngineBadge();
   });
   el.baseUrlInput.addEventListener("change", flushPendingSaves);
+  el.baseUrlInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      handleProbeAndTest();
+    }
+  });
 
   el.geminiDecisionKeyInput.addEventListener("input", () => {
-    state.providerConfigs.gemini.apiKey = el.geminiDecisionKeyInput.value.trim();
+    const cleanVal = sanitizeApiKey(el.geminiDecisionKeyInput.value);
+    if (cleanVal !== el.geminiDecisionKeyInput.value) {
+      el.geminiDecisionKeyInput.value = cleanVal;
+    }
+    state.providerConfigs.gemini.apiKey = cleanVal;
     scheduleSaveSettings();
     renderStatsAndProgress();
   });
@@ -5168,11 +5674,16 @@ function bindEvents() {
 
   el.modeSortBtn?.addEventListener("click", () => setWorkspaceMode("sorting"));
   el.modeListBtn?.addEventListener("click", () => setWorkspaceMode("list"));
+  el.modeChatBtn?.addEventListener("click", () => openArchitectWorkspace());
 
   el.optDedup?.addEventListener("change", () => renderStepFootersAndOutputPreview());
   el.optSkipTemp?.addEventListener("change", () => renderStepFootersAndOutputPreview());
 
   el.acceptAllSuggestionsBtn.addEventListener("click", async () => {
+    if (state.isRunning) {
+      showToast("分拣进行中，请先暂停再批量采纳建议", "warning");
+      return;
+    }
     const targets = getFilteredTabs();
     const catMap = getCategoryMap();
     let accepted = 0;
@@ -5281,7 +5792,7 @@ function bindEvents() {
       .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "_")
       .slice(0, 24);
     const extVersion =
-      (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.().version) || "2.6.0";
+      (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.().version) || "2.7.0";
     const payload = {
       version: extVersion,
       exportedAt: new Date().toISOString(),
@@ -5300,9 +5811,21 @@ function bindEvents() {
     showToast("已导出完整 JSON 备份（可直接导入另一浏览器合并整理）", "success");
   });
 
-  // v2.2：信息架构师 & 分类原则指南交互（通过灵动岛控制）
+  // v2.7：全屏多轮 AI 信息架构师工作台（独立多会话 · 可随时配置模型）
   el.toggleArchitectBtn.addEventListener("click", () => {
-    toggleIslandPanel("architect");
+    openArchitectWorkspace();
+  });
+
+  el.newArchitectSessionBtn?.addEventListener("click", () => {
+    createArchitectSession({ switchToChat: true });
+  });
+
+  el.architectEngineBadge?.addEventListener("click", () => {
+    openIslandPanel("engine", { focusEl: isEngineConfigured() ? null : el.apiKeyInput });
+  });
+
+  el.stopArchitectBtn?.addEventListener("click", () => {
+    stopArchitectGeneration();
   });
 
   el.toggleDecisionGuideBtn.addEventListener("click", () => {
@@ -5342,7 +5865,7 @@ function bindEvents() {
   });
 
   el.architectInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       sendArchitectMessage(el.architectInput.value);
     }
@@ -5382,24 +5905,29 @@ function bindEvents() {
     renderTabsList();
     renderArchitectControls();
     renderArchitectChat();
+    syncArchitectEngineBadge();
     syncSortingStage({ resetState: true });
     showToast("已撤回并恢复上一版分类目录", "info");
   });
 
   el.clearArchitectChatBtn.addEventListener("click", async () => {
-    if (state.architectChat.length === 0) return;
+    const active = getActiveArchitectSession();
+    if (!active || active.messages.length === 0 || state.architectBusy) return;
     const ok = await showConfirmDialog({
-      title: "清空架构师对话",
-      message: "确定清空「信息架构师」的对话历史吗？（不会影响已保存的分类目录或标签页）",
+      title: "清空当前对话",
+      message: "确定清空当前会话的对话历史吗？（不会影响其他对话会话、分类目录或标签页）",
       confirmLabel: "确认清空"
     });
     if (!ok) return;
-    state.architectChat = [];
+    active.messages = [];
+    active.updatedAt = Date.now();
+    state.architectChat = active.messages;
     el.architectStatusHint.textContent = "";
     await saveArchitectState();
+    renderArchitectSessions();
     renderArchitectControls();
     renderArchitectChat();
-    showToast("已开启新的分类讨论会话", "info");
+    showToast("已清空当前会话记录", "info");
   });
 
   el.closeDuplicatesBtn.addEventListener("click", async () => {
