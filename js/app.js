@@ -3670,6 +3670,20 @@ async function runClassification({
   try {
     if (useDecisionApi) {
       await runGeminiDecisionLoop(pending, signal, (msg) => (fatalErrorMsg = msg));
+      if (
+        fatalErrorMsg &&
+        !signal.aborted &&
+        state.providerId === "gemini" &&
+        pending.every((t) => !t.decision || t.decision.status === "error")
+      ) {
+        fatalErrorMsg = "";
+        for (const t of pending) t.decision = null;
+        syncDuplicateDecisions();
+        state.classifyEngine = "active_provider_batch";
+        await saveSettings();
+        showToast("gemini-decision-1 暂不支持当前密钥，已自动切换为 Gemini 批量模式继续分类", "info", 5000);
+        await runGenerativeBatchLoop(pending, signal, (msg) => (fatalErrorMsg = msg));
+      }
     } else {
       await runGenerativeBatchLoop(pending, signal, (msg) => (fatalErrorMsg = msg));
     }

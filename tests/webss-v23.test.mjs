@@ -798,3 +798,60 @@ test("v2.3 strict naming hygiene: entire repository uses webss branding with zer
   }
 });
 
+
+test("v2.7.1 AQ. keys: AI Studio ok, /models restricted, Vertex Express fallback, chat fallback", async () => {
+  const http = await import("node:http");
+  const mode = { studioModels: 200, studioGen: 200, vertexHydrogen: 404, vertexGen: 200 };
+  const okBody = JSON.stringify({
+    candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }],
+    usageMetadata: { promptTokenCount: 3 }
+  });
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const send = (code, text) => {
+        res.writeHead(code, { "content-type": "application/json" });
+        res.end(code === 200 ? text : JSON.stringify({ error: { code, message: "denied", status: "PERMISSION_DENIED" } }));
+      };
+      if (req.url.startsWith("/studio/models") && req.method === "GET") {
+        return send(mode.studioModels, JSON.stringify({ models: [{ name: "models/gemini-2.5-flash", supportedGenerationMethods: ["generateContent"] }] }));
+      }
+      if (req.url.startsWith("/studio/")) return send(mode.studioGen, okBody);
+      if (req.url.startsWith("/vertex/")) {
+        if (req.url.includes("gemini-4-hydrogen")) return send(mode.vertexHydrogen, okBody);
+        return send(mode.vertexGen, okBody);
+      }
+      send(404, "");
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const port = server.address().port;
+  const studio = `http://127.0.0.1:${port}/studio`;
+  const vertex = `http://127.0.0.1:${port}/vertex`;
+  const key = "AQ.Ab8RN6" + "x".repeat(44);
+  try {
+    let r = await probeProviderAndRecommendModel("gemini", { apiKey: key, baseUrl: studio, vertexBaseUrl: vertex });
+    assert.equal(r.ok !== false, true);
+    assert.equal(r.surface, "ai_studio");
+
+    mode.studioModels = 403;
+    r = await probeProviderAndRecommendModel("gemini", { apiKey: key, baseUrl: studio, vertexBaseUrl: vertex });
+    assert.equal(r.surface, "ai_studio");
+
+    mode.studioModels = 403;
+    mode.studioGen = 403;
+    r = await probeProviderAndRecommendModel("gemini", { apiKey: key, baseUrl: studio, vertexBaseUrl: vertex });
+    assert.equal(r.surface, "vertex_express");
+    assert.equal(r.resolvedBaseUrl, vertex);
+    assert.equal(r.supportsDecisionApi, false);
+    assert.notEqual(r.recommendedModel, "gemini-4-hydrogen");
+
+    const chat = await callGenerativeChat([{ role: "user", content: "hi" }], {
+      providerId: "gemini", apiKey: key, baseUrl: studio, model: "gemini-2.5-flash", vertexBaseUrl: vertex
+    });
+    assert.ok(chat.text.includes("ok"));
+  } finally {
+    server.close();
+  }
+});
