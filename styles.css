@@ -65,22 +65,39 @@
   --ctrl-h: 28px;
   --field-h: 32px;
 
-  /* 5. 灵动岛 OLED 黑曜石硬件胶囊（零昂贵大半径模糊回读，丝滑 60/120fps） */
-  --island-bg: linear-gradient(180deg, #1E1E22 0%, #141417 100%);
-  --island-surface: rgba(255, 255, 255, 0.055);
-  --island-border: rgba(255, 255, 255, 0.14);
-  --island-hairline: rgba(255, 255, 255, 0.09);
-  --island-ink: #F5F5F7;
-  --island-muted: #98989D;
-  --island-dot-idle: #E5482B;
-  --island-shadow:
-    0 10px 28px rgba(0, 0, 0, 0.22),
-    0 2px 6px rgba(0, 0, 0, 0.12),
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.22);
-  --island-shadow-hover:
-    0 14px 36px rgba(0, 0, 0, 0.28),
-    0 3px 10px rgba(0, 0, 0, 0.14),
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.28);
+  /* 5. 灵动岛双模高对比纯实色胶囊与控制面板 Token（默认浅色高锐，深色自动切换） */
+  --island-bg: #FFFFFF;
+  --island-surface: #F5F5F7;
+  --island-surface-hover: #EBEBF0;
+  --island-input-bg: #FFFFFF;
+  --island-border: rgba(0, 0, 0, 0.11);
+  --island-hairline: rgba(0, 0, 0, 0.08);
+  --island-ink: #1D1D1F;
+  --island-ink-2: #3A3A3C;
+  --island-muted: #6E6E73;
+  --island-accent: #007AFF;
+  --island-accent-text: #0066D6;
+  --island-accent-soft: rgba(0, 122, 255, 0.11);
+  --island-accent-border: rgba(0, 122, 255, 0.28);
+  --island-nav-bg: #F2F2F7;
+  --island-glider-bg: #FFFFFF;
+  --island-glider-border: rgba(0, 0, 0, 0.06);
+  --island-glider-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 0.5px 1px rgba(0, 0, 0, 0.06);
+  --island-primary-bg: #007AFF;
+  --island-primary-hover: #0066D6;
+  --island-primary-ink: #FFFFFF;
+  --island-ghost-bg: #F5F5F7;
+  --island-ghost-hover: #EBEBF0;
+  --island-danger-bg: rgba(201, 29, 20, 0.08);
+  --island-danger-border: rgba(201, 29, 20, 0.22);
+  --island-danger-ink: #C91D14;
+  --island-danger-hover-bg: #C91D14;
+  --island-dot-idle: #D9482B;
+  --island-shadow: 0 8px 24px rgba(0, 0, 0, 0.08), 0 1px 4px rgba(0, 0, 0, 0.05);
+  --island-shadow-hover: 0 12px 30px rgba(0, 0, 0, 0.11), 0 2px 6px rgba(0, 0, 0, 0.06);
+  --island-shadow-expanded: 0 20px 52px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.06);
+  --island-sheen-color: rgba(255, 255, 255, 0.45);
+  --island-scrollbar-thumb: rgba(0, 0, 0, 0.16);
 
   --select-chevron-light: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%236E6E73' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.5l3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
   --select-chevron-dark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%2398989D' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.5l3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
@@ -95,6 +112,14 @@
     1.033 45.6%, 1.011 56%, 1.001 67%, 0.998 78%, 1
   );
   --spring-glider: cubic-bezier(0.34, 1.28, 0.64, 1);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
 }
 
 [data-theme="light"] {
@@ -132,12 +157,38 @@
   --mac-code-bg: rgba(255, 255, 255, 0.10);
   --select-chevron: var(--select-chevron-dark);
 
-  --island-bg: linear-gradient(180deg, #222226 0%, #17171A 100%);
-  --island-border: rgba(255, 255, 255, 0.15);
-  --island-shadow:
-    0 18px 48px rgba(0, 0, 0, 0.56),
-    0 4px 12px rgba(0, 0, 0, 0.34),
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.18);
+  --island-bg: #1E1E21;
+  --island-surface: #26262A;
+  --island-surface-hover: #303036;
+  --island-input-bg: #161618;
+  --island-border: rgba(255, 255, 255, 0.14);
+  --island-hairline: rgba(255, 255, 255, 0.09);
+  --island-ink: #F5F5F7;
+  --island-ink-2: #D1D1D6;
+  --island-muted: #A1A1A6;
+  --island-accent: #0A84FF;
+  --island-accent-text: #409CFF;
+  --island-accent-soft: rgba(10, 132, 255, 0.20);
+  --island-accent-border: rgba(10, 132, 255, 0.38);
+  --island-nav-bg: #161618;
+  --island-glider-bg: #323238;
+  --island-glider-border: rgba(255, 255, 255, 0.12);
+  --island-glider-shadow: 0 2px 6px rgba(0, 0, 0, 0.34);
+  --island-primary-bg: #0A84FF;
+  --island-primary-hover: #2E96FF;
+  --island-primary-ink: #FFFFFF;
+  --island-ghost-bg: rgba(255, 255, 255, 0.08);
+  --island-ghost-hover: rgba(255, 255, 255, 0.15);
+  --island-danger-bg: rgba(255, 69, 58, 0.15);
+  --island-danger-border: rgba(255, 69, 58, 0.30);
+  --island-danger-ink: #FF6961;
+  --island-danger-hover-bg: #FF453A;
+  --island-dot-idle: #E5482B;
+  --island-shadow: 0 14px 36px rgba(0, 0, 0, 0.44), 0 2px 8px rgba(0, 0, 0, 0.24);
+  --island-shadow-hover: 0 18px 44px rgba(0, 0, 0, 0.54), 0 3px 10px rgba(0, 0, 0, 0.28);
+  --island-shadow-expanded: 0 26px 68px rgba(0, 0, 0, 0.62), 0 6px 20px rgba(0, 0, 0, 0.34);
+  --island-sheen-color: rgba(255, 255, 255, 0.09);
+  --island-scrollbar-thumb: rgba(255, 255, 255, 0.18);
 }
 
 *,
@@ -203,8 +254,8 @@ code {
 }
 
 .dynamic-island code {
-  background: rgba(255, 255, 255, 0.10);
-  color: #F5F5F7;
+  background: var(--mac-code-bg);
+  color: var(--island-ink);
 }
 
 /* ==========================================================================
@@ -243,14 +294,14 @@ code {
 [data-theme="dark"] .mac-pill.is-amber  { background: rgba(255, 159, 10, 0.20); border-color: rgba(255, 159, 10, 0.28); }
 
 /* ==========================================================================
-   Floating Dynamic Island (True Two-State Apple Liquid Spring Morphing)
+   Floating Dynamic Island (Dual-Theme Solid Capsule & Liquid Morphing)
    ========================================================================== */
 
 .island-backdrop {
   position: fixed;
   inset: 0;
   z-index: 900;
-  background: rgba(0, 0, 0, 0.20);
+  background: rgba(0, 0, 0, 0.18);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -264,10 +315,10 @@ code {
 }
 
 [data-theme="dark"] .island-backdrop {
-  background: rgba(0, 0, 0, 0.48);
+  background: rgba(0, 0, 0, 0.52);
 }
 
-/* 锚点恒定在 top: 10px，纯黑曜石硬件胶囊（零昂贵 backdrop-filter 回读，锁死 60/120fps） */
+/* 锚点恒定在 top: 10px，高反差纯实色卡片胶囊（双模跟随系统/手动外观，无灰雾） */
 .dynamic-island {
   position: fixed;
   top: 10px;
@@ -279,7 +330,6 @@ code {
   max-width: calc(100vw - 28px);
   background: var(--island-bg);
   color: var(--island-ink);
-  color-scheme: dark;
   border: 1px solid var(--island-border);
   border-radius: 18px;
   box-shadow: var(--island-shadow);
@@ -289,13 +339,14 @@ code {
     transform 0.24s var(--spring-glider),
     border-radius 0.34s var(--spring-island),
     box-shadow 0.22s ease,
-    border-color 0.20s ease;
+    border-color 0.20s ease,
+    background-color 0.20s ease,
+    color 0.20s ease;
 }
 
 .dynamic-island[data-expanded="false"]:hover {
-  transform: translate3d(-50%, 0, 0) scale(1.016);
+  transform: translate3d(-50%, 0, 0) scale(1.012);
   box-shadow: var(--island-shadow-hover);
-  border-color: rgba(255, 255, 255, 0.22);
 }
 
 .dynamic-island[data-expanded="false"]:active {
@@ -312,12 +363,9 @@ code {
 }
 
 .dynamic-island[data-expanded="true"] {
-  width: min(700px, calc(100vw - 28px));
-  border-radius: 22px;
-  box-shadow:
-    0 24px 64px rgba(0, 0, 0, 0.36),
-    0 6px 20px rgba(0, 0, 0, 0.20),
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.24);
+  width: min(740px, calc(100vw - 28px));
+  border-radius: 20px;
+  box-shadow: var(--island-shadow-expanded);
 }
 
 .dynamic-island[data-expanded="true"][data-wide="true"] {
@@ -329,7 +377,6 @@ code {
   border-radius: 18px;
 }
 
-/* 顶部轻盈高光扫光层（纯 transform GPU 合成，形变瞬间掠过） */
 .island-sheen {
   position: absolute;
   inset: 0;
@@ -339,8 +386,7 @@ code {
   background: linear-gradient(
     108deg,
     transparent 26%,
-    rgba(255, 255, 255, 0.09) 48%,
-    rgba(255, 255, 255, 0.03) 56%,
+    var(--island-sheen-color) 48%,
     transparent 74%
   );
   transform: translate3d(-110%, 0, 0);
@@ -356,7 +402,7 @@ code {
   align-items: center;
   justify-content: space-between;
   gap: 5px;
-  padding: 0 6px 0 6px;
+  padding: 0 6px;
   height: calc(var(--island-h) - 2px);
 }
 
@@ -364,7 +410,6 @@ code {
   display: none;
 }
 
-/* 静息态无多余内框嵌套，悬停浮现轻玻璃底 */
 .island-view-pill {
   display: inline-flex;
   align-items: center;
@@ -374,7 +419,7 @@ code {
   border: none;
   border-radius: 999px;
   background: transparent;
-  color: #FFFFFF;
+  color: var(--island-ink);
   font-family: var(--mac-font-sans);
   font-size: var(--mac-size-callout);
   line-height: 1;
@@ -387,7 +432,7 @@ code {
 }
 
 .island-view-pill:hover {
-  background: rgba(255, 255, 255, 0.10);
+  background: var(--island-surface);
 }
 
 .island-view-pill:active {
@@ -404,24 +449,24 @@ code {
   font-size: var(--mac-size-badge);
   font-variant-numeric: tabular-nums;
   line-height: 1;
-  color: rgba(245, 245, 247, 0.64);
+  color: var(--island-muted);
 }
 
 .island-chevron {
-  color: rgba(245, 245, 247, 0.52);
+  color: var(--island-muted);
   flex-shrink: 0;
   transition: transform 0.18s var(--spring-fast), color 0.14s ease;
 }
 
 .island-view-pill:hover .island-chevron {
-  color: #FFFFFF;
+  color: var(--island-ink);
   transform: translateY(1px);
 }
 
 .island-compact-actions {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
@@ -431,7 +476,7 @@ code {
   border: none;
   border-radius: 999px;
   background: transparent;
-  color: rgba(245, 245, 247, 0.76);
+  color: var(--island-ink-2);
   font-family: var(--mac-font-sans);
   font-size: var(--mac-size-callout);
   line-height: 1;
@@ -443,8 +488,8 @@ code {
 }
 
 .island-mini-btn:hover {
-  background: rgba(255, 255, 255, 0.10);
-  color: #FFFFFF;
+  background: var(--island-surface);
+  color: var(--island-ink);
 }
 
 .island-mini-btn:active {
@@ -462,7 +507,7 @@ code {
 
 .island-dot.is-running {
   background: #32D74B;
-  box-shadow: 0 0 0 3px rgba(50, 215, 75, 0.28);
+  box-shadow: 0 0 0 3px rgba(50, 215, 75, 0.25);
   animation: dotPulse 1.2s ease-in-out infinite;
 }
 
@@ -478,15 +523,15 @@ code {
 .island-sep {
   width: 1px;
   height: 14px;
-  background: rgba(255, 255, 255, 0.13);
+  background: var(--island-hairline);
   flex-shrink: 0;
 }
 
-/* 智能主行动按钮（全胶囊唯一实心视觉焦点） */
+/* 智能主行动按钮 */
 .island-seg-btn {
   border: none;
-  background: rgba(255, 255, 255, 0.10);
-  color: rgba(245, 245, 247, 0.88);
+  background: var(--island-ghost-bg);
+  color: var(--island-ink);
   font-family: var(--mac-font-sans);
   font-size: var(--mac-size-callout);
   line-height: 1;
@@ -501,7 +546,8 @@ code {
 }
 
 .island-seg-btn:hover:not(:disabled) {
-  color: #FFFFFF;
+  background: var(--island-ghost-hover);
+  color: var(--island-ink);
 }
 
 .island-seg-btn:active:not(:disabled) {
@@ -509,18 +555,18 @@ code {
 }
 
 .island-seg-btn.active {
-  background: #FFFFFF;
-  color: #1D1D1F;
+  background: var(--island-primary-bg);
+  color: var(--island-primary-ink);
   font-weight: 600;
 }
 
 .island-seg-btn.active:hover:not(:disabled) {
-  background: #EBEBEF;
-  color: #1D1D1F;
+  background: var(--island-primary-hover);
+  color: #FFFFFF;
 }
 
 .island-seg-btn.running {
-  background: var(--island-dot-idle);
+  background: var(--mac-red);
   color: #FFFFFF;
   font-weight: 600;
 }
@@ -541,14 +587,13 @@ code {
   cursor: not-allowed;
 }
 
-/* Circular Micro Icon Button（静息态克制透明，悬停显露柔圆底） */
 .island-icon-btn {
   width: 24px;
   height: 24px;
   border-radius: 50%;
   border: none;
   background: transparent;
-  color: rgba(245, 245, 247, 0.72);
+  color: var(--island-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -558,15 +603,15 @@ code {
 }
 
 .island-icon-btn:hover {
-  background: rgba(255, 255, 255, 0.13);
-  color: #FFFFFF;
+  background: var(--island-surface);
+  color: var(--island-ink);
 }
 
 .island-icon-btn:active {
   transform: scale(0.90);
 }
 
-/* Live Activity Strip (运行时灵动展开，流光进度条 + 实时百分比) */
+/* Live Activity Strip */
 .island-live-strip {
   display: flex;
   align-items: center;
@@ -588,13 +633,13 @@ code {
   background: transparent;
   border: none;
   padding: 0;
-  color: inherit;
+  color: var(--island-ink);
   font: inherit;
   text-align: left;
 }
 
 .island-live-left:hover .island-live-text {
-  color: #FFFFFF;
+  color: var(--island-accent-text);
 }
 
 .island-live-pulse {
@@ -602,13 +647,13 @@ code {
   height: 7px;
   border-radius: 50%;
   background: #32D74B;
-  box-shadow: 0 0 0 3px rgba(50, 215, 75, 0.26);
+  box-shadow: 0 0 0 3px rgba(50, 215, 75, 0.25);
   flex-shrink: 0;
   animation: dotPulse 1.15s ease-in-out infinite;
 }
 
 .island-live-text {
-  color: rgba(245, 245, 247, 0.92);
+  color: var(--island-ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -626,14 +671,14 @@ code {
   width: 100px;
   height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--island-nav-bg);
   overflow: hidden;
 }
 
 .island-live-fill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #0A84FF 0%, #5AC8FA 50%, #0A84FF 100%);
+  background: linear-gradient(90deg, var(--island-accent) 0%, #5AC8FA 50%, var(--island-accent) 100%);
   background-size: 200% 100%;
   animation: liveWave 1.6s linear infinite;
   transition: width 0.26s var(--spring-fast);
@@ -642,15 +687,15 @@ code {
 .island-live-pct {
   font-size: var(--mac-size-caption);
   font-variant-numeric: tabular-nums;
-  color: #F5F5F7;
+  color: var(--island-ink);
   min-width: 32px;
   text-align: right;
 }
 
 .island-live-pause {
-  border: 0.5px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.08);
-  color: #FFFFFF;
+  border: 0.5px solid var(--island-border);
+  background: var(--island-surface);
+  color: var(--island-ink);
   font-family: var(--mac-font-sans);
   font-size: var(--mac-size-caption);
   line-height: 1;
@@ -663,7 +708,7 @@ code {
 }
 
 .island-live-pause:hover {
-  background: rgba(255, 255, 255, 0.18);
+  background: var(--island-surface-hover);
 }
 
 .island-live-pause:active {
@@ -671,7 +716,7 @@ code {
 }
 
 /* ==========================================================================
-   Dynamic Island Expanded Command Center + Gliding Liquid Pill Nav
+   Dynamic Island Expanded Command Center + Gliding Pill Nav
    ========================================================================== */
 
 .island-drawer {
@@ -702,8 +747,7 @@ code {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #32D74B;
-  box-shadow: 0 0 8px rgba(50, 215, 75, 0.55);
+  background: var(--island-accent);
 }
 
 .island-brand-name {
@@ -712,10 +756,9 @@ code {
   line-height: 1;
   font-weight: 600;
   letter-spacing: 0;
-  color: #FFFFFF;
+  color: var(--island-ink);
 }
 
-/* 统一等高导航容器 + 物理弹簧滑动玻璃胶囊 (.island-nav-glider) */
 .island-nav {
   position: relative;
   display: inline-flex;
@@ -723,8 +766,8 @@ code {
   gap: 2px;
   padding: 2px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 0.5px solid rgba(255, 255, 255, 0.08);
+  background: var(--island-nav-bg);
+  border: 0.5px solid var(--island-hairline);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -733,17 +776,25 @@ code {
   display: none;
 }
 
+.island-nav-sep {
+  position: relative;
+  z-index: 1;
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  background: var(--island-border);
+  flex-shrink: 0;
+}
+
 .island-nav-glider {
   position: absolute;
   top: 2px;
   left: 0;
   height: 26px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.18);
-  border: 0.5px solid rgba(255, 255, 255, 0.16);
-  box-shadow:
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.28),
-    0 2px 6px rgba(0, 0, 0, 0.24);
+  background: var(--island-glider-bg);
+  border: 0.5px solid var(--island-glider-border);
+  box-shadow: var(--island-glider-shadow);
   pointer-events: none;
   z-index: 0;
   opacity: 0;
@@ -765,16 +816,16 @@ code {
   align-items: center;
   justify-content: center;
   height: 26px;
-  min-width: 46px;
+  min-width: 44px;
   border: none;
   background: transparent;
-  color: rgba(245, 245, 247, 0.68);
+  color: var(--island-muted);
   font-family: var(--mac-font-sans);
   font-size: var(--mac-size-callout);
   line-height: 1;
   letter-spacing: 0;
   font-weight: 500;
-  padding: 0 11px;
+  padding: 0 10px;
   border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
@@ -782,7 +833,7 @@ code {
 }
 
 .island-tab:hover {
-  color: #FFFFFF;
+  color: var(--island-ink);
 }
 
 .island-tab:active {
@@ -790,7 +841,8 @@ code {
 }
 
 .island-tab.active {
-  color: #FFFFFF;
+  color: var(--island-ink);
+  font-weight: 600;
 }
 
 .island-drawer-header {
@@ -809,7 +861,7 @@ code {
   line-height: 17px;
   letter-spacing: var(--mac-ls-heading-cn);
   font-weight: 600;
-  color: #FFFFFF;
+  color: var(--island-ink);
 }
 
 .island-drawer-sub {
@@ -833,9 +885,9 @@ code {
   line-height: 1;
   padding: 3px 5px;
   border-radius: 5px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 0.5px solid rgba(255, 255, 255, 0.14);
-  color: #D1D1D6;
+  background: var(--island-surface);
+  border: 0.5px solid var(--island-border);
+  color: var(--island-ink-2);
 }
 
 .island-close-btn {
@@ -843,8 +895,8 @@ code {
   height: 24px;
   border-radius: 50%;
   border: none;
-  background: rgba(255, 255, 255, 0.06);
-  color: #D1D1D6;
+  background: var(--island-surface);
+  color: var(--island-ink-2);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -853,8 +905,8 @@ code {
 }
 
 .island-close-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
-  color: #FFFFFF;
+  background: var(--island-surface-hover);
+  color: var(--island-ink);
 }
 
 .island-close-btn:active {
@@ -865,7 +917,7 @@ code {
   padding: 14px 16px 16px;
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+  scrollbar-color: var(--island-scrollbar-thumb) transparent;
 }
 
 .island-panel {
@@ -876,7 +928,7 @@ code {
 }
 
 /* ==========================================================================
-   Dynamic Island 2-Column Hierarchical Views & Category Tree (Replaces Sidebar)
+   Dynamic Island 2-Column Hierarchical Views & Category Tree
    ========================================================================== */
 
 .island-views-grid {
@@ -887,8 +939,8 @@ code {
 }
 
 .island-views-col {
-  background: rgba(255, 255, 255, 0.04);
-  border: 0.5px solid rgba(255, 255, 255, 0.09);
+  background: var(--island-surface);
+  border: 0.5px solid var(--island-hairline);
   border-radius: 12px;
   padding: 8px;
   display: flex;
@@ -902,16 +954,16 @@ code {
   justify-content: space-between;
   padding: 3px 8px 6px;
   margin-bottom: 2px;
-  border-bottom: 0.5px solid rgba(255, 255, 255, 0.07);
+  border-bottom: 0.5px solid var(--island-hairline);
   font-size: var(--mac-size-caption);
   line-height: 1;
   font-weight: 600;
-  color: #A1A1AA;
+  color: var(--island-muted);
 }
 
 .island-views-col-count {
   font-variant-numeric: tabular-nums;
-  color: #8E8E93;
+  color: var(--island-muted);
   font-weight: 500;
 }
 
@@ -922,7 +974,7 @@ code {
   max-height: 310px;
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  scrollbar-color: var(--island-scrollbar-thumb) transparent;
 }
 
 /* 灵动岛内同树大纲 1/2 级清晰层级 + 标尺尾列计数 */
@@ -931,7 +983,7 @@ code {
   height: 31px;
   border: 0.5px solid transparent;
   background: transparent;
-  color: rgba(245, 245, 247, 0.86);
+  color: var(--island-ink);
   border-radius: 8px;
   padding: 0 9px;
   display: flex;
@@ -949,8 +1001,8 @@ code {
 }
 
 .dynamic-island .nav-item:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #FFFFFF;
+  background: var(--island-surface-hover);
+  color: var(--island-ink);
 }
 
 .dynamic-island .nav-item:active {
@@ -958,9 +1010,9 @@ code {
 }
 
 .dynamic-island .nav-item.active {
-  background: rgba(10, 132, 255, 0.22);
-  border-color: rgba(10, 132, 255, 0.42);
-  color: #FFFFFF;
+  background: var(--island-accent-soft);
+  border-color: var(--island-accent-border);
+  color: var(--island-ink);
 }
 
 .dynamic-island .count-badge {
@@ -970,12 +1022,12 @@ code {
   font-size: var(--mac-size-callout);
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  color: rgba(245, 245, 247, 0.56);
+  color: var(--island-muted);
   flex-shrink: 0;
 }
 
 .dynamic-island .nav-item.active .count-badge {
-  color: #64B5FF;
+  color: var(--island-accent-text);
   font-weight: 600;
 }
 
@@ -985,7 +1037,7 @@ code {
   gap: 2px;
   margin: 2px 0 6px 14px;
   padding-left: 10px;
-  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.16);
+  box-shadow: inset 1px 0 0 var(--island-border);
 }
 
 .dynamic-island .nav-sub-item {
@@ -993,7 +1045,7 @@ code {
   height: 27px;
   border: 0.5px solid transparent;
   background: transparent;
-  color: rgba(245, 245, 247, 0.70);
+  color: var(--island-ink-2);
   border-radius: 7px;
   padding: 0 8px;
   display: flex;
@@ -1011,14 +1063,14 @@ code {
 }
 
 .dynamic-island .nav-sub-item:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #FFFFFF;
+  background: var(--island-surface-hover);
+  color: var(--island-ink);
 }
 
 .dynamic-island .nav-sub-item.active {
-  background: rgba(10, 132, 255, 0.22);
-  border-color: rgba(10, 132, 255, 0.36);
-  color: #FFFFFF;
+  background: var(--island-accent-soft);
+  border-color: var(--island-accent-border);
+  color: var(--island-ink);
   font-weight: 500;
 }
 
@@ -1028,8 +1080,8 @@ code {
   font-weight: 600;
   padding: 2px 6px;
   border-radius: 999px;
-  background: rgba(10, 132, 255, 0.22);
-  color: #64B5FF;
+  background: var(--island-accent-soft);
+  color: var(--island-accent-text);
   flex-shrink: 0;
 }
 
@@ -1056,6 +1108,10 @@ code {
   gap: 8px;
 }
 
+.panel-row-head-end {
+  justify-content: flex-end;
+}
+
 .panel-section-label {
   font-size: var(--mac-size-caption);
   line-height: var(--mac-lh-caption);
@@ -1066,10 +1122,55 @@ code {
 .panel-footer-bar {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.panel-disclosure {
+  background: var(--island-surface);
+  border: 0.5px solid var(--island-hairline);
+  border-radius: var(--mac-radius-card);
+}
+
+.panel-disclosure > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 9px 12px;
+  font-size: var(--mac-size-callout);
+  line-height: var(--mac-lh-callout);
+  font-weight: 500;
+  color: var(--island-ink-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  user-select: none;
+}
+
+.panel-disclosure > summary::after {
+  content: "▾";
+  color: var(--island-muted);
+  font-size: 11px;
+  transition: transform 0.16s ease;
+}
+
+.panel-disclosure[open] > summary::after {
+  transform: rotate(180deg);
+}
+
+.panel-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.disclosure-body {
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 0.5px solid var(--island-hairline);
 }
 
 .island-subpanel {
-  background: var(--island-surface);
+  background: var(--island-bg);
   border: 0.5px solid var(--island-hairline);
   border-radius: var(--mac-radius-card);
   padding: 12px;
@@ -1084,11 +1185,11 @@ code {
   line-height: 17px;
   letter-spacing: var(--mac-ls-heading-cn);
   font-weight: 600;
-  color: #F5F5F7;
+  color: var(--island-ink);
 }
 
 .island-link {
-  color: #409CFF;
+  color: var(--island-accent-text);
   font-size: var(--mac-size-callout);
   line-height: 1;
   text-decoration: none;
@@ -1099,7 +1200,7 @@ code {
   text-underline-offset: 2px;
 }
 
-/* Forms inside Dynamic Island — 统一 32px 控件高度，输入框与行内按钮严丝合缝对齐 */
+/* Forms inside Dynamic Island — 统一 32px 控件高度，输入框与行内按钮齐平 */
 .form-grid-2 {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
@@ -1117,11 +1218,11 @@ code {
   line-height: var(--mac-lh-caption);
   letter-spacing: 0;
   font-weight: 500;
-  color: #D1D1D6;
+  color: var(--island-ink-2);
 }
 
 .mono-val {
-  color: #FFFFFF;
+  color: var(--island-ink);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1135,9 +1236,9 @@ code {
   height: var(--field-h);
   border-radius: var(--mac-radius-ctrl);
   padding: 0 10px;
-  background: rgba(0, 0, 0, 0.34);
-  border: 0.5px solid rgba(255, 255, 255, 0.14);
-  color: #F5F5F7;
+  background: var(--island-input-bg);
+  border: 0.5px solid var(--island-border);
+  color: var(--island-ink);
   outline: none;
   transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
 }
@@ -1146,7 +1247,7 @@ code {
   appearance: none;
   -webkit-appearance: none;
   padding-right: 28px;
-  background-image: var(--select-chevron-dark);
+  background-image: var(--select-chevron);
   background-repeat: no-repeat;
   background-position: right 9px center;
   background-size: 12px 12px;
@@ -1154,7 +1255,7 @@ code {
 }
 
 .dynamic-island select:hover {
-  border-color: rgba(255, 255, 255, 0.24);
+  border-color: var(--island-muted);
 }
 
 .dynamic-island textarea {
@@ -1164,34 +1265,34 @@ code {
   letter-spacing: 0;
   border-radius: var(--mac-radius-ctrl);
   padding: 7px 10px;
-  background: rgba(0, 0, 0, 0.32);
-  border: 0.5px solid rgba(255, 255, 255, 0.14);
-  color: #F5F5F7;
+  background: var(--island-input-bg);
+  border: 0.5px solid var(--island-border);
+  color: var(--island-ink);
   outline: none;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .dynamic-island input::placeholder,
 .dynamic-island textarea::placeholder {
-  color: #8E8E93;
+  color: var(--mac-label-3);
 }
 
 .dynamic-island input:focus,
 .dynamic-island select:focus,
 .dynamic-island textarea:focus {
-  border-color: #0A84FF;
-  box-shadow: 0 0 0 2.5px rgba(10, 132, 255, 0.24);
+  border-color: var(--island-accent);
+  box-shadow: 0 0 0 2.5px var(--island-accent-soft);
 }
 
 .dynamic-island select option {
-  background: #1E1E20;
-  color: #F5F5F7;
+  background: var(--island-bg);
+  color: var(--island-ink);
 }
 
 .dynamic-island input[type="range"] {
   width: 100%;
   height: 20px;
-  accent-color: #0A84FF;
+  accent-color: var(--island-accent);
   cursor: pointer;
 }
 
@@ -1228,11 +1329,11 @@ code {
 }
 
 .hint-text.ok {
-  color: #32D74B !important;
+  color: var(--mac-green) !important;
 }
 
 .hint-text.err {
-  color: #FF453A !important;
+  color: var(--mac-red) !important;
 }
 
 .checkbox-label {
@@ -1241,13 +1342,13 @@ code {
   gap: 6px;
   font-size: var(--mac-size-callout);
   line-height: var(--mac-lh-callout);
-  color: #F5F5F7;
+  color: var(--island-ink);
   cursor: pointer;
   user-select: none;
 }
 
 .checkbox-label input[type="checkbox"] {
-  accent-color: #0A84FF;
+  accent-color: var(--island-accent);
   width: 14px;
   height: 14px;
   cursor: pointer;
@@ -1271,7 +1372,7 @@ code {
   gap: 6px;
 }
 
-/* Native macOS Precision Buttons (30px / 28px / 24px 严谨梯级) */
+/* Native macOS Precision Buttons */
 .btn {
   font-family: var(--mac-font-sans);
   border: 0.5px solid transparent;
@@ -1304,24 +1405,24 @@ code {
 
 /* Island Buttons */
 .btn-island-primary {
-  background: #F5F5F7;
-  color: #1D1D1F;
+  background: var(--island-primary-bg);
+  color: var(--island-primary-ink);
   font-weight: 600;
 }
 
 .btn-island-primary:hover:not(:disabled) {
-  background: #FFFFFF;
+  background: var(--island-primary-hover);
 }
 
 .btn-island-ghost {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.12);
-  color: #F5F5F7;
+  background: var(--island-ghost-bg);
+  border-color: var(--island-border);
+  color: var(--island-ink);
 }
 
 .btn-island-ghost:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.15);
-  color: #FFFFFF;
+  background: var(--island-ghost-hover);
+  color: var(--island-ink);
 }
 
 .btn-island-warning {
@@ -1331,20 +1432,21 @@ code {
 }
 
 .btn-island-danger {
-  background: rgba(255, 69, 58, 0.14);
-  border-color: rgba(255, 69, 58, 0.28);
-  color: #FF6961;
+  background: var(--island-danger-bg);
+  border-color: var(--island-danger-border);
+  color: var(--island-danger-ink);
 }
 
 .btn-island-danger:hover:not(:disabled) {
-  background: rgba(255, 69, 58, 0.24);
+  background: var(--island-danger-hover-bg);
+  border-color: var(--island-danger-hover-bg);
   color: #FFFFFF;
 }
 
 .dynamic-island .btn:disabled {
-  background: rgba(255, 255, 255, 0.045);
-  border-color: rgba(255, 255, 255, 0.08);
-  color: rgba(245, 245, 247, 0.36);
+  background: var(--island-surface);
+  border-color: var(--island-hairline);
+  color: var(--mac-label-3);
   cursor: not-allowed;
 }
 
@@ -1394,19 +1496,19 @@ code {
 
 .dynamic-island .btn-ghost {
   background: transparent;
-  border-color: rgba(255, 255, 255, 0.12);
-  color: #D1D1D6;
+  border-color: var(--island-border);
+  color: var(--island-ink-2);
 }
 
 .dynamic-island .btn-ghost:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.10);
-  color: #FFFFFF;
+  background: var(--island-surface-hover);
+  color: var(--island-ink);
 }
 
 .dynamic-island .btn-secondary {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.14);
-  color: #F5F5F7;
+  background: var(--island-surface);
+  border-color: var(--island-border);
+  color: var(--island-ink);
 }
 
 /* Progress Block inside Classify Panel */
@@ -1423,7 +1525,23 @@ code {
   gap: 12px;
   font-size: var(--mac-size-body);
   line-height: var(--mac-lh-body);
-  color: #F5F5F7;
+  color: var(--island-ink);
+}
+
+.progress-meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.classify-token-stat {
+  font-size: var(--mac-size-caption);
+  color: var(--island-muted);
+}
+
+.classify-token-stat strong {
+  color: var(--island-ink);
 }
 
 .progress-meta strong {
@@ -1434,14 +1552,14 @@ code {
   width: 100%;
   height: 5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--island-nav-bg);
   overflow: hidden;
 }
 
 .progress-fill {
   height: 100%;
   border-radius: 999px;
-  background: #0A84FF;
+  background: var(--island-accent);
   transition: width 0.25s ease;
 }
 
@@ -1453,7 +1571,7 @@ code {
 
 /* Categories Editor */
 #catCountBadge {
-  color: #FFFFFF;
+  color: var(--island-ink);
 }
 
 .categories-editor-list {
@@ -1490,12 +1608,24 @@ code {
   line-height: var(--mac-lh-callout);
 }
 
-/* Import Dropzone */
-.import-dropzone {
-  border: 1px dashed rgba(255, 255, 255, 0.20);
+/* Import & Scan Row */
+.import-scan-row {
+  border: 0.5px solid var(--island-border);
   border-radius: var(--mac-radius-card);
-  padding: 16px;
-  background: rgba(255, 255, 255, 0.03);
+  padding: 14px 16px;
+  background: var(--island-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.import-dropzone {
+  border: 1px dashed var(--island-border);
+  border-radius: var(--mac-radius-card);
+  padding: 14px 16px;
+  background: var(--island-bg);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1505,8 +1635,8 @@ code {
 }
 
 .import-dropzone.drag-over {
-  border-color: #0A84FF;
-  background: rgba(10, 132, 255, 0.10);
+  border-color: var(--island-accent);
+  background: var(--island-accent-soft);
 }
 
 .import-dropzone-text {
@@ -1518,7 +1648,7 @@ code {
 .import-dropzone-text strong {
   font-size: var(--mac-size-body);
   line-height: var(--mac-lh-body);
-  color: #F5F5F7;
+  color: var(--island-ink);
 }
 
 .sources-summary-bar {
@@ -1537,9 +1667,9 @@ code {
   height: 22px;
   padding: 0 9px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 0.5px solid rgba(255, 255, 255, 0.12);
-  color: #F5F5F7;
+  background: var(--island-surface);
+  border: 0.5px solid var(--island-border);
+  color: var(--island-ink);
   font-size: var(--mac-size-caption);
   line-height: 1;
 }
@@ -1574,7 +1704,7 @@ code {
 
 /* Architect Panel */
 .decision-guide-box {
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--island-surface);
   border: 0.5px solid var(--island-hairline);
   border-radius: var(--mac-radius-card);
   padding: 12px;
@@ -1587,7 +1717,7 @@ code {
   font-size: var(--mac-size-callout);
   line-height: var(--mac-lh-callout);
   font-weight: 600;
-  color: #F5F5F7;
+  color: var(--island-ink);
   margin: 0 0 6px;
 }
 
@@ -1600,7 +1730,7 @@ code {
 
 .guide-card,
 .guide-step-item {
-  background: var(--island-surface);
+  background: var(--island-bg);
   border: 0.5px solid var(--island-hairline);
   border-radius: var(--mac-radius-ctrl);
   padding: 8px 10px;
@@ -1612,7 +1742,7 @@ code {
 .guide-card strong,
 .guide-step-item strong {
   display: block;
-  color: #F5F5F7;
+  color: var(--island-ink);
   margin-bottom: 2px;
 }
 
@@ -1626,8 +1756,8 @@ code {
   line-height: 1;
   padding: 2px 6px;
   border-radius: 999px;
-  background: rgba(10, 132, 255, 0.20);
-  color: #409CFF;
+  background: var(--island-accent-soft);
+  color: var(--island-accent-text);
   margin-bottom: 4px;
 }
 
@@ -1639,7 +1769,7 @@ code {
   gap: 4px;
   font-size: var(--mac-size-callout);
   line-height: var(--mac-lh-callout);
-  color: #D1D1D6;
+  color: var(--island-ink-2);
 }
 
 .architect-preset-bar {
@@ -1656,7 +1786,7 @@ code {
 }
 
 .architect-chat-log {
-  background: rgba(0, 0, 0, 0.26);
+  background: var(--island-surface);
   border: 0.5px solid var(--island-hairline);
   border-radius: var(--mac-radius-card);
   padding: 12px;
@@ -1692,21 +1822,21 @@ code {
 
 .chat-bubble.user {
   align-self: flex-end;
-  background: #F5F5F7;
-  color: #1D1D1F;
+  background: var(--island-primary-bg);
+  color: #FFFFFF;
 }
 
 .chat-bubble.user .chat-role-line {
-  color: #6E6E73;
+  color: rgba(255, 255, 255, 0.82);
 }
 
 .chat-bubble.assistant {
   align-self: flex-start;
   width: 100%;
   max-width: 100%;
-  background: var(--island-surface);
+  background: var(--island-bg);
   border: 0.5px solid var(--island-hairline);
-  color: #F5F5F7;
+  color: var(--island-ink);
 }
 
 .chat-role-line {
@@ -1721,12 +1851,18 @@ code {
 }
 
 .chat-tips-box {
-  background: rgba(48, 209, 88, 0.12);
-  border: 0.5px solid rgba(48, 209, 88, 0.24);
+  background: rgba(29, 122, 52, 0.08);
+  border: 0.5px solid rgba(29, 122, 52, 0.22);
   border-radius: var(--mac-radius-ctrl);
   padding: 8px 10px;
   font-size: var(--mac-size-callout);
   line-height: var(--mac-lh-callout);
+  color: var(--mac-green);
+}
+
+[data-theme="dark"] .chat-tips-box {
+  background: rgba(48, 209, 88, 0.12);
+  border-color: rgba(48, 209, 88, 0.24);
   color: #A7F3D0;
 }
 
@@ -1736,8 +1872,8 @@ code {
 }
 
 .proposal-card {
-  background: rgba(255, 255, 255, 0.04);
-  border: 0.5px solid rgba(255, 255, 255, 0.12);
+  background: var(--island-surface);
+  border: 0.5px solid var(--island-border);
   border-radius: var(--mac-radius-card);
   padding: 10px;
   display: flex;
@@ -1774,18 +1910,36 @@ code {
 }
 
 .mini-badge.conf-high {
+  background: rgba(52, 199, 89, 0.14);
+  border-color: rgba(52, 199, 89, 0.28);
+  color: var(--mac-green);
+}
+
+.mini-badge.conf-mid {
+  background: rgba(255, 149, 0, 0.14);
+  border-color: rgba(255, 149, 0, 0.28);
+  color: var(--mac-orange);
+}
+
+.mini-badge.conf-low {
+  background: rgba(255, 59, 48, 0.12);
+  border-color: rgba(255, 59, 48, 0.26);
+  color: var(--mac-red);
+}
+
+[data-theme="dark"] .mini-badge.conf-high {
   background: rgba(50, 215, 75, 0.16);
   border-color: rgba(50, 215, 75, 0.30);
   color: #6EE787;
 }
 
-.mini-badge.conf-mid {
+[data-theme="dark"] .mini-badge.conf-mid {
   background: rgba(255, 159, 10, 0.18);
   border-color: rgba(255, 159, 10, 0.32);
   color: #FFB340;
 }
 
-.mini-badge.conf-low {
+[data-theme="dark"] .mini-badge.conf-low {
   background: rgba(255, 69, 58, 0.18);
   border-color: rgba(255, 69, 58, 0.32);
   color: #FF6961;
@@ -1798,7 +1952,7 @@ code {
 }
 
 .proposal-item {
-  background: rgba(0, 0, 0, 0.24);
+  background: var(--island-bg);
   border: 0.5px solid var(--island-hairline);
   border-radius: var(--mac-radius-ctrl);
   padding: 7px 9px;
@@ -1811,7 +1965,7 @@ code {
   align-items: center;
   gap: 6px;
   font-weight: 600;
-  color: #F5F5F7;
+  color: var(--island-ink);
   margin-bottom: 2px;
 }
 
@@ -1834,16 +1988,16 @@ code {
   height: 24px;
   padding: 0 10px;
   border-radius: 999px;
-  border: 0.5px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.05);
-  color: #D1D1D6;
+  border: 0.5px solid var(--island-border);
+  background: var(--island-surface);
+  color: var(--island-ink-2);
   cursor: pointer;
   transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
 }
 
 .architect-chip:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.12);
-  color: #FFFFFF;
+  background: var(--island-surface-hover);
+  color: var(--island-ink);
 }
 
 .architect-chip:active:not(:disabled) {
@@ -1863,7 +2017,7 @@ code {
 }
 
 /* ==========================================================================
-   Toast Notification Capsule (底部居中避让灵动岛，支持多行长提示完整展示)
+   Toast Notification Capsule (纯实色无模糊灰雾 · 浅色/深色高对比)
    ========================================================================== */
 
 .toast {
@@ -1877,11 +2031,10 @@ code {
   min-height: 32px;
   padding: 7px 14px;
   border-radius: 16px;
-  background: rgba(24, 24, 27, 0.94);
-  backdrop-filter: saturate(180%) blur(18px);
-  border: 0.5px solid rgba(255, 255, 255, 0.16);
-  color: #F5F5F7;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
+  background: var(--island-bg);
+  border: 1px solid var(--island-border);
+  color: var(--island-ink);
+  box-shadow: var(--island-shadow);
   font-size: var(--mac-size-callout);
   line-height: 18px;
   font-weight: 500;
@@ -1904,13 +2057,13 @@ code {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #0A84FF;
+  background: var(--mac-blue);
   flex-shrink: 0;
 }
 
-.toast.success::before { background: #32D74B; }
-.toast.error::before { background: #FF453A; }
-.toast.warning::before { background: #FF9F0A; }
+.toast.success::before { background: var(--mac-green); }
+.toast.error::before { background: var(--mac-red); }
+.toast.warning::before { background: var(--mac-orange); }
 
 /* ==========================================================================
    Full-Bleed Native macOS × Linear Window Frame
@@ -1923,7 +2076,7 @@ code {
   width: 100%;
 }
 
-/* 56px macOS Unified Titlebar (完美包裹 36px 居中灵动岛，上下各 10px 呼吸边距) */
+/* 56px macOS Unified Titlebar */
 .window-topbar {
   height: var(--topbar-h);
   flex-shrink: 0;
@@ -1940,8 +2093,46 @@ code {
 .topbar-right {
   display: flex;
   align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.topbar-stats {
+  display: flex;
+  align-items: center;
   gap: 12px;
   min-width: 0;
+}
+
+.theme-toggle-btn {
+  position: relative;
+  z-index: 950;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 0.5px solid var(--mac-sep);
+  background: var(--mac-btn-bg);
+  color: var(--mac-label);
+  font-family: var(--mac-font-sans);
+  font-size: var(--mac-size-callout);
+  line-height: 1;
+  letter-spacing: 0;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+
+.theme-toggle-btn:hover {
+  background: var(--mac-btn-hover);
+}
+
+.theme-toggle-btn:active {
+  transform: scale(0.96);
 }
 
 .engine-status-btn {
@@ -2526,9 +2717,147 @@ code {
   margin-top: 18px;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.empty-state .empty-actions {
+  justify-content: center;
+}
+
+/* 4-Step Onboarding Card */
+.onboarding-card {
+  max-width: 660px;
+  margin: 44px auto;
+  padding: 24px;
+  border-radius: 14px;
+  background: var(--mac-surface-card);
+  border: 0.5px solid var(--mac-sep-soft);
+  text-align: left;
+}
+
+.onboarding-title {
+  margin: 0 0 4px;
+  font-size: var(--mac-size-title2);
+  line-height: var(--mac-lh-title2);
+  letter-spacing: var(--mac-ls-title2);
+  font-weight: 600;
+  color: var(--mac-label);
+}
+
+.onboarding-lead {
+  margin: 0 0 16px;
+  font-size: var(--mac-size-body);
+  line-height: var(--mac-lh-body);
+  letter-spacing: 0;
+  color: var(--mac-label-2);
+}
+
+.onboarding-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.onboarding-step {
+  background: var(--mac-canvas-bg);
+  border: 0.5px solid var(--mac-sep-soft);
+  border-radius: 10px;
+  padding: 11px 12px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.onboarding-step-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--mac-control-bg);
+  color: var(--mac-label);
+  font-size: var(--mac-size-callout);
+  line-height: 1;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.onboarding-step.is-active .onboarding-step-num {
+  background: var(--mac-blue);
+  color: #FFFFFF;
+}
+
+.onboarding-step.is-done .onboarding-step-num {
+  background: var(--mac-green);
+  color: #FFFFFF;
+}
+
+.onboarding-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.onboarding-step-body strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--mac-size-body);
+  line-height: 18px;
+  letter-spacing: var(--mac-ls-heading-cn);
+  font-weight: 600;
+  color: var(--mac-label);
+}
+
+.onboarding-step-body span {
+  font-size: var(--mac-size-callout);
+  line-height: var(--mac-lh-callout);
+  color: var(--mac-label-2);
+}
+
+/* Contextual Next-Step Workflow Guide Bar */
+.workflow-guide-bar {
+  margin: 10px max(20px, calc((100% - 1080px) / 2)) 0;
+  padding: 8px 12px;
+  border-radius: var(--mac-radius-card);
+  background: var(--mac-surface-card);
+  border: 0.5px solid var(--mac-sep-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.workflow-guide-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.workflow-guide-text {
+  font-size: var(--mac-size-callout);
+  line-height: var(--mac-lh-callout);
+  color: var(--mac-label);
+  font-weight: 500;
+}
+
+.workflow-guide-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 /* View Mode Switcher (分拣动效视图 | 明细清单视图) */
@@ -3738,7 +4067,7 @@ dialog::backdrop {
 }
 
 @media (max-width: 960px) {
-  .topbar-right {
+  .topbar-stats {
     display: none;
   }
 }
@@ -3749,6 +4078,7 @@ dialog::backdrop {
   .island-kbd {
     display: none;
   }
+  .onboarding-steps,
   .island-views-grid,
   .architect-preset-grid,
   .output-actions-grid,

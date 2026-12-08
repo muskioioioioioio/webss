@@ -8,7 +8,15 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { normalizeCategories, resolveEffectiveCategoryKey } from "../js/categories.js";
-import { callGenerativeChat, fetchWithRetry } from "../js/llm-providers.js";
+import {
+  PROVIDER_PRESETS,
+  buildGeminiGenerationConfig,
+  callGenerativeChat,
+  extractGeminiResponseText,
+  fetchWithRetry,
+  isGemini4Model,
+  probeProviderAndRecommendModel
+} from "../js/llm-providers.js";
 import {
   buildMarkdownReport,
   buildNetscapeBookmarkHtml,
@@ -360,7 +368,166 @@ test("real local-codex-bridge process enforces CORS origin, empty-body 204 on OP
   }
 });
 
-test("v2.3 production static integrity: zero dev junk, zero innerHTML clears, zero fake sorting fallbacks, CSS completeness", () => {
+test("v2.4 Gemini 4 Hydrogen is default primary recommendation and recognized cleanly", () => {
+  const gem = PROVIDER_PRESETS.gemini;
+  assert.equal(gem.defaultGenModel, "gemini-4-hydrogen");
+  assert.equal(gem.recommendedGenOrder[0], "gemini-4-hydrogen");
+  assert.equal(gem.fallbackModels[0].id, "gemini-4-hydrogen");
+  assert.equal(isGemini4Model("gemini-4-hydrogen"), true);
+  assert.equal(isGemini4Model("gemini-4-carbon"), true);
+  assert.equal(isGemini4Model("gemini-3.8-flash"), false);
+});
+
+test("v2.4 buildGeminiGenerationConfig strips legacy sampling params on Gemini 4 and extractGeminiResponseText skips thought parts", () => {
+  const g4Cfg = buildGeminiGenerationConfig("gemini-4-hydrogen", {
+    temperature: 0.2,
+    expectJson: true,
+    thinkingLevel: "MEDIUM",
+    maxOutputTokens: 512
+  });
+  assert.equal("temperature" in g4Cfg, false);
+  assert.equal("topP" in g4Cfg, false);
+  assert.equal("topK" in g4Cfg, false);
+  assert.deepEqual(g4Cfg.thinkingConfig, { thinkingLevel: "MEDIUM" });
+  assert.equal(g4Cfg.responseMimeType, "application/json");
+  assert.equal(g4Cfg.maxOutputTokens, 512);
+
+  const g4MinimalFallback = buildGeminiGenerationConfig("gemini-4-hydrogen", {
+    thinkingLevel: "MINIMAL"
+  });
+  assert.deepEqual(g4MinimalFallback.thinkingConfig, { thinkingLevel: "LOW" });
+
+  const g3Cfg = buildGeminiGenerationConfig("gemini-3.8-flash", {
+    temperature: 0.25,
+    expectJson: false
+  });
+  assert.equal(g3Cfg.temperature, 0.25);
+  assert.equal("thinkingConfig" in g3Cfg, false);
+
+  const extracted = extractGeminiResponseText({
+    candidates: [
+      {
+        content: {
+          parts: [
+            { thought: true, text: "internal reasoning should not leak" },
+            { text: '{"ok":' },
+            { text: "true}" }
+          ]
+        }
+      }
+    ]
+  });
+  assert.equal(extracted, '{"ok":true}');
+});
+
+test("v2.4 live probe verifies Gemini 4 Hydrogen first and auto-falls back to gemini-3.8-flash on HTTP 429", async () => {
+  let hydrogenStatus = 200;
+  const probedBodies = [];
+
+  const srv = http.createServer(async (req, res) => {
+    const reqUrl = new URL(req.url, "http://127.0.0.1");
+    if (req.method === "GET" && reqUrl.pathname === "/v1beta/models") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          models: [
+            { name: "models/gemini-decision-1", supportedGenerationMethods: ["decide"] },
+            { name: "models/gemini-3.8-flash", supportedGenerationMethods: ["generateContent"] },
+            { name: "models/gemini-4-hydrogen", supportedGenerationMethods: ["generateContent"] },
+            { name: "models/gemini-3.5-flash-lite", supportedGenerationMethods: ["generateContent"] }
+          ]
+        })
+      );
+      return;
+    }
+
+    if (req.method === "POST" && reqUrl.pathname.endsWith(":generateContent")) {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const parsedBody = JSON.parse(body || "{}");
+      const modelId = decodeURIComponent(
+        reqUrl.pathname.replace(/^\/v1beta\/models\//, "").replace(/:generateContent$/, "")
+      );
+      probedBodies.push({ modelId, parsedBody });
+
+      if (modelId === "gemini-4-hydrogen" && hydrogenStatus !== 200) {
+        res.writeHead(hydrogenStatus, { "Content-Type": "application/json", "Retry-After": "0" });
+        res.end(JSON.stringify({ error: { message: "Free quota exhausted on hydrogen" } }));
+        return;
+      }
+
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: "STOP",
+              content: { parts: [{ thought: true, text: "thinking" }, { text: "OK" }] }
+            }
+          ]
+        })
+      );
+      return;
+    }
+
+    res.writeHead(404).end();
+  });
+
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const addr = srv.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}/v1beta`;
+
+  try {
+    const res1 = await probeProviderAndRecommendModel("gemini", { apiKey: "AIza-test-key", baseUrl });
+    assert.equal(res1.ok, true);
+    assert.equal(res1.verifiedLive, true);
+    assert.equal(res1.hasDecisionModel, true);
+    assert.equal(res1.recommendedModel, "gemini-4-hydrogen");
+    assert.equal(res1.models[0].id, "gemini-4-hydrogen");
+    assert.equal(probedBodies[0].modelId, "gemini-4-hydrogen");
+    assert.equal("temperature" in (probedBodies[0].parsedBody.generationConfig || {}), false);
+    assert.deepEqual(probedBodies[0].parsedBody.generationConfig?.thinkingConfig, {
+      thinkingLevel: "LOW"
+    });
+
+    hydrogenStatus = 429;
+    probedBodies.length = 0;
+    const res2 = await probeProviderAndRecommendModel("gemini", { apiKey: "AIza-test-key", baseUrl });
+    assert.equal(res2.ok, true);
+    assert.equal(res2.verifiedLive, true);
+    assert.equal(res2.recommendedModel, "gemini-3.8-flash");
+    assert.equal(res2.testedModels[0].id, "gemini-4-hydrogen");
+    assert.equal(res2.testedModels[0].ok, false);
+    assert.equal(res2.testedModels[1].id, "gemini-3.8-flash");
+    assert.equal(res2.testedModels[1].ok, true);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});
+
+test("v2.4 dual-theme Light/Dark UI & Island CSS integrity (no forced dark Island or blurred toast)", () => {
+  const html = fs.readFileSync(path.join(ROOT, "dashboard.html"), "utf8");
+  const css = fs.readFileSync(path.join(ROOT, "styles.css"), "utf8");
+
+  assert.ok(html.includes('id="themeToggleBtn"'), "dashboard.html must contain topbar #themeToggleBtn");
+  assert.ok(html.includes('id="workflowGuideBar"'), "dashboard.html must contain #workflowGuideBar");
+  assert.ok(html.includes('id="engineAdvancedDetails"'), "dashboard.html must collapse advanced engine settings");
+  assert.ok(html.includes('class="onboarding-card"'), "dashboard.html must provide 4-step .onboarding-card");
+
+  const islandRuleMatch = css.match(/\.dynamic-island\s*\{[^}]*\}/);
+  assert.ok(islandRuleMatch, "styles.css must define .dynamic-island");
+  assert.equal(/color-scheme\s*:\s*dark/.test(islandRuleMatch[0]), false, ".dynamic-island must follow dual-theme tokens instead of forced color-scheme: dark");
+
+  const toastRuleMatch = css.match(/\.toast\s*\{[^}]*\}/);
+  assert.ok(toastRuleMatch, "styles.css must define .toast");
+  assert.equal(/backdrop-filter\s*:/.test(toastRuleMatch[0]), false, ".toast must stay crisp without backdrop-filter blur");
+
+  for (const selector of [".onboarding-card", ".workflow-guide-bar", ".theme-toggle-btn"]) {
+    assert.ok(css.includes(selector), `styles.css must define ${selector}`);
+  }
+});
+
+test("v2.4 production static integrity: zero dev junk, zero innerHTML clears, zero fake sorting fallbacks, CSS completeness", () => {
   assert.equal(fs.existsSync(path.join(ROOT, "dev")), false, "dev/ directory must not exist");
   const legacyStageName = `js/${["pr", "ism"].join("")}-stage.js`;
   const legacyBrandPrefix = ["tab", "pr", "ism"].join("");
@@ -374,7 +541,7 @@ test("v2.3 production static integrity: zero dev junk, zero innerHTML clears, ze
   }
 
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
-  assert.equal(manifest.version, "2.3.0");
+  assert.equal(manifest.version, "2.4.0");
   assert.ok(Array.isArray(manifest.optional_host_permissions) && manifest.optional_host_permissions.length > 0);
   assert.ok(manifest.description.length <= 132);
   assert.ok(manifest.name.includes("webss"), "manifest.name must identify webss");

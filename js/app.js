@@ -73,40 +73,40 @@ const LEGACY_STORAGE_KEYS = {
 const PAGE_SIZE = 80;
 
 const ISLAND_PANEL_META = {
-  views: {
-    title: "视图与层级分类",
-    subtitle: "左侧按智能队列筛选，右侧按一级与二级目录树切换，点击即自动收起灵动岛",
+  import: {
+    title: "1. 收集标签",
+    subtitle: "扫描当前 Chrome 标签页，或拖入书签文件合并去重",
     wide: false
   },
   engine: {
-    title: "模型引擎配置",
-    subtitle: "粘贴任意 API Key 自动识别厂商 · 支持免费 Gemini / DeepSeek / 本地 Codex / 网页版协作",
+    title: "2. 连接 AI",
+    subtitle: "粘贴 API Key 自动识别，优先实测免费 Gemini 4",
     wide: false
   },
   classify: {
-    title: "智能分类执行与调优",
-    subtitle: "调节置信度阈值与并发速率，随时暂停与断点续跑，重复网址自动复用结果",
-    wide: false
-  },
-  architect: {
-    title: "AI 分类架构师 & 决策模型指南",
-    subtitle: "多轮协同定义互斥目录与判断标准（Criteria），预览变更 Diff 后一键应用",
-    wide: true
-  },
-  categories: {
-    title: "分类目录与判断标准",
-    subtitle: "管理一级分类名称、配色与判断标准，保存后立即同步至工作台",
-    wide: true
-  },
-  import: {
-    title: "多浏览器 / 多 Profile 合并导入",
-    subtitle: "拖入多份 webss JSON 或标准书签 HTML，自动跨来源去重与标记",
+    title: "3. 开始分类",
+    subtitle: "批量归类并自动保存进度，不确定项进入待确认",
     wide: false
   },
   output: {
-    title: "一键收藏与整理回写",
-    subtitle: "支持三级 Chrome 书签树、彩色标签组与标准 HTML / Markdown / JSON 导出",
+    title: "4. 保存结果",
+    subtitle: "新建独立书签夹或标签组，不覆盖旧书签",
     wide: false
+  },
+  views: {
+    title: "筛选视图",
+    subtitle: "按状态队列或分类目录快速切换",
+    wide: false
+  },
+  categories: {
+    title: "分类目录",
+    subtitle: "编辑分类名称与判断标准，保存后立即生效",
+    wide: true
+  },
+  architect: {
+    title: "AI 定制目录",
+    subtitle: "套用分类法预设，或对话让 AI 调整目录",
+    wide: true
   }
 };
 
@@ -175,9 +175,10 @@ async function storageRemove(keyOrKeys) {
 
 const state = {
   theme: "light",
+  hasManualTheme: false,
   activeIslandPanel: null,
-  lastIslandPanel: "classify",
-  quickActionMode: "classify", // "classify" | "pause" | "review" | "output"
+  lastIslandPanel: "import",
+  quickActionMode: "classify", // "engine" | "classify" | "pause" | "review" | "output"
   providerId: "gemini",
   // 每个服务商独立保存 API Key / Base URL / 选中模型 / 已探测模型列表，切换服务商不丢失配置
   providerConfigs: {
@@ -236,6 +237,7 @@ const el = {
   islandQuickScanBtn: document.getElementById("islandQuickScanBtn"),
   islandQuickClassifyBtn: document.getElementById("islandQuickClassifyBtn"),
   themeToggleBtn: document.getElementById("themeToggleBtn"),
+  themeToggleText: document.querySelector("#themeToggleBtn .theme-toggle-text"),
   islandLiveStrip: document.getElementById("islandLiveStrip"),
   islandLiveOpenBtn: document.getElementById("islandLiveOpenBtn"),
   islandLiveText: document.getElementById("islandLiveText"),
@@ -256,6 +258,7 @@ const el = {
   toolbarViewTriggerBtn: document.getElementById("toolbarViewTriggerBtn"),
   toolbarViewDot: document.getElementById("toolbarViewDot"),
 
+  statsStrip: document.getElementById("statsStrip"),
   statTotal: document.getElementById("statTotal"),
   statUnique: document.getElementById("statUnique"),
   statDup: document.getElementById("statDup"),
@@ -278,6 +281,7 @@ const el = {
   providerNoteBox: document.getElementById("providerNoteBox"),
   apiTestStatus: document.getElementById("apiTestStatus"),
 
+  engineAdvancedDetails: document.getElementById("engineAdvancedDetails"),
   classifyEngineSelect: document.getElementById("classifyEngineSelect"),
   separateGeminiKeyBox: document.getElementById("separateGeminiKeyBox"),
   geminiDecisionKeyInput: document.getElementById("geminiDecisionKeyInput"),
@@ -308,6 +312,7 @@ const el = {
 
   toggleImportBtn: document.getElementById("toggleImportBtn"),
   importSection: document.getElementById("importSection"),
+  importPanelScanBtn: document.getElementById("importPanelScanBtn"),
   optReuseImportedDecisions: document.getElementById("optReuseImportedDecisions"),
   currentSourceLabelInput: document.getElementById("currentSourceLabelInput"),
   importSourceLabelInput: document.getElementById("importSourceLabelInput"),
@@ -359,6 +364,7 @@ const el = {
   currentFilterCount: document.getElementById("currentFilterCount"),
   splitCategoryBtn: document.getElementById("splitCategoryBtn"),
   clearSubcategoriesBtn: document.getElementById("clearSubcategoriesBtn"),
+  workflowGuideBar: document.getElementById("workflowGuideBar"),
   splitBanner: document.getElementById("splitBanner"),
   sourceFilterSelect: document.getElementById("sourceFilterSelect"),
   searchInput: document.getElementById("searchInput"),
@@ -564,6 +570,7 @@ function setWorkspaceMode(mode) {
   } else if (sortingStage) {
     sortingStage.pauseReplay();
   }
+  renderWorkflowGuideBar();
 }
 
 function getIslandPanelsMap() {
@@ -628,6 +635,12 @@ function applyTheme(theme) {
   if (moonIcon && sunIcon) {
     moonIcon.classList.toggle("hidden", next === "dark");
     sunIcon.classList.toggle("hidden", next !== "dark");
+  }
+  if (el.themeToggleText) {
+    el.themeToggleText.textContent = next === "dark" ? "浅色" : "深色";
+  }
+  if (el.themeToggleBtn) {
+    el.themeToggleBtn.title = next === "dark" ? "切换到浅色外观" : "切换到深色外观";
   }
   sortingStage?._scheduleDraw();
 }
@@ -946,6 +959,7 @@ async function saveArchitectState() {
 }
 
 async function saveTheme(theme) {
+  state.hasManualTheme = true;
   applyTheme(theme);
   await storageSet({ [STORAGE_KEYS.THEME]: state.theme });
 }
@@ -957,12 +971,8 @@ async function loadState() {
   ]);
 
   const savedTheme = data[STORAGE_KEYS.THEME] ?? data[LEGACY_STORAGE_KEYS.THEME];
-  const initialTheme =
-    savedTheme === "dark" || savedTheme === "light"
-      ? savedTheme
-      : window.matchMedia?.("(prefers-color-scheme: dark)")?.matches
-        ? "dark"
-        : "light";
+  state.hasManualTheme = savedTheme === "dark" || savedTheme === "light";
+  const initialTheme = state.hasManualTheme ? savedTheme : "light";
   applyTheme(initialTheme);
 
   const settings = data[STORAGE_KEYS.SETTINGS] ?? data[LEGACY_STORAGE_KEYS.SETTINGS];
@@ -979,6 +989,12 @@ async function loadState() {
           };
         }
       }
+    }
+    if (
+      state.providerConfigs.gemini?.model === "gemini-3.8-flash" &&
+      !(state.providerConfigs.gemini?.apiKey || "").trim()
+    ) {
+      state.providerConfigs.gemini.model = "gemini-4-hydrogen";
     }
     state.classifyEngine = settings.classifyEngine || "gemini_decision";
     state.confidenceThreshold = Number(settings.confidenceThreshold ?? 0.7);
@@ -1050,18 +1066,18 @@ function renderProviderControls() {
   el.baseUrlRow.classList.toggle("hidden", !needsBaseUrl && pid !== "chrome_builtin");
 
   if (pid === "chrome_builtin") {
-    el.baseUrlLabel.textContent = "端侧模型状态检测（无需 API Key / 无需本地脚本）";
+    el.baseUrlLabel.textContent = "端侧模型状态检测（无需 API Key）";
     el.baseUrlInput.value = "Chrome Built-in LanguageModel (Gemini Nano)";
     el.baseUrlInput.disabled = true;
-    el.testLocalBtn.textContent = "检测端侧 AI 是否可用";
+    el.testLocalBtn.textContent = "检测端侧 AI";
   } else {
     el.baseUrlLabel.textContent =
       pid === "local_codex"
-        ? "本地 Codex 桥接地址（运行 local-codex-bridge 后默认即可）"
-        : "OpenAI 兼容接口 Base URL（例如本地 Ollama: http://127.0.0.1:11434/v1）";
+        ? "本地 Codex 桥接地址"
+        : "OpenAI 兼容接口 Base URL（如 http://127.0.0.1:11434/v1）";
     el.baseUrlInput.disabled = false;
     el.baseUrlInput.value = cfg.baseUrl || preset.baseUrl;
-    el.testLocalBtn.textContent = "检测连接 & 推荐模型";
+    el.testLocalBtn.textContent = "实测并优选";
   }
 
   el.apiKeyInput.placeholder = preset.keyPlaceholder;
@@ -1089,6 +1105,9 @@ function renderProviderControls() {
   const showSeparateGeminiKey =
     state.classifyEngine === "gemini_decision" && pid !== "gemini";
   el.separateGeminiKeyBox.classList.toggle("hidden", !showSeparateGeminiKey);
+  if (showSeparateGeminiKey && el.engineAdvancedDetails) {
+    el.engineAdvancedDetails.open = true;
+  }
   el.geminiDecisionKeyInput.value = state.providerConfigs.gemini.apiKey || "";
 }
 
@@ -1238,6 +1257,122 @@ function renderSourcesUi() {
   }
 }
 
+function renderWorkflowGuideBar() {
+  if (!el.workflowGuideBar) return;
+  const total = state.tabs.length;
+  if (total === 0 || state.isRunning) {
+    el.workflowGuideBar.classList.add("hidden");
+    el.workflowGuideBar.replaceChildren();
+    return;
+  }
+
+  const uniqueTabs = getUniqueTabs();
+  const uniqueCount = uniqueTabs.length;
+  const doneUnique = uniqueTabs.filter((t) => Boolean(t.decision)).length;
+  const allClassified = uniqueCount > 0 && doneUnique === uniqueCount;
+  const reviewCount = state.tabs.filter((t) => t.decision?.finalCategory === "__review__").length;
+  const engineReady = isEngineConfigured();
+
+  const left = document.createElement("div");
+  left.className = "workflow-guide-left";
+
+  const pill = document.createElement("span");
+  const text = document.createElement("span");
+  text.className = "workflow-guide-text";
+
+  const actions = document.createElement("div");
+  actions.className = "workflow-guide-actions";
+
+  if (!allClassified && !engineReady) {
+    pill.className = "mac-pill is-amber";
+    pill.textContent = "第 2 步";
+    text.textContent = `已收集 ${total} 条（去重 ${uniqueCount} 条）。下一步：配置 AI 连接（优先实测免费 Gemini 4）`;
+
+    const primaryBtn = document.createElement("button");
+    primaryBtn.type = "button";
+    primaryBtn.className = "btn btn-primary-mono btn-sm";
+    primaryBtn.textContent = "配置 AI 引擎";
+    primaryBtn.addEventListener("click", () => {
+      openIslandPanel("engine", { focusEl: el.apiKeyInput });
+    });
+    actions.append(primaryBtn);
+  } else if (!allClassified && engineReady) {
+    pill.className = "mac-pill is-blue";
+    pill.textContent = "第 3 步";
+    text.textContent =
+      doneUnique > 0
+        ? `已分类 ${doneUnique} / ${uniqueCount} 条，可继续完成剩余网页`
+        : `AI 已就绪（${uniqueCount} 条待分类）。下一步：开始自动分类`;
+
+    const primaryBtn = document.createElement("button");
+    primaryBtn.type = "button";
+    primaryBtn.className = "btn btn-primary-mono btn-sm";
+    primaryBtn.textContent = doneUnique > 0 ? "继续分类" : "开始分类";
+    primaryBtn.addEventListener("click", () => {
+      el.startClassifyBtn.click();
+    });
+
+    const catsBtn = document.createElement("button");
+    catsBtn.type = "button";
+    catsBtn.className = "btn btn-subtle btn-sm";
+    catsBtn.textContent = "编辑目录";
+    catsBtn.addEventListener("click", () => {
+      openIslandPanel("categories");
+    });
+    actions.append(primaryBtn, catsBtn);
+  } else if (allClassified && reviewCount > 0) {
+    pill.className = "mac-pill is-amber";
+    pill.textContent = "待确认";
+    text.textContent = `${uniqueCount} 条已分类，其中 ${reviewCount} 条低置信度项待确认`;
+
+    const reviewBtn = document.createElement("button");
+    reviewBtn.type = "button";
+    reviewBtn.className = "btn btn-primary-mono btn-sm";
+    reviewBtn.textContent = "查看待确认";
+    reviewBtn.addEventListener("click", () => {
+      state.activeFilter = "__review__";
+      state.page = 1;
+      setWorkspaceMode("list");
+      renderCategoryNav();
+      renderTabsList();
+    });
+
+    const outputBtn = document.createElement("button");
+    outputBtn.type = "button";
+    outputBtn.className = "btn btn-subtle btn-sm";
+    outputBtn.textContent = "4. 保存结果";
+    outputBtn.addEventListener("click", () => {
+      openIslandPanel("output");
+    });
+    actions.append(reviewBtn, outputBtn);
+  } else {
+    pill.className = "mac-pill is-green";
+    pill.textContent = "第 4 步";
+    text.textContent = `${uniqueCount} 条已全部分类，可保存书签、创建标签组或导出备份`;
+
+    const outputBtn = document.createElement("button");
+    outputBtn.type = "button";
+    outputBtn.className = "btn btn-primary-mono btn-sm";
+    outputBtn.textContent = "保存 / 导出";
+    outputBtn.addEventListener("click", () => {
+      openIslandPanel("output");
+    });
+
+    const viewBtn = document.createElement("button");
+    viewBtn.type = "button";
+    viewBtn.className = "btn btn-subtle btn-sm";
+    viewBtn.textContent = state.viewMode === "sorting" ? "切回明细列表" : "分拣视图";
+    viewBtn.addEventListener("click", () => {
+      setWorkspaceMode(state.viewMode === "sorting" ? "list" : "sorting");
+    });
+    actions.append(outputBtn, viewBtn);
+  }
+
+  left.append(pill, text);
+  el.workflowGuideBar.replaceChildren(left, actions);
+  el.workflowGuideBar.classList.remove("hidden");
+}
+
 function renderStatsAndProgress() {
   const total = state.tabs.length;
   const uniqueTabs = getUniqueTabs();
@@ -1249,6 +1384,7 @@ function renderStatsAndProgress() {
   const liveClassifiedCount = state.tabs.filter((t) => !t.isExternal && t.chromeTabId != null && Boolean(t.decision)).length;
   const sourceStats = getSourceStats(state.tabs);
 
+  el.statsStrip?.classList.toggle("hidden", total === 0);
   el.statTotal.textContent = String(total);
   el.statUnique.textContent = String(uniqueCount);
   el.statDup.textContent = String(dupCount);
@@ -1266,34 +1402,34 @@ function renderStatsAndProgress() {
   const usingDecisionApi = state.classifyEngine === "gemini_decision";
   const cfg = getCurrentProviderConfig();
   const engineLabel = usingDecisionApi
-    ? "gemini-decision-1（原生决策模型）"
-    : `${PROVIDER_PRESETS[state.providerId].name} · ${cfg.model}（批量打包模式）`;
+    ? "gemini-decision-1（原生决策）"
+    : `${PROVIDER_PRESETS[state.providerId].name} · ${cfg.model}`;
 
   if (total === 0) {
-    el.progressText.textContent = "等待扫描标签页或导入多浏览器书签...";
-    el.progressSub.textContent = "提示：扫描只读，不会关闭或修改你的任何标签页；支持导入多份 JSON / 书签 HTML 合并去重。";
+    el.progressText.textContent = "等待收集标签页";
+    el.progressSub.textContent = "第 1 步：只读扫描当前窗口标签页，或导入已有书签";
   } else if (state.isRunning && state.splitProgress) {
-    el.progressText.textContent = `正在为「${state.splitProgress.categoryLabel}」细分二级子目录：${state.splitProgress.done} / ${state.splitProgress.total}...`;
-    el.progressSub.textContent = `引擎：${engineLabel} · 累计输入 ${state.totalInputTokens.toLocaleString()} tokens（可随时暂停）`;
+    el.progressText.textContent = `正在细分「${state.splitProgress.categoryLabel}」：${state.splitProgress.done} / ${state.splitProgress.total}`;
+    el.progressSub.textContent = `${engineLabel} · 已输入 ${state.totalInputTokens.toLocaleString()} tokens`;
   } else if (state.isRunning) {
-    el.progressText.textContent = state.runningLabel || `正在使用 ${engineLabel}：已完成 ${doneUnique} / ${uniqueCount} 个唯一网页...`;
-    el.progressSub.textContent = `累计输入 ${state.totalInputTokens.toLocaleString()} tokens（随时可暂停，进度自动保存）`;
+    el.progressText.textContent = state.runningLabel || `分类中：${doneUnique} / ${uniqueCount}`;
+    el.progressSub.textContent = `${engineLabel} · 已输入 ${state.totalInputTokens.toLocaleString()} tokens`;
   } else if (doneUnique === uniqueCount && uniqueCount > 0) {
-    const srcText = sourceStats.length > 1 ? ` · 已合并 ${sourceStats.length} 个来源` : "";
-    el.progressText.textContent = `全部分类完成！（${uniqueCount} 个唯一网页，共覆盖 ${total} 条记录${srcText}）`;
-    el.progressSub.textContent = `引擎：${engineLabel} · 累计输入 ${state.totalInputTokens.toLocaleString()} tokens`;
+    const srcText = sourceStats.length > 1 ? ` · ${sourceStats.length} 个来源` : "";
+    el.progressText.textContent = `分类完成（${uniqueCount} 唯一 / 共 ${total} 条${srcText}）`;
+    el.progressSub.textContent = `${engineLabel} · 消耗 ${state.totalInputTokens.toLocaleString()} tokens`;
   } else if (doneUnique > 0) {
-    el.progressText.textContent = `断点已保存：已完成 ${doneUnique} / ${uniqueCount} 个唯一网页`;
-    el.progressSub.textContent = `当前引擎：${engineLabel}，可随时继续处理剩余页面。`;
+    el.progressText.textContent = `已保存断点：${doneUnique} / ${uniqueCount}`;
+    el.progressSub.textContent = `${engineLabel} · 可随时继续`;
   } else {
     const srcDesc =
       sourceStats.length > 1
-        ? `已合并 ${sourceStats.length} 个来源共 ${total} 条记录`
+        ? `已合并 ${sourceStats.length} 个来源共 ${total} 条`
         : state.windowCount > 0
-          ? `已扫描 ${state.windowCount} 个窗口共 ${total} 个标签页`
-          : `已导入 ${total} 条网页记录`;
-    el.progressText.textContent = `${srcDesc}（去重后 ${uniqueCount} 个待分类）`;
-    el.progressSub.textContent = `当前分类引擎：${engineLabel}`;
+          ? `已扫描 ${state.windowCount} 个窗口共 ${total} 条`
+          : `已导入 ${total} 条记录`;
+    el.progressText.textContent = `${srcDesc} · 待分类 ${uniqueCount} 条`;
+    el.progressSub.textContent = `当前引擎：${engineLabel}`;
   }
 
   const hasTabs = total > 0;
@@ -1335,7 +1471,7 @@ function renderStatsAndProgress() {
     }
   }
 
-  // 智能流转分段快捷按钮：扫描 → 分类 / 继续 → 暂停 → 复核(N) → 输出
+  // 智能流转分段快捷按钮：扫描 → 配 AI → 分类 / 继续 → 暂停 → 复核(N) → 保存
   if (el.islandQuickScanBtn && el.islandQuickClassifyBtn) {
     el.islandQuickScanBtn.disabled = state.isRunning;
     el.islandQuickScanBtn.classList.toggle("active", !hasTabs && !state.isRunning);
@@ -1355,18 +1491,36 @@ function renderStatsAndProgress() {
     } else if (allClassified && reviewCount > 0) {
       state.quickActionMode = "review";
       el.islandQuickClassifyBtn.textContent = `复核 ${reviewCount}`;
-      el.islandQuickClassifyBtn.title = `立即查看 ${reviewCount} 个待人工确认标签页`;
+      el.islandQuickClassifyBtn.title = `查看 ${reviewCount} 个待人工确认标签页`;
       el.islandQuickClassifyBtn.classList.add("review-mode");
     } else if (allClassified) {
       state.quickActionMode = "output";
-      el.islandQuickClassifyBtn.textContent = "输出";
-      el.islandQuickClassifyBtn.title = "全部分类已完成，一键保存书签或创建标签组";
+      el.islandQuickClassifyBtn.textContent = "保存";
+      el.islandQuickClassifyBtn.title = "第 4 步：保存书签、创建标签组或导出备份";
+      el.islandQuickClassifyBtn.classList.add("active");
+    } else if (!engineReady) {
+      state.quickActionMode = "engine";
+      el.islandQuickClassifyBtn.textContent = "配 AI";
+      el.islandQuickClassifyBtn.title = "第 2 步：填写 API Key 或启用本地 Codex 后即可开始分类";
       el.islandQuickClassifyBtn.classList.add("active");
     } else {
       state.quickActionMode = "classify";
       el.islandQuickClassifyBtn.textContent = doneUnique > 0 ? "继续" : "分类";
-      el.islandQuickClassifyBtn.title = doneUnique > 0 ? "继续未完成的智能分类" : "开始智能分类";
+      el.islandQuickClassifyBtn.title = doneUnique > 0 ? "继续未完成的分类" : "第 3 步：开始 AI 批量分类";
       el.islandQuickClassifyBtn.classList.add("active");
+    }
+  }
+
+  if (total === 0) {
+    const step2El = el.tabsList?.querySelector('.onboarding-step[data-step="2"]');
+    if (step2El) {
+      step2El.classList.toggle("is-done", engineReady);
+      const pill = step2El.querySelector(".onboarding-step-pill");
+      if (pill) pill.classList.toggle("hidden", !engineReady);
+    }
+    const emptyEngineBtn = document.getElementById("emptyEngineBtn");
+    if (emptyEngineBtn) {
+      emptyEngineBtn.textContent = engineReady ? "2. AI 已就绪" : "2. 配置 AI";
     }
   }
 
@@ -1374,8 +1528,8 @@ function renderStatsAndProgress() {
   el.startClassifyBtn.disabled = !hasTabs || state.isRunning;
   el.startClassifyBtn.textContent =
     doneUnique > 0 && doneUnique < uniqueCount
-      ? "继续未完成的分类"
-      : "开始智能分类";
+      ? "继续分类"
+      : "开始分类";
   el.pauseClassifyBtn.classList.toggle("hidden", !state.isRunning);
   el.reclassifyAllBtn.disabled = !hasAnyDecision || state.isRunning;
 
@@ -1385,6 +1539,8 @@ function renderStatsAndProgress() {
   el.exportMdBtn.disabled = !hasTabs;
   el.exportJsonBtn.disabled = !hasTabs;
   el.closeDuplicatesBtn.disabled = liveDupCount === 0 || state.isRunning;
+
+  renderWorkflowGuideBar();
 }
 
 function renderCategoryNav() {
@@ -1823,57 +1979,112 @@ function renderTabsList() {
   );
 
   if (state.tabs.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
+    const engineConfigured = isEngineConfigured();
+    const card = document.createElement("div");
+    card.className = "onboarding-card";
 
-    const iconWrap = document.createElement("div");
-    iconWrap.className = "empty-icon";
-    iconWrap.setAttribute("aria-hidden", "true");
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "22");
-    svg.setAttribute("height", "22");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "1.6");
-    svg.setAttribute("stroke-linecap", "round");
-    svg.setAttribute("stroke-linejoin", "round");
-    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
-    poly.setAttribute("points", "12 3 21 19 3 19 12 3");
-    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-    line.setAttribute("x1", "12");
-    line.setAttribute("y1", "3");
-    line.setAttribute("x2", "12");
-    line.setAttribute("y2", "19");
-    svg.append(poly, line);
-    iconWrap.appendChild(svg);
+    const title = document.createElement("h3");
+    title.className = "onboarding-title";
+    title.textContent = "4 步整理浏览器标签页";
 
-    const h3 = document.createElement("h3");
-    h3.textContent = "工作台已就绪";
-    const p = document.createElement("p");
-    p.textContent = "所有控制面板均已收拢至顶部灵动岛，点击下方快捷入口或上方胶囊即可开始整理。";
+    const lead = document.createElement("p");
+    lead.className = "onboarding-lead";
+    lead.textContent = "只读扫描，绝不自动关页或覆盖旧书签";
+
+    const ol = document.createElement("ol");
+    ol.className = "onboarding-steps";
+
+    const stepsSpec = [
+      {
+        step: "1",
+        title: "收集标签",
+        desc: "扫描当前全部窗口标签页，或导入书签",
+        isActive: true,
+        isDone: false
+      },
+      {
+        step: "2",
+        title: "连接 AI",
+        desc: "填写 Key（优先实测免费 Gemini 4）或本地 Codex",
+        isActive: false,
+        isDone: engineConfigured,
+        hasReadyPill: true
+      },
+      {
+        step: "3",
+        title: "自动分类",
+        desc: "AI 按目录批量归类，低置信度项进待确认",
+        isActive: false,
+        isDone: false
+      },
+      {
+        step: "4",
+        title: "保存结果",
+        desc: "写入 Chrome 书签、标签组或导出备份",
+        isActive: false,
+        isDone: false
+      }
+    ];
+
+    for (const item of stepsSpec) {
+      const li = document.createElement("li");
+      li.className = "onboarding-step";
+      if (item.isActive) li.classList.add("is-active");
+      if (item.isDone) li.classList.add("is-done");
+      li.dataset.step = item.step;
+
+      const num = document.createElement("span");
+      num.className = "onboarding-step-num";
+      num.textContent = item.step;
+
+      const body = document.createElement("div");
+      body.className = "onboarding-step-body";
+
+      const strong = document.createElement("strong");
+      strong.append(document.createTextNode(item.title));
+      if (item.hasReadyPill) {
+        const pill = document.createElement("span");
+        pill.className = "mac-pill is-green onboarding-step-pill";
+        if (!item.isDone) pill.classList.add("hidden");
+        pill.textContent = "已就绪";
+        strong.append(" ", pill);
+      }
+
+      const span = document.createElement("span");
+      span.textContent = item.desc;
+
+      body.append(strong, span);
+      li.append(num, body);
+      ol.appendChild(li);
+    }
 
     const actions = document.createElement("div");
     actions.className = "empty-actions";
+
     const scanBtn = document.createElement("button");
     scanBtn.type = "button";
+    scanBtn.id = "emptyScanBtn";
     scanBtn.className = "btn btn-primary-mono";
     scanBtn.dataset.emptyAction = "scan";
-    scanBtn.textContent = "扫描 Chrome 标签页";
+    scanBtn.textContent = "1. 扫描标签页";
+
     const importBtn = document.createElement("button");
     importBtn.type = "button";
+    importBtn.id = "emptyImportBtn";
     importBtn.className = "btn btn-subtle";
     importBtn.dataset.emptyAction = "import";
-    importBtn.textContent = "合并导入书签";
+    importBtn.textContent = "导入书签";
+
     const engineBtn = document.createElement("button");
     engineBtn.type = "button";
-    engineBtn.className = "btn btn-ghost";
+    engineBtn.id = "emptyEngineBtn";
+    engineBtn.className = "btn btn-subtle";
     engineBtn.dataset.emptyAction = "engine";
-    engineBtn.textContent = "配置模型引擎";
-    actions.append(scanBtn, importBtn, engineBtn);
+    engineBtn.textContent = engineConfigured ? "2. AI 已就绪" : "2. 配置 AI";
 
-    empty.append(iconWrap, h3, p, actions);
-    el.tabsList.replaceChildren(empty);
+    actions.append(scanBtn, importBtn, engineBtn);
+    card.append(title, lead, ol, actions);
+    el.tabsList.replaceChildren(card);
     return;
   }
 
@@ -2041,7 +2252,9 @@ function renderTabsList() {
       metaParts.push(tab.existingGroupTitle);
     }
     if (tab.decision) {
-      metaParts.push(`${VALUE_LABELS[tab.decision.valueLevel] || "参考"} ${Number(tab.decision.valueScore).toFixed(1)}`);
+      if (tab.decision.valueLevel !== 3) {
+        metaParts.push(`${VALUE_LABELS[tab.decision.valueLevel] || "参考"} ${Number(tab.decision.valueScore).toFixed(1)}`);
+      }
       if (tab.decision.likelyTemporary) {
         metaParts.push(`有效率 ${Math.round(tab.decision.usefulProb * 100)}%`);
       }
@@ -2389,7 +2602,7 @@ async function handleProbeAndTest() {
   el.testKeyBtn.disabled = true;
   el.testLocalBtn.disabled = true;
   el.apiTestStatus.className = "hint-text";
-  el.apiTestStatus.textContent = `正在探测 ${PROVIDER_PRESETS[pid].name} 并自动推荐最优模型...`;
+  el.apiTestStatus.textContent = `正在探测 ${PROVIDER_PRESETS[pid].name} 并实测可用模型...`;
 
   try {
     const granted = await permPromise;
@@ -2412,19 +2625,20 @@ async function handleProbeAndTest() {
     if (pid === "gemini") {
       try {
         const decTest = await testDecisionApiKey(cfg.apiKey);
-        extraMsg = ` | gemini-decision-1 实测响应 ${decTest.latencyMs}ms (0 output tokens)`;
+        extraMsg = ` | gemini-decision-1 ${decTest.latencyMs}ms`;
       } catch (e) {
-        extraMsg = ` | 注意：gemini-decision-1 测通异常 (${e.message})`;
+        extraMsg = ` | gemini-decision-1 不可用 (${e.message})`;
       }
     }
 
     await saveSettings();
     renderProviderControls();
     renderStatsAndProgress();
+    if (state.tabs.length === 0) renderTabsList();
 
     el.apiTestStatus.className = "hint-text ok";
     el.apiTestStatus.textContent = `${probeRes.message}${extraMsg}`;
-    showToast(`✓ 已自动推荐最优模型：${probeRes.recommendedModel}`, "success", 4800);
+    showToast(`✓ 已实测优选模型：${probeRes.recommendedModel}`, "success", 4200);
   } catch (err) {
     el.apiTestStatus.className = "hint-text err";
     el.apiTestStatus.textContent = `✗ 探测失败：${err.message}`;
@@ -3151,7 +3365,7 @@ function renderArchitectControls() {
   el.namingStyleSelect.value = state.namingStyleId;
 
   const currentMethod = getMethodologyById(state.methodologyId);
-  el.methodologyHint.textContent = `${currentMethod.tagline} — ${currentMethod.guidance}`;
+  el.methodologyHint.textContent = currentMethod.tagline;
 
   el.undoArchitectApplyBtn.disabled = !state.previousCategoriesBackup || state.isRunning;
 
@@ -3455,7 +3669,7 @@ function bindEvents() {
   el.toolbarViewTriggerBtn?.addEventListener("click", () => openIslandPanel("views"));
   el.islandBrandBtn.addEventListener("click", () => {
     if (state.activeIslandPanel) closeIsland();
-    else openIslandPanel(state.lastIslandPanel || "views");
+    else openIslandPanel(state.lastIslandPanel || "import");
   });
   el.islandCloseBtn.addEventListener("click", closeIsland);
   el.islandBackdrop.addEventListener("click", closeIsland);
@@ -3467,7 +3681,7 @@ function bindEvents() {
     }
   });
 
-  const ISLAND_SHORTCUT_PANELS = ["views", "engine", "classify", "architect", "categories", "import", "output"];
+  const ISLAND_SHORTCUT_PANELS = ["import", "engine", "classify", "output", "views", "categories", "architect"];
   document.addEventListener("keydown", (e) => {
     const tag = e.target?.tagName;
     const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable;
@@ -3475,7 +3689,7 @@ function bindEvents() {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       if (state.activeIslandPanel) closeIsland();
-      else openIslandPanel(state.lastIslandPanel || "views");
+      else openIslandPanel(state.lastIslandPanel || "import");
       return;
     }
     if (e.key === "Escape") {
@@ -3508,14 +3722,22 @@ function bindEvents() {
     }
   });
 
-  // 灵动岛快捷分段按钮（智能流转：扫描 → 分类 / 继续 → 暂停 → 复核 → 输出）
+  // 灵动岛快捷分段按钮（智能流转：扫描 → 配 AI → 分类 / 继续 → 暂停 → 复核 → 保存）
   el.islandQuickScanBtn.addEventListener("click", () => {
+    el.scanBtn.click();
+  });
+
+  el.importPanelScanBtn?.addEventListener("click", () => {
     el.scanBtn.click();
   });
 
   el.islandQuickClassifyBtn.addEventListener("click", () => {
     if (state.quickActionMode === "pause" || state.isRunning) {
       el.pauseClassifyBtn.click();
+      return;
+    }
+    if (state.quickActionMode === "engine") {
+      openIslandPanel("engine", { focusEl: el.apiKeyInput });
       return;
     }
     if (state.quickActionMode === "review") {
@@ -3532,7 +3754,7 @@ function bindEvents() {
     }
     if (state.tabs.length === 0) {
       openIslandPanel("import");
-      showToast("请先扫描当前 Chrome 窗口，或拖入书签文件合并导入", "info");
+      showToast("第 1 步：请先扫描当前窗口或导入书签文件", "info");
       return;
     }
     el.startClassifyBtn.click();
@@ -4130,7 +4352,7 @@ function bindEvents() {
       .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "_")
       .slice(0, 24);
     const extVersion =
-      (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.().version) || "2.3.0";
+      (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.().version) || "2.4.0";
     const payload = {
       version: extVersion,
       exportedAt: new Date().toISOString(),

@@ -13,33 +13,82 @@
 import { normalizeCategories, normalizeSubcategories } from "./categories.js";
 import { VALUE_RUBRIC } from "./decisions-api.js";
 
+const PAID_ONLY_GEMINI4_MODELS = new Set([
+  "gemini-4-carbon",
+  "gemini-4-neon",
+  "gemini-4-argon"
+]);
+
+export function isGemini4Model(modelId) {
+  return /^gemini-4\b/i.test(String(modelId || "").trim());
+}
+
+export function buildGeminiGenerationConfig(
+  modelId,
+  { temperature = 0.2, expectJson = false, thinkingLevel = "LOW", maxOutputTokens = undefined } = {}
+) {
+  if (isGemini4Model(modelId)) {
+    const rawLevel = String(thinkingLevel || "LOW").trim().toUpperCase();
+    const safeLevel = ["LOW", "MEDIUM", "HIGH", "XHIGH"].includes(rawLevel) ? rawLevel : "LOW";
+    const config = {
+      thinkingConfig: { thinkingLevel: safeLevel }
+    };
+    if (expectJson) {
+      config.responseMimeType = "application/json";
+    }
+    if (Number.isFinite(maxOutputTokens) && maxOutputTokens > 0) {
+      config.maxOutputTokens = Math.round(maxOutputTokens);
+    }
+    return config;
+  }
+
+  const config = { temperature };
+  if (expectJson) {
+    config.responseMimeType = "application/json";
+  }
+  if (Number.isFinite(maxOutputTokens) && maxOutputTokens > 0) {
+    config.maxOutputTokens = Math.round(maxOutputTokens);
+  }
+  return config;
+}
+
+export function extractGeminiResponseText(data) {
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return "";
+  return parts
+    .filter((p) => p && !p.thought && typeof p.text === "string")
+    .map((p) => p.text)
+    .join("");
+}
+
 export const PROVIDER_PRESETS = {
   gemini: {
     id: "gemini",
     name: "Google Gemini (AI Studio)",
-    badge: "每天 10,000 次免费决策",
+    badge: "免费 Gemini 4 · 每日 10,000 次决策",
     keyPlaceholder: "粘贴 AIza... 开头的 Google AI Studio API Key",
     keyHelpUrl: "https://aistudio.google.com/apikey",
     keyHelpText: "Google AI Studio 免费申请 ↗",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     supportsDecisionApi: true,
-    defaultGenModel: "gemini-3.8-flash",
+    defaultGenModel: "gemini-4-hydrogen",
     recommendedGenOrder: [
-      "gemini-3.8-flash",
-      "gemini-3.5-flash-lite",
       "gemini-4-hydrogen",
+      "gemini-3.8-flash",
+      "gemini-3.6-flash",
+      "gemini-3.5-flash-lite",
       "gemini-2.5-flash",
       "gemini-2.5-flash-lite"
     ],
     fallbackModels: [
-      { id: "gemini-3.8-flash", label: "gemini-3.8-flash（推荐 · AI Studio 免费层）" },
-      { id: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite（高速轻量 · 免费层）" },
-      { id: "gemini-4-hydrogen", label: "gemini-4-hydrogen（新一代 · 免费层）" },
-      { id: "gemini-2.5-flash", label: "gemini-2.5-flash（稳定兼容 · 免费层）" }
+      { id: "gemini-4-hydrogen", label: "gemini-4-hydrogen（Gemini 4 免费优先）" },
+      { id: "gemini-3.8-flash", label: "gemini-3.8-flash（备选免费）" },
+      { id: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite（高速轻量）" },
+      { id: "gemini-2.5-flash", label: "gemini-2.5-flash（稳定兼容）" }
     ],
     batchSize: 20,
     defaultConcurrency: 2,
-    note: "同一个 Key 既可调用 gemini-decision-1（每天 10,000 次免费），也可调用 Gemini 免费生成模型自动定制目录（未绑定计费项目时免费）。"
+    note: "同 Key 可调 Gemini 4 免费模型与每日 10,000 次免费决策。"
   },
   deepseek: {
     id: "deepseek",
@@ -58,13 +107,13 @@ export const PROVIDER_PRESETS = {
     ],
     batchSize: 25,
     defaultConcurrency: 3,
-    note: "每次打包 25 个标签页发送，整理 500 个标签页仅需约 20 次请求，费用通常不到几分钱人民币。"
+    note: "每批 25 页打包调用，极低成本直连整理。"
   },
   local_codex: {
     id: "local_codex",
     name: "本地 Codex CLI（免 API Key）",
     badge: "复用本机 Codex 账号",
-    keyPlaceholder: "无需 API Key（可选填写本地桥接地址，默认 http://127.0.0.1:18765）",
+    keyPlaceholder: "无需 API Key（默认 http://127.0.0.1:18765）",
     keyHelpUrl: "",
     keyHelpText: "",
     baseUrl: "http://127.0.0.1:18765",
@@ -78,7 +127,7 @@ export const PROVIDER_PRESETS = {
     ],
     batchSize: 25,
     defaultConcurrency: 1,
-    note: "通过随包附带的 local-codex-bridge 脚本调用官方 codex exec --sandbox read-only，仅监听本机 127.0.0.1，安全且不消耗额外 API 余额。"
+    note: "通过 local-codex-bridge 调用本机 Codex CLI，免 API Key。"
   },
   groq: {
     id: "groq",
@@ -103,7 +152,7 @@ export const PROVIDER_PRESETS = {
     ],
     batchSize: 20,
     defaultConcurrency: 2,
-    note: "Groq 官方提供每日数千次免费额度，每批处理 20 个网页，几百个标签页可免费极速整理完毕。"
+    note: "官方提供每日免费额度，适合高速批量分类。"
   },
   openrouter: {
     id: "openrouter",
@@ -123,13 +172,13 @@ export const PROVIDER_PRESETS = {
       "meta-llama/llama-3.3-70b-instruct:free"
     ],
     fallbackModels: [
-      { id: "openrouter/free", label: "openrouter/free（自动路由当前可用免费模型 · 推荐）" },
+      { id: "openrouter/free", label: "openrouter/free（自动路由可用免费模型 · 推荐）" },
       { id: "google/gemma-3-27b-it:free", label: "google/gemma-3-27b-it:free" },
       { id: "meta-llama/llama-3.3-70b-instruct:free", label: "meta-llama/llama-3.3-70b-instruct:free" }
     ],
     batchSize: 25,
     defaultConcurrency: 2,
-    note: "免费账号每天可调用 50 次 :free 模型；由于每批打包 25 个标签页，50 次额度足够整理 1,250 个标签页！"
+    note: "优先调用 :free 免费模型，每批打包 25 个网页。"
   },
   siliconflow: {
     id: "siliconflow",
@@ -154,7 +203,7 @@ export const PROVIDER_PRESETS = {
     ],
     batchSize: 20,
     defaultConcurrency: 2,
-    note: "无需科学上网即可稳定调用，内置多款免费 Qwen / GLM 模型，填入 Key 后自动探测可用列表。"
+    note: "国内直连稳定，支持多款免费 Qwen / GLM 模型。"
   },
   chrome_builtin: {
     id: "chrome_builtin",
@@ -172,7 +221,7 @@ export const PROVIDER_PRESETS = {
     ],
     batchSize: 8,
     defaultConcurrency: 1,
-    note: "使用 Chrome 官方 Prompt API (LanguageModel.create)，零网络请求、零隐私外泄（需桌面版 Chrome 已启用并下载 Gemini Nano）。"
+    note: "调用浏览器端侧 Gemini Nano，100% 本地离线运行。"
   },
   custom_openai: {
     id: "custom_openai",
@@ -190,7 +239,7 @@ export const PROVIDER_PRESETS = {
     ],
     batchSize: 15,
     defaultConcurrency: 2,
-    note: "支持任意 OpenAI /v1/chat/completions 兼容服务，包括本地 Ollama、LM Studio 或其他中转站。"
+    note: "兼容 Ollama / LM Studio 及任意 /v1 接口。"
   }
 };
 
@@ -360,7 +409,7 @@ export async function probeProviderAndRecommendModel(providerId, { apiKey = "", 
     };
   }
 
-  // 3. Google Gemini（同时列出生成式免费模型并验证 Key）
+  // 3. Google Gemini（先验证 Key 并获取列表，再按优先级实测 Gemini 4 是否可用）
   if (providerId === "gemini") {
     if (!apiKey) throw new Error("请先填写 Google AI Studio API Key");
     const resp = await fetchWithRetry(
@@ -381,37 +430,177 @@ export async function probeProviderAndRecommendModel(providerId, { apiKey = "", 
           m.supportedGenerationMethods.includes("generateContent")
       )
       .map((m) => String(m.name || "").replace(/^models\//, ""))
-      .filter((id) => /^gemini-/i.test(id) && !/(tts|image|embedding|live|robotics|computer)/i.test(id));
+      .filter(
+        (id) =>
+          /^gemini-/i.test(id) &&
+          !/(tts|image|embedding|live|robotics|computer|transcribe)/i.test(id)
+      );
 
     const uniqueGenIds = [...new Set(genIds)];
     const hasDecision = rawModels.some((m) => String(m.name || "").includes("gemini-decision-1"));
 
-    // 按推荐顺序选最优免费生成模型
-    let recommended = preset.defaultGenModel;
-    for (const candidate of preset.recommendedGenOrder) {
-      if (uniqueGenIds.includes(candidate)) {
-        recommended = candidate;
-        break;
+    // 按优先级构建最多 4 个实测候选：永远优先实测 gemini-4-hydrogen
+    const probeCandidates = [];
+    const pushCandidate = (id) => {
+      if (id && !PAID_ONLY_GEMINI4_MODELS.has(id) && !probeCandidates.includes(id)) {
+        probeCandidates.push(id);
+      }
+    };
+
+    pushCandidate("gemini-4-hydrogen");
+    for (const id of uniqueGenIds) {
+      if (isGemini4Model(id)) pushCandidate(id);
+    }
+    for (const candidate of preset.recommendedGenOrder.slice(1)) {
+      if (uniqueGenIds.length === 0 || uniqueGenIds.includes(candidate)) {
+        pushCandidate(candidate);
       }
     }
-    if (!uniqueGenIds.includes(recommended) && uniqueGenIds.length > 0) {
-      recommended = uniqueGenIds[0];
+    let extraAdded = 0;
+    for (const id of uniqueGenIds) {
+      if (!probeCandidates.includes(id) && !PAID_ONLY_GEMINI4_MODELS.has(id)) {
+        pushCandidate(id);
+        extraAdded += 1;
+        if (extraAdded >= 2) break;
+      }
+    }
+    const candidatesToTest = probeCandidates.slice(0, 4);
+
+    const testedModels = [];
+    let verifiedWinner = null;
+    for (const cand of candidatesToTest) {
+      const t0 = Date.now();
+      try {
+        const probeResp = await fetchWithRetry(
+          `${effectiveBaseUrl}/models/${encodeURIComponent(cand)}:generateContent`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey
+            },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: "Reply OK" }] }],
+              generationConfig: buildGeminiGenerationConfig(cand, {
+                temperature: 0,
+                expectJson: false,
+                thinkingLevel: "LOW",
+                maxOutputTokens: 128
+              })
+            })
+          },
+          { maxAttempts: 1, timeoutMs: 12_000 }
+        );
+        const latencyMs = Math.max(1, Date.now() - t0);
+        const rawText = await probeResp.text();
+
+        if (probeResp.status === 401 || /API_KEY_INVALID|API key not valid/i.test(rawText)) {
+          throw createHttpError(`Gemini Key 无效 (HTTP ${probeResp.status})`, probeResp.status);
+        }
+
+        if (probeResp.ok) {
+          let parsed = null;
+          try {
+            parsed = JSON.parse(rawText);
+          } catch {
+            parsed = null;
+          }
+          const cand0 = parsed?.candidates?.[0];
+          const replyText = extractGeminiResponseText(parsed).trim();
+          if (cand0 && (replyText.length > 0 || cand0.finishReason === "STOP")) {
+            testedModels.push({ id: cand, ok: true, status: probeResp.status, latencyMs });
+            verifiedWinner = { id: cand, latencyMs };
+            break;
+          }
+          testedModels.push({
+            id: cand,
+            ok: false,
+            status: probeResp.status,
+            latencyMs,
+            error: "响应未包含有效候选输出"
+          });
+        } else {
+          testedModels.push({
+            id: cand,
+            ok: false,
+            status: probeResp.status,
+            latencyMs,
+            error: rawText.slice(0, 140)
+          });
+        }
+      } catch (err) {
+        if (err.status === 401 || /Key 无效/i.test(err.message)) throw err;
+        testedModels.push({
+          id: cand,
+          ok: false,
+          status: err.status || 0,
+          latencyMs: Math.max(1, Date.now() - t0),
+          error: err.message
+        });
+      }
     }
 
-    const modelOptions =
-      uniqueGenIds.length > 0
-        ? uniqueGenIds.slice(0, 25).map((id) => ({
-            id,
-            label: id === recommended ? `${id}（自动推荐）` : id
-          }))
-        : preset.fallbackModels;
+    let recommended = verifiedWinner?.id || "";
+    if (!recommended) {
+      for (const candidate of preset.recommendedGenOrder) {
+        if (uniqueGenIds.includes(candidate)) {
+          recommended = candidate;
+          break;
+        }
+      }
+    }
+    if (!recommended) {
+      recommended = uniqueGenIds[0] || preset.defaultGenModel;
+    }
+
+    const failedMap = new Map(testedModels.filter((t) => !t.ok).map((t) => [t.id, t]));
+    const orderedIds = [recommended];
+    if (!orderedIds.includes("gemini-4-hydrogen")) {
+      orderedIds.push("gemini-4-hydrogen");
+    }
+    for (const id of uniqueGenIds) {
+      if (!orderedIds.includes(id)) orderedIds.push(id);
+    }
+    for (const fb of preset.fallbackModels) {
+      if (!orderedIds.includes(fb.id) && uniqueGenIds.length === 0) {
+        orderedIds.push(fb.id);
+      }
+    }
+
+    const modelOptions = orderedIds.slice(0, 25).map((id) => {
+      if (id === recommended) {
+        return {
+          id,
+          label: verifiedWinner ? `${id}（实测可用 · 推荐）` : `${id}（推荐）`
+        };
+      }
+      const failed = failedMap.get(id);
+      if (failed) {
+        const tag = failed.status ? `HTTP ${failed.status}` : "超时/异常";
+        return { id, label: `${id}（暂不可用 ${tag}）` };
+      }
+      return { id, label: id };
+    });
+
+    const g4Probe = testedModels.find((t) => t.id === "gemini-4-hydrogen");
+    let message = `✓ Key 有效，已匹配 ${recommended}（实时探测暂受限，可直接重试）`;
+    if (verifiedWinner?.id === "gemini-4-hydrogen") {
+      message = `✓ Gemini 4 Hydrogen 实测可用 (${verifiedWinner.latencyMs}ms)`;
+    } else if (verifiedWinner && g4Probe && !g4Probe.ok) {
+      const tag = g4Probe.status ? `HTTP ${g4Probe.status}` : "不可用";
+      message = `✓ 已实测优选 ${recommended} (${verifiedWinner.latencyMs}ms)（Gemini 4 暂不可用 ${tag}，已自动回退）`;
+    } else if (verifiedWinner) {
+      message = `✓ 已实测优选 ${recommended} (${verifiedWinner.latencyMs}ms)`;
+    }
 
     return {
       ok: true,
       hasDecisionModel: hasDecision,
+      verifiedLive: Boolean(verifiedWinner),
+      testedModels,
       models: modelOptions,
       recommendedModel: recommended,
-      message: `✓ Gemini Key 有效！已自动推荐目录规划模型：${recommended}；批量分类将使用 gemini-decision-1（每日免费 10,000 次）。`
+      message
     };
   }
 
@@ -580,10 +769,11 @@ export async function callGenerativePrompt(
         },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: {
+          generationConfig: buildGeminiGenerationConfig(effectiveModel, {
             temperature: 0.15,
-            responseMimeType: "application/json"
-          }
+            expectJson: true,
+            thinkingLevel: "LOW"
+          })
         })
       },
       { maxAttempts: 4, timeoutMs: 90_000, signal }
@@ -593,7 +783,7 @@ export async function callGenerativePrompt(
       throw createHttpError(`Gemini (${effectiveModel}) 请求失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`, resp.status);
     }
     const data = JSON.parse(raw);
-    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    const text = extractGeminiResponseText(data);
     const tokens = Number(data?.usageMetadata?.promptTokenCount || 0);
     return { text, inputTokens: tokens };
   }
@@ -721,10 +911,11 @@ export async function callGenerativeChat(
         role: m.role === "assistant" ? "model" : "user",
         parts: [{ text: m.content }]
       })),
-      generationConfig: {
+      generationConfig: buildGeminiGenerationConfig(effectiveModel, {
         temperature: 0.3,
-        ...(expectJson ? { responseMimeType: "application/json" } : {})
-      }
+        expectJson,
+        thinkingLevel: "MEDIUM"
+      })
     };
     if (systemText) {
       payload.systemInstruction = { parts: [{ text: systemText }] };
@@ -747,7 +938,7 @@ export async function callGenerativeChat(
       throw createHttpError(`Gemini (${effectiveModel}) 多轮对话失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`, resp.status);
     }
     const data = JSON.parse(raw);
-    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    const text = extractGeminiResponseText(data);
     const tokens = Number(data?.usageMetadata?.promptTokenCount || 0);
     return { text, inputTokens: tokens };
   }

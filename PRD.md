@@ -1,6 +1,6 @@
 # webss — 产品需求文档（PRD）
 
-> **版本**：v2.3（已完成全量工程化加固 + macOS 灵动岛双模工作台 + 真实决策驱动 3D 分拣台 + 生产打包）  
+> **版本**：v2.4（极简 4 步导引流程 + 原生浅色默认/深色双模灵动岛工作台 + Gemini 4 Hydrogen 实测优选）  
 > **定位**：面向重度浏览器用户的 Chrome Manifest V3 AI 标签页整理扩展（零后端、零误删、多模型/本地 Codex 混合架构）  
 > **目标仓库**：`muskioioioioioio/webss`（项目名：`webss`）
 
@@ -58,7 +58,7 @@
 
 ---
 
-## 4. 已实现功能清单（v2.3 基线）
+## 4. 已实现功能清单（v2.4 基线）
 
 ### 4.1 扫描与去重引擎 (`js/scanner.js`)
 - 全窗口采集：`chrome.tabs.query({})` + `chrome.tabGroups.query({})`，保留窗口编号、休眠状态、固定状态、原有分组名与当前浏览器来源标签；使用 `sanitizeFavIconUrl` 过滤内部/非安全图标 URL。
@@ -70,16 +70,17 @@
 - 单次请求共享 `input`（只计 1 次输入 token，输出恒为 0 token），并行评估 `category (choice)`、`keep_value (score)`、`is_useful (noul)`；二级拆分阶段采用轻量单问 `subcategory (choice)`。
 - 工程健壮性：使用 `AbortSignal.any([signal, AbortSignal.timeout(45_000)])` 区分用户主动取消与可重试超时；`429 / 5xx` 遵循 `Retry-After` 指数退避重试；`400` 安全过滤拦截优雅降级归入「待人工确认 / 其他」。
 
-### 4.3 多模型引擎、弹性重试与按需域名权限 (`js/llm-providers.js`, `manifest.json`)
+### 4.3 多模型引擎、Gemini 4 实测优选与按需域名权限 (`js/llm-providers.js`, `manifest.json`)
 - **API Key 前缀自动识别**：`AIza` → Google Gemini；`sk-or-v1-` → OpenRouter；`gsk_` → Groq；`sk-` → DeepSeek（可切换硅基流动/自定义）。
+- **Gemini 4 Hydrogen 默认优先 + 真实可用性探测**：默认推荐 `gemini-4-hydrogen`（自动适配 `thinkingConfig.thinkingLevel`，移除不兼容的 `temperature`/`topP`/`topK`），点击「实测并优选」会按候选顺序发送真实 `generateContent` 探针，401 快速失败、配额/权限不足自动顺延到首个实测可用的免费模型。
 - **统一重试与超时 (`fetchWithRetry`)**：模型探测、对话与批量分类请求均具备 45s 超时、遵循 `Retry-After` 的 `429/5xx` 退避重试，以及 `401/403` 快速失败保护。
 - **按需权限 (`optional_host_permissions`)**：使用非本机 `custom_openai` 地址时，在用户手势同步触发阶段按需请求对应 Origin 访问权限，避免上架过度索权。
 
 ### 4.4 本地 Codex CLI 只读安全桥接 (`local-codex-bridge/`)
 - 零依赖 Node.js HTTP 服务，仅监听 `127.0.0.1:18765`，严格放行 `chrome-extension://` Origin 拒绝外部跨域（403），`OPTIONS` 204 返回空响应体并携带 `Vary: Origin`，支持 3s `SIGKILL` 兜底回收与 `SIGINT/SIGTERM` 优雅关闭。
 
-### 4.5 灵动岛双模工作台与真实 Bento 智能分拣台 (`dashboard.html`, `styles.css`, `js/app.js`, `js/sorting-stage.js`)
-- 顶部 macOS 风格灵动岛控制台收纳所有核心面板，支持 `⌘/Ctrl+K`、`1-7`、`Esc`、`/` 快捷键；遵循系统深浅色偏好并与 `<meta name="color-scheme">` 联动；采用原生模态 `<dialog id="confirmDialog">` 替代阻塞式原生 `confirm`。
+### 4.5 极简 4 步导引与浅色默认/深色双模灵动岛工作台 (`dashboard.html`, `styles.css`, `js/app.js`, `js/sorting-stage.js`)
+- 顶部 macOS 风格灵动岛按 `1 收集 → 2 引擎 → 3 分类 → 4 保存` 组织主流程，支持 `⌘/Ctrl+K`、`1-7`、`Esc`、`/` 快捷键；**默认清晰浅色外观**（#FFFFFF / #F5F5F7 / #1D1D1F），灵动岛与 Toast 均支持浅/深双模零毛玻璃糊感，右上角固定显式深浅色切换按钮；首次进入展示 4 步导引卡、有数据时自动渲染下一步行动条并收纳次级选项到 `<details>` 折叠区；采用原生模态 `<dialog id="confirmDialog">` 替代阻塞式原生 `confirm`。
 - 列表与 3D Bento 分拣双视图共享状态与来源筛选：智能分拣台严格消费真实 AI 决策（`ingestRealDecision` 实时飞入、已归类集合回放、任意坞站检视器重分配与阈值联动），绝不截断分类或伪造模拟数据。
 - 目录编辑器草稿隔离保存，批量操作防抖落盘并于 `pagehide` 自动刷新保存；严格使用 DOM API 与 `replaceChildren`，全量消除 `innerHTML` 与开发期遗留文件。
 
@@ -87,17 +88,18 @@
 - `resolveEffectiveCategoryKey` 保障历史/已删分类数据零静默丢失；`optSkipTemp` 可选过滤低价值临时页面；`closeDuplicateTabs` 基于实时标签页状态跳过后置固定页并绝不关闭任何 URL 的最后一个存活主页面。
 
 ### 4.7 多格式测试与零依赖发布打包 (`tests/`, `scripts/package.mjs`)
-- `node scripts/package.mjs` 运行全量测试，校验 MV3 清单、版本号、描述长度、PNG 图标像素尺寸、CSP 合规及零 `dev/` 残留后，输出仅包含运行时必需文件的 `dist/webss-v2.3.0.zip`。
+- `node scripts/package.mjs` 运行全量测试，校验 MV3 清单、版本号、描述长度、PNG 图标像素尺寸、CSP 合规及零 `dev/` 残留后，输出仅包含运行时必需文件的 `dist/webss-v2.4.0.zip`。
 
 ---
 
 ## 5. 后续扩展优化路线图
 
-### P0（已完成 ✅ — v2.1 – v2.3）
+### P0（已完成 ✅ — v2.1 – v2.4）
 - [x] **大分类一键自动拆分二级子目录（Hierarchical Split）**
 - [x] **多浏览器 / 多 Chrome Profile 合并导入**
 - [x] **AI 分类架构师多轮对话调整目录 + 决策模型使用场景/分类法指南**
 - [x] **v2.3 生产级重构与真实端到端全流程验证（移除全部开发残留与模拟数据、灵动岛 + 真实 Bento 分拣台、统一超时重试、安全关闭重复页、纯净 ZIP 发布脚本）**
+- [x] **v2.4 极简 4 步交互降噪 + 原生浅色默认/深色双模控制台 + Gemini 4 Hydrogen 实测优选**
 
 ### P1（分类准确率增强）
 1. **模糊标题正文摘要抓取（可选权限）**
