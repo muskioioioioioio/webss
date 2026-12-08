@@ -329,6 +329,10 @@
 
         <!-- 第 4 步：智能分类执行与参数 -->
         <section id="classifyPanel" class="island-panel hidden" data-panel="classify">
+          <div id="classifyDriftHint" class="classify-drift-banner hidden">
+            目录或规则已更新，建议点击「按新目录重分」或「仅重验待确认」刷新归类结果
+          </div>
+
           <div class="island-progress-block">
             <div class="progress-meta">
               <span id="progressText">等待收集标签页</span>
@@ -364,11 +368,17 @@
             </div>
           </div>
 
+          <label class="checkbox-label classify-preserve-opt">
+            <input type="checkbox" id="optPreserveManual" checked />
+            <span>重新分拣时保留我手动归类的网页</span>
+          </label>
+
           <div class="island-divider"></div>
 
           <div class="action-row action-row-spread">
             <div class="action-row">
               <button type="button" id="startClassifyBtn" class="btn btn-island-primary" disabled>开始分类</button>
+              <button type="button" id="reverifyReviewBtn" class="btn btn-island-ghost btn-sm" disabled>仅重验待确认</button>
               <button type="button" id="pauseClassifyBtn" class="btn btn-island-warning hidden">暂停</button>
               <button type="button" id="reclassifyAllBtn" class="btn btn-island-ghost btn-sm" disabled>清空重跑</button>
             </div>
@@ -378,7 +388,7 @@
           </div>
 
           <div class="panel-step-footer">
-            <span class="micro-hint">分类时自动切换到分拣视图播放实时飞入动效</span>
+            <span class="micro-hint">分类与重验时自动停留在分拣舞台实时飞入，支持多次重新验证</span>
             <button type="button" id="classifyNextStepBtn" class="btn btn-island-primary btn-sm">下一步：5. 保存结果 →</button>
           </div>
         </section>
@@ -448,17 +458,52 @@
           </div>
         </section>
 
-        <!-- 辅助工具：分类目录编辑器 -->
+        <!-- 辅助工具：自定义标签式分类目录编辑器 -->
         <section id="categoriesEditorSection" class="island-panel hidden" data-panel="categories">
           <div class="panel-row-head">
-            <span class="micro-hint">共 <strong id="catCountBadge">10</strong> 个一级分类</span>
+            <div class="cat-editor-meta">
+              <span class="micro-hint">共 <strong id="catCountBadge">10</strong> 个标签分类</span>
+              <span id="catUnsavedBadge" class="mac-pill is-amber hidden">有未保存修改</span>
+            </div>
             <div class="btn-inline-group">
-              <button type="button" id="catsToArchitectBtn" class="btn btn-island-ghost btn-sm">用架构师优化</button>
-              <button type="button" id="addCategoryBtn" class="btn btn-island-ghost btn-sm">+ 新增分类</button>
+              <button type="button" id="catsToArchitectBtn" class="btn btn-island-ghost btn-sm">架构师优化</button>
               <button type="button" id="resetCategoriesBtn" class="btn btn-island-ghost btn-sm">恢复默认</button>
-              <button type="button" id="saveCategoriesBtn" class="btn btn-island-primary btn-sm">保存目录</button>
+              <button type="button" id="saveCategoriesBtn" class="btn btn-island-ghost btn-sm">保存目录</button>
+              <button type="button" id="saveAndReverifyCatsBtn" class="btn btn-island-primary btn-sm hidden">保存并重验</button>
             </div>
           </div>
+
+          <form id="newCategoryForm" class="cat-composer">
+            <div class="cat-composer-top">
+              <span class="cat-composer-heading">快速新增自定义标签</span>
+              <div id="newCatSwatches" class="cat-swatch-row" role="radiogroup" aria-label="新标签颜色"></div>
+            </div>
+            <div class="cat-composer-inputs">
+              <label for="newCatLabelInput" class="sr-only">自定义标签名</label>
+              <input
+                type="text"
+                id="newCatLabelInput"
+                class="cat-composer-label"
+                placeholder="标签短名（如 AI Agent / 前端）"
+                maxlength="24"
+                autocomplete="off"
+              />
+              <label for="newCatDescInput" class="sr-only">判断标准或关键词（可选）</label>
+              <input
+                type="text"
+                id="newCatDescInput"
+                class="cat-composer-desc"
+                placeholder="可选：典型域名/关键词或排除项（留空自动生成规则）"
+                autocomplete="off"
+              />
+              <button type="submit" id="addCategoryBtn" class="btn btn-island-primary btn-sm">+ 添加</button>
+            </div>
+            <div class="cat-quick-tags-wrap">
+              <span class="cat-quick-tags-label">常用细分标签</span>
+              <div id="catQuickTagChips" class="cat-quick-tags"></div>
+            </div>
+          </form>
+
           <div id="categoriesList" class="categories-editor-list"></div>
         </section>
       </div>

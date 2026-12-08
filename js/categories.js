@@ -1,77 +1,77 @@
 // 默认分类目录：key 必须满足 Gemini Decisions API 的 [A-Za-z0-9_-]+ 规范
 // 注意：gemini-decision-1 不会读取 key 名称本身，只读取 criteria 中的文字描述，
-// 因此每个分类都需要清晰、互不重叠的描述，并保留显式的 "other" 兜底类。
+// 因此每个分类保持精简标签式命名，并在 description 中写清域名锚点、主题关键词与排除边界。
 
 export const DEFAULT_CATEGORIES = [
   {
     key: "ai_llm",
-    label: "AI 与大模型",
+    label: "AI 大模型",
     color: "purple",
     description:
-      "人工智能、大语言模型（ChatGPT、Gemini、Claude、DeepSeek）、AI Agent、提示词、模型 API、AI 绘画/视频工具、AI 论文与开源项目。"
+      "ChatGPT、Gemini、Claude、DeepSeek、AI Agent、提示词、RAG、模型 API、AI 生图/视频工具与大模型开源项目（不含纯通用软件教程）。"
   },
   {
     key: "dev_code",
-    label: "编程与开发技术",
+    label: "编程开发",
     color: "blue",
     description:
-      "软件开发、编程语言、GitHub/GitLab 仓库、技术文档、API 手册、云计算、服务器运维、前端/后端框架、数据库、StackOverflow 与技术博客。"
+      "编程语言、GitHub/GitLab 仓库、官方技术文档、API 手册、前后端框架、云计算部署、运维监控与技术排错博客（不含纯大模型对话产品）。"
   },
   {
     key: "work_productivity",
-    label: "办公协作与效率工具",
+    label: "效率工具",
     color: "cyan",
     description:
-      "在线文档、飞书/钉钉/Notion/Google Docs、项目管理、邮件、日历、流程图、笔记软件、浏览器工具、在线转换器与日常效率 SaaS。"
+      "飞书/钉钉/Notion/Google Docs 在线文档、项目管理、邮箱日历、笔记软件、思维导图、在线格式转换器与日常效率 SaaS。"
   },
   {
     key: "design_media",
-    label: "设计、素材与创意",
+    label: "设计素材",
     color: "pink",
     description:
-      "UI/UX 设计、Figma、字体、图标、配色、图库、剪辑素材、原型参考、设计灵感网站与视觉创意作品。"
+      "UI/UX 灵感、Figma 模板、字体图标、配色板、免版权图库、音视频剪辑素材、原型设计与视觉创意作品集。"
   },
   {
     key: "learning_research",
-    label: "学习资料与深度阅读",
+    label: "深度学习",
     color: "green",
     description:
-      "在线课程、教程、电子书、学术论文、行业报告、知识库、百科、深度长文、方法论与技能学习内容。"
+      "系统在线课程、系列教程、电子书、arXiv 学术论文、行业研究报告、百科知识库与深度长文解析。"
   },
   {
     key: "news_social",
-    label: "资讯、社区与讨论",
+    label: "资讯社区",
     color: "yellow",
     description:
-      "科技新闻、行业动态、Twitter/X、Reddit、知乎、即刻、微信公众号文章、论坛讨论贴与热点资讯。"
+      "科技新闻、行业动态、Twitter/X、Reddit、知乎、即刻、微信公众号文章、论坛讨论帖与热点快讯。"
   },
   {
     key: "video_entertainment",
-    label: "视频、影音与娱乐",
+    label: "影音娱乐",
     color: "red",
     description:
-      "YouTube、Bilibili、播客、音乐、影视剧、游戏攻略、直播、娱乐休闲类网页。"
+      "YouTube、Bilibili、播客、音乐流媒体、影视剧、游戏攻略、直播与日常休闲娱乐网页。"
   },
   {
     key: "finance_business",
-    label: "商业、金融与理财",
+    label: "商业金融",
     color: "orange",
     description:
-      "股票基金、加密货币、宏观经济、财报分析、商业模式、营销增长、跨境电商、创业与副业变现资料。"
+      "股票基金、宏观经济、财报分析、加密货币、商业模式、营销增长、独立开发变现、跨境电商与创业资讯。"
   },
   {
     key: "shopping_life",
-    label: "购物、消费与生活服务",
+    label: "生活消费",
     color: "grey",
     description:
-      "淘宝、京东、亚马逊、商品比价、数码评测、旅行攻略、地图、机酒预订、租房、健康医疗与本地生活服务。"
+      "电商商品对比、数码评测、旅行攻略、地图导航、机酒预订、租房购房、健康医疗与本地生活服务。"
   },
   {
     key: "other",
-    label: "其他 / 暂未归类",
+    label: "其他",
     color: "grey",
     description:
-      "无法归入以上任何明确主题的网页，或标题与网址信息过于模糊、通用首页、杂项页面。"
+      "无法归入以上任何明确标签的网页，或标题与网址信息过于模糊、通用首页及空白杂项页面。"
   }
 ];
 
@@ -85,6 +85,81 @@ export const TAB_GROUP_COLORS = [
   "pink",
   "red",
   "grey"
+];
+
+export const TAB_GROUP_COLOR_META = {
+  blue:   { id: "blue",   name: "蓝色", hex: "#007AFF" },
+  purple: { id: "purple", name: "紫色", hex: "#9333EA" },
+  cyan:   { id: "cyan",   name: "青色", hex: "#0284C7" },
+  green:  { id: "green",  name: "绿色", hex: "#16A34A" },
+  yellow: { id: "yellow", name: "黄色", hex: "#CA8A04" },
+  orange: { id: "orange", name: "橙色", hex: "#D97706" },
+  pink:   { id: "pink",   name: "粉色", hex: "#E11D48" },
+  red:    { id: "red",    name: "红色", hex: "#DC2626" },
+  grey:   { id: "grey",   name: "灰色", hex: "#71717A" }
+};
+
+export const CUSTOM_TAG_PRESETS = [
+  {
+    key: "ai_agent",
+    label: "AI Agent",
+    color: "purple",
+    description: "Agent 框架、MCP、工具调用、LangGraph、工作流编排与智能体实践。"
+  },
+  {
+    key: "frontend_dev",
+    label: "前端工程",
+    color: "blue",
+    description: "React、Vue、TypeScript、CSS、Vite、浏览器 Web API 与前端架构实践。"
+  },
+  {
+    key: "backend_arch",
+    label: "后端架构",
+    color: "cyan",
+    description: "Go/Rust/Java/Python 服务端、数据库、分布式系统、API 网关与高性能架构。"
+  },
+  {
+    key: "cloud_devops",
+    label: "云原生",
+    color: "orange",
+    description: "Docker、Kubernetes、Cloudflare、Vercel、AWS/GCP、CI/CD 与服务器运维。"
+  },
+  {
+    key: "oss_repos",
+    label: "开源项目",
+    color: "green",
+    description: "GitHub/GitLab 开源仓库主页、Release 发布页、CLI 工具与组件库项目。"
+  },
+  {
+    key: "ui_inspiration",
+    label: "UI 灵感",
+    color: "pink",
+    description: "网页视觉参考、Figma 组件库、排版配色方案、动效案例与优秀落地页。"
+  },
+  {
+    key: "papers_reports",
+    label: "论文研报",
+    color: "green",
+    description: "arXiv 预印本、学术论文 PDF、行业白皮书、统计数据与权威研究报告。"
+  },
+  {
+    key: "indie_maker",
+    label: "独立开发",
+    color: "yellow",
+    description: "SaaS 出海、ProductHunt、定价增长、SEO 流量与个人产品变现经验。"
+  },
+  {
+    key: "investing",
+    label: "投资理财",
+    color: "red",
+    description: "美股港股行情、指数基金、公司财报、资产配置与金融财经资讯。"
+  },
+  {
+    key: "productivity_saas",
+    label: "在线工具",
+    color: "cyan",
+    description: "可直接在浏览器使用的转换器、正则调试、图表绘制、文档与实用工具站。"
+  }
 ];
 
 export const SUBCATEGORY_SPLIT_RECOMMENDED_THRESHOLD = 50;
@@ -132,7 +207,7 @@ export function normalizeSubcategories(subcategories, parentLabel = "") {
   if (!seen.has("other")) {
     result.push({
       key: "other",
-      label: "其他 / 综合",
+      label: "其他",
       description: `属于${parentLabel || "该大类"}但无法明确归入以上细分方向的网页。`
     });
   }
@@ -193,14 +268,39 @@ export function normalizeCategories(categories) {
   if (!seen.has("other")) {
     result.push({
       key: "other",
-      label: "其他 / 暂未归类",
+      label: "其他",
       color: "grey",
-      description: "无法归入以上任何明确主题的网页，或信息过于模糊、通用页面。",
+      description: "无法归入以上任何明确标签的网页，或信息过于模糊、通用页面。",
       children: []
     });
   }
 
   return result;
+}
+
+/**
+ * 计算分类目录的结构指纹（key + label + description + children）：
+ * 当用户新增、删除、改名或修改判断标准时指纹必然变化，用于提醒用户可按新目录重验分拣。
+ */
+export function computeCategoriesFingerprint(categories) {
+  const normalized = normalizeCategories(Array.isArray(categories) ? categories : []);
+  const canonical = normalized.map((c) => ({
+    key: c.key,
+    label: c.label,
+    description: c.description,
+    children: (c.children || []).map((s) => ({
+      key: s.key,
+      label: s.label,
+      description: s.description
+    }))
+  }));
+  const raw = JSON.stringify(canonical);
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `cfp_${(hash >>> 0).toString(16)}`;
 }
 
 /**

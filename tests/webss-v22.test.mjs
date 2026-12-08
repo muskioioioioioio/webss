@@ -38,7 +38,9 @@ test("preset methodologies, naming styles, prompt capsules, and decision model g
     }
   }
 
-  assert.equal(NAMING_STYLES.length, 4);
+  assert.equal(NAMING_STYLES.length, 5);
+  assert.equal(NAMING_STYLES[0].id, "tag_concise");
+  assert.equal(getNamingStyleById("numbered_emoji").id, "numbered_emoji");
   assert.equal(ARCHITECT_PROMPT_PRESETS.length, 6);
   assert.equal(DECISION_MODEL_GUIDE.scenarios.length, 4);
   assert.equal(DECISION_MODEL_GUIDE.goldenRules.length, 5);
@@ -193,7 +195,7 @@ test("diffCategories accurately identifies added, modified, removed, and unchang
 
 test("v2.3 manifest version and system prompt guide integrity", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
-  assert.equal(manifest.version, "2.5.0");
+  assert.equal(manifest.version, "2.6.0");
 
   const snap = buildArchitectContextSnapshot([], normalizeCategories(DEFAULT_CATEGORIES));
   const sys = buildArchitectSystemPrompt(snap);

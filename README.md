@@ -11,7 +11,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Chrome-Manifest%20V3-4f8cff?style=flat-square" alt="Chrome Manifest V3" />
-  <img src="https://img.shields.io/badge/Version-2.5.0-22c55e?style=flat-square" alt="Version 2.5.0" />
+  <img src="https://img.shields.io/badge/Version-2.6.0-22c55e?style=flat-square" alt="Version 2.6.0" />
   <img src="https://img.shields.io/badge/Zero%20Build-Vanilla%20ESM-a855f7?style=flat-square" alt="Zero Build Vanilla ESM" />
   <img src="https://img.shields.io/badge/License-MIT-94a3b8?style=flat-square" alt="MIT License" />
 </p>
@@ -50,19 +50,19 @@
    └─ 自动识别 API Key 前缀并按顺序实测模型可用性，不可用时自动顺延
          │
          ▼
-3. 信息架构师定制目录（支持多轮对话与 Diff 撤回）
-   ├─ 可直接套用内置 6 套分类模板（综合全景 / PARA / GTD / 研发技术 / 内容创作 / 学术研究）与 4 种命名格式
+3. 信息架构师 & 自定义标签目录（精简标签 · 高度可定制）
+   ├─ 默认采用 2–5 字精简标签命名规范（支持 5 种命名格式 + 6 套分类模板：综合全景 / PARA / GTD / 研发技术 / 内容创作 / 学术研究）
    ├─ 多轮对话调整互斥目录与分类判断标准（Criteria），预览「新增 / 修改 / 移除」Diff 后手动确认应用（支持撤回）
-   └─ 也可在隔离草稿的目录编辑器中手动增删改（保存前不误改现行目录），或复制提示词到网页版 Gemini 讨论后导入
+   └─ 全新可视化目录编辑器：快速新增栏 + 9 色可视化色板 + 10 个常用细分标签一键添加 + 排序/字数提醒，支持「保存并立即重分」
          │
          ▼
-4. 批量分类、3D Bento 分拣舞台与二次细分
+4. 批量分类、无限次重新验证 & 3D Bento 分拣舞台
    ├─ 首选 Google Gemini Decisions API (gemini-decision-1)：单次共享输入、输出 0 Token，并行评估 3 项：
    │    ├─ category (choice)：主题分类 + 校准概率 + confidence + Top-2 候选
    │    ├─ keep_value (score)：0~3 长期收藏价值评分（临时页 / 短期参考 / 值得收藏 / 核心资产）
    │    └─ is_useful (noul)：是否为实质网页内容（识别空白页、登录/OAuth 回调页、404/500 报错页）
-   ├─ 默认直接在 3D Bento 分拣视图实时流式观看 AI 分类飞入全部分类坞站，点击任意坞站或「查看待确认」原位打开检视器跨分类调整
-   └─ 单个一级分类超过 50 条（≥ 6 条可手动触发）时，一键拆分 4~8 个二级子目录并仅重跑该大类
+   ├─ 支持任意多次重新验证分拣（全量按新目录重分 / 仅重验待确认 / 单组「重验本组」/ 单条「重验」），默认保护手动调整结果
+   └─ 默认直接在 3D Bento 分拣视图实时流式观看 AI 分类飞入全部分类坞站；单类超过 50 条（≥ 6 条可手动触发）一键拆分 4~8 个二级子目录
          │
          ▼
 5. 复核预览与一键输出
@@ -75,18 +75,18 @@
 
 ---
 
-## 已实现功能清单（v2.5.0）
+## 已实现功能清单（v2.6.0）
 
 | 模块 | 核心实现能力 | 对应文件 |
 |---|---|---|
-| **5 步连贯控制台 + 三主题可拖动灵动岛** | 顶部 macOS 风格灵动岛按 `1 收集 → 2 引擎 → 3 架构师 → 4 分类 → 5 保存` + `视图` / `目录` 组织，支持 `⌘/Ctrl+K`、`1-7`、`Esc`、`/` 快捷键与按住把手/顶栏自由拖动（自动夹紧、`chrome.storage.local` 位置记忆、`归位`/双击顶部居中）；原生 **浅色 / 黑岛（浅底黑曜石岛）/ 深色** 三主题切换；每步配状态脚标、下一步直达按钮与原生 `<dialog>` 二次确认。 | [`dashboard.html`](dashboard.html) [`styles.css`](styles.css) [`js/app.js`](js/app.js) |
-| **默认 3D Bento 实时智能分拣台** | 打开扩展默认进入分拣舞台，开始分类、查看待确认或切换一级分类均保持在分拣模式并原位打开检视器；100% 由真实 AI 决策驱动，展示全部真实分类坞站 + `待人工确认`，支持流式飞入、发牌式重分配动画、子目录拆分直达与置信度阈值联动。 | [`js/sorting-stage.js`](js/sorting-stage.js) |
-| **全窗口只读扫描与去重** | 采集全部 Chrome 窗口标签页与原有分组；剥离各类营销跟踪参数做 URL 规范化；安全过滤内部协议 favicon；重复副本自动继承主记录分类。 | [`js/scanner.js`](js/scanner.js) |
-| **多浏览器 / 多 Profile 合并导入** | 一次性选择或拖拽多份 JSON 备份与标准 Netscape 书签 HTML；跨来源去重（同 URL 优先保留本机实时标签页）；支持按来源筛选、原生弹窗确认按来源移除，以及可选复用兼容的已有分类。 | [`js/importer.js`](js/importer.js) |
-| **信息架构师多轮定制与模板预设** | 注入域名分布、标题样本、现行目录及「待人工确认」低置信度样本；内置 6 套分类模板、4 种命名格式与分类原则实战指南；Diff 卡片精确渲染新增/调整/移除徽标，支持一键撤回。 | [`js/taxonomy-architect.js`](js/taxonomy-architect.js) |
-| **判别式决策与 Gemini 4 实测优选** | 对接 `gemini-decision-1` 与主流生成式模型；优先实测 `gemini-4-hydrogen` 等候选模型能否真实生成内容，不可用时自动顺延至首个实测可用的免费模型；内置 45s 超时、`Retry-After` 退避重试与 `401/403` 快速失败保护。 | [`js/decisions-api.js`](js/decisions-api.js) [`js/llm-providers.js`](js/llm-providers.js) |
-| **大分类二级子目录拆分与安全回写** | 单类超过 50 条自动提示拆分（≥ 6 条可手动触发）；统一通过 `resolveEffectiveCategoryKey` 防止旧目录 key 导出丢数据；支持输出条数实时预览、跳过临时页、三层 Chrome 书签与 Tab Groups，以及基于真实存活状态的安全关闭重复页。 | [`js/categories.js`](js/categories.js) [`js/organizer.js`](js/organizer.js) |
-| **本地 Codex CLI 只读桥接与打包** | 零依赖 Node.js 本地服务（仅监听 `127.0.0.1:18765`、空体 204、优雅停机）；提供零依赖发布打包脚本 `scripts/package.mjs`，一键运行全量单测并校验 MV3 清单、图标与 CSP 后输出纯净的 `dist/webss-v2.5.0.zip`。 | [`local-codex-bridge/`](local-codex-bridge/) [`scripts/package.mjs`](scripts/package.mjs) |
+| **5 步连贯控制台 + 三主题可拖动灵动岛** | 顶部 macOS 风格灵动岛按 `1 收集 → 2 引擎 → 3 架构师 → 4 分类 → 5 保存` + `视图` / `目录` 组织，支持 `⌘/Ctrl+K`、`1-7`、`Esc`、`/` 快捷键与按住把手/顶栏自由拖动（自动夹紧、`chrome.storage.local` 位置记忆、`归位`/双击顶部居中）；原生 **浅色 / 黑岛（浅底黑曜石岛）/ 深色** 三主题切换；目录改动自动触发漂移检测引导重分。 | [`dashboard.html`](dashboard.html) [`styles.css`](styles.css) [`js/app.js`](js/app.js) |
+| **无限次定向重验 + 默认 3D Bento 分拣舞台** | 支持 **全量重分 / 按新目录重分 / 仅重验待确认 / 检视器「重验本组」/ 单页「重验」** 无限次重新验证，可选「重分时保留我手动调整过的标签页」；100% 由真实 AI 决策驱动，展示全部真实分类坞站 + `待人工确认`，支持流式飞入、重分配动画与子目录拆分直达。 | [`js/sorting-stage.js`](js/sorting-stage.js) [`js/app.js`](js/app.js) |
+| **精简标签命名 & 自定义可视化目录编辑器** | 默认 2–5 字精准标签命名（如 `AI 大模型`、`编程开发`、`效率工具`），拒绝冗长泛化大类名；目录编辑器提供快速自定义表单（IME 安全回车）、9 色可视化圆点选色板、10 个细分标签一键添加芯片、排序按钮与「保存并立即重分」。 | [`js/categories.js`](js/categories.js) [`js/taxonomy-architect.js`](js/taxonomy-architect.js) |
+| **全窗口只读扫描与多浏览器合并导入** | 采集全部 Chrome 窗口标签页与原有分组；剥离各类营销跟踪参数去重；支持一次导入多份 JSON 备份与标准书签 HTML，跨来源去重与来源筛选。 | [`js/scanner.js`](js/scanner.js) [`js/importer.js`](js/importer.js) |
+| **信息架构师多轮定制与模板预设** | 注入域名分布、标题样本、现行目录及「待人工确认」样本；内置 6 套分类模板、5 种命名格式（默认极简标签）与分类原则指南；Diff 卡片精确渲染新增/调整/移除徽标，支持一键撤回。 | [`js/taxonomy-architect.js`](js/taxonomy-architect.js) |
+| **判别式决策与 Gemini 4 实测优选** | 对接 `gemini-decision-1` 与主流生成式模型；优先实测 `gemini-4-hydrogen` 等候选模型能否真实生成内容，不可用时自动顺延；内置 45s 超时、`Retry-After` 退避重试与 `401/403` 快速失败保护。 | [`js/decisions-api.js`](js/decisions-api.js) [`js/llm-providers.js`](js/llm-providers.js) |
+| **大分类二级子目录拆分与安全回写** | 单类超过 50 条自动提示拆分（≥ 6 条可手动触发）；`resolveEffectiveCategoryKey` 防止旧目录 key 导出丢数据；支持输出条数实时预览、三层 Chrome 书签与 Tab Groups，以及基于存活状态的安全关闭重复页。 | [`js/categories.js`](js/categories.js) [`js/organizer.js`](js/organizer.js) |
+| **本地 Codex CLI 只读桥接与打包** | 零依赖 Node.js 本地服务（仅监听 `127.0.0.1:18765`、空体 204、优雅停机）；提供发布打包脚本 `scripts/package.mjs`，一键运行全量单测并校验 MV3 清单、图标与 CSP 后输出纯净的 `dist/webss-v2.6.0.zip`。 | [`local-codex-bridge/`](local-codex-bridge/) [`scripts/package.mjs`](scripts/package.mjs) |
 
 ---
 
@@ -114,7 +114,7 @@
 方式 A — 构建纯净发布包后解压加载（推荐）：
 ```bash
 node scripts/package.mjs
-# 生成纯净安装包 dist/webss-v2.5.0.zip，解压后在 chrome://extensions/ 加载即可
+# 生成纯净安装包 dist/webss-v2.6.0.zip，解压后在 chrome://extensions/ 加载即可
 ```
 
 方式 B — 直接克隆仓库开发加载：
@@ -160,7 +160,7 @@ node scripts/package.mjs
 
 ```text
 webss/
-├── manifest.json                 # Chrome Extension Manifest V3 清单 (v2.5.0)
+├── manifest.json                 # Chrome Extension Manifest V3 清单 (v2.6.0)
 ├── background.js                 # 扩展后台脚本：点击图标打开/聚焦工作台标签页
 ├── dashboard.html                # 全屏工作台页面（可拖动灵动岛 + 分拣/列表双视图 + 原生模态 <dialog>）
 ├── styles.css                    # 工作台样式表（浅色/黑岛/深色三主题 + Bento 分拣 + 灵动岛动效）
@@ -172,12 +172,12 @@ webss/
 ├── scripts/
 │   └── package.mjs               # 零依赖校验与纯净生产 ZIP 发布打包脚本
 ├── js/
-│   ├── app.js                    # 主控制器（状态管理、草稿隔离、并发调度、双向视图同步）
-│   ├── sorting-stage.js            # 实时 Bento 3D 分拣台与检视器（100% 真实决策驱动）
+│   ├── app.js                    # 主控制器（状态管理、草稿隔离、无限次重验、双向视图同步）
+│   ├── sorting-stage.js            # 实时 Bento 3D 分拣台与检视器（100% 真实决策驱动 + 定向重验）
 │   ├── scanner.js                # Chrome 全窗口标签页只读扫描、favicon 净化与 URL 规范化去重
 │   ├── importer.js               # 多浏览器 JSON / Netscape HTML 导入与跨源去重合并
-│   ├── categories.js             # 默认目录、一/二级子目录规范化与 resolveEffectiveCategoryKey
-│   ├── taxonomy-architect.js     # 多轮目录对话上下文构造、6 套分类模板、4 种命名格式与 Diff
+│   ├── categories.js             # 精简标签目录、9 色元数据、指纹漂移检测与回退保护
+│   ├── taxonomy-architect.js     # 多轮目录对话上下文构造、6 套分类模板、5 种命名格式与 Diff
 │   ├── decisions-api.js          # Google Gemini Decisions API 客户端（含超时与退避重试）
 │   ├── llm-providers.js          # 多服务商识别、模型探测、多轮对话与 fetchWithRetry
 │   └── organizer.js              # 三层 Chrome 书签/Tab Groups 回写、安全关闭重复页与导出
@@ -195,7 +195,7 @@ webss/
 
 ## 路线图（与 PRD.md 同步）
 
-- **已完成（v2.0 – v2.5）**
+- **已完成（v2.0 – v2.6）**
   - [x] Chrome 全窗口只读扫描、URL 去重、多模型接入与本地 Codex CLI 桥接
   - [x] 大分类一键拆分二级子目录 & 三层书签树输出
   - [x] 多浏览器 / 多 Chrome Profile 的 JSON 与书签 HTML 合并导入
@@ -203,6 +203,7 @@ webss/
   - [x] macOS 灵动岛重构、全量真实数据驱动 3D Bento 智能分拣台、按需权限与生产级 ZIP 发布打包
   - [x] 交互降噪与 Gemini 4 Hydrogen 实测优选
   - [x] 默认 3D Bento 分拣舞台、浅色/黑岛/深色三主题、5 步连贯流程与可拖动灵动岛
+  - [x] 无限次重新验证（目录漂移检测 / 仅重验待确认 / 单组「重验本组」/ 单条「重验」/ 保护手动调整）、2–5 字精简标签命名规范 & 自定义可视化目录编辑器（9 色选色板 + 细分标签芯片 + 保存即重分）
 - **规划中（尚未实现，详见 [`PRD.md`](PRD.md)）**
   - [ ] P1：针对「待人工确认」的已加载页面按需抓取摘要正文做二次判别
   - [ ] P1：结合低清页面截图辅助分类无意义标题页

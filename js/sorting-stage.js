@@ -91,6 +91,9 @@ export class SortingStage {
     this.onThresholdChange = options.onThresholdChange || (() => {});
     this.onOpenTab = options.onOpenTab || (() => {});
     this.onRequestClassify = options.onRequestClassify || (() => {});
+    this.onRequestReverify = options.onRequestReverify || (() => {});
+    this.onRequestReverifyDock = options.onRequestReverifyDock || (() => {});
+    this.onRequestReverifyTab = options.onRequestReverifyTab || (() => {});
     this.onRequestPause = options.onRequestPause || (() => {});
     this.onRequestScan = options.onRequestScan || (() => {});
     this.onRequestImport = options.onRequestImport || (() => {});
@@ -111,6 +114,7 @@ export class SortingStage {
     this.speed = 1;
     this.isLiveRunning = false;
     this.engineReady = false;
+    this.categoriesChanged = false;
     this.isReplaying = false;
     this.isBusy = false;
     this.activeFlights = 0;
@@ -171,7 +175,9 @@ export class SortingStage {
                   <button type="button" class="btn btn-primary-mono btn-sm hidden" data-sort-empty-scan>1. 扫描标签页</button>
                   <button type="button" class="btn btn-subtle btn-sm hidden" data-sort-empty-import>导入书签</button>
                   <button type="button" class="btn btn-subtle btn-sm hidden" data-sort-empty-engine>2. 配置 AI</button>
-                  <button type="button" class="btn btn-primary-mono btn-sm hidden" data-sort-complete-replay>回放分拣过程</button>
+                  <button type="button" class="btn btn-primary-mono btn-sm hidden" data-sort-complete-reverify>重新验证分拣</button>
+                  <button type="button" class="btn btn-subtle btn-sm hidden" data-sort-complete-reverify-review>仅重验待确认</button>
+                  <button type="button" class="btn btn-subtle btn-sm hidden" data-sort-complete-replay>回放动画</button>
                 </div>
               </div>
             </div>
@@ -180,6 +186,7 @@ export class SortingStage {
           <footer class="sort-control-pod">
             <div class="sort-pod-row">
               <button type="button" class="btn btn-primary-mono btn-sm" data-sort-act="toggle">开始分类</button>
+              <button type="button" class="btn btn-subtle btn-sm" data-sort-act="replay" title="从头回放本轮分拣入槽动画">回放</button>
               <button type="button" class="btn btn-subtle btn-sm" data-sort-act="step" title="分类完成后可单步回放动效">单步</button>
               <button type="button" class="btn btn-ghost btn-sm" data-sort-act="reset" title="重置分拣台到当前真实分类状态">复位</button>
             </div>
@@ -215,6 +222,7 @@ export class SortingStage {
             <span class="toolbar-count" data-sort-ins-count>0</span>
           </div>
           <div class="sort-sheet-head-actions">
+            <button type="button" class="btn btn-subtle btn-sm hidden" data-sort-ins-reverify title="用 AI 重新验证当前分组内的全部网页">重验本组</button>
             <button type="button" class="btn btn-subtle btn-sm hidden" data-sort-ins-split title="将该大类拆分为 4–8 个二级子目录">拆分二级目录</button>
             <button type="button" class="sort-sheet-close" data-sort-ins-close aria-label="关闭明细">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
@@ -238,6 +246,8 @@ export class SortingStage {
     this.completeBadgeEl = this.root.querySelector("[data-sort-complete-badge]");
     this.completeTitleEl = this.root.querySelector("[data-sort-complete-title]");
     this.completeSubEl = this.root.querySelector("[data-sort-complete-sub]");
+    this.completeReverifyBtn = this.root.querySelector("[data-sort-complete-reverify]");
+    this.completeReverifyReviewBtn = this.root.querySelector("[data-sort-complete-reverify-review]");
     this.completeReplayBtn = this.root.querySelector("[data-sort-complete-replay]");
     this.emptyScanBtn = this.root.querySelector("[data-sort-empty-scan]");
     this.emptyImportBtn = this.root.querySelector("[data-sort-empty-import]");
@@ -247,6 +257,7 @@ export class SortingStage {
     this.flyLayerEl = this.root.querySelector("[data-sort-fly-layer]");
 
     this.toggleBtn = this.root.querySelector('[data-sort-act="toggle"]');
+    this.replayBtn = this.root.querySelector('[data-sort-act="replay"]');
     this.stepBtn = this.root.querySelector('[data-sort-act="step"]');
     this.resetBtn = this.root.querySelector('[data-sort-act="reset"]');
     this.thSlider = this.root.querySelector("[data-sort-th]");
@@ -257,6 +268,7 @@ export class SortingStage {
     this.insDotEl = this.root.querySelector("[data-sort-ins-dot]");
     this.insTitleEl = this.root.querySelector("[data-sort-ins-title]");
     this.insCountEl = this.root.querySelector("[data-sort-ins-count]");
+    this.insReverifyBtn = this.root.querySelector("[data-sort-ins-reverify]");
     this.insSplitBtn = this.root.querySelector("[data-sort-ins-split]");
     this.insListEl = this.root.querySelector("[data-sort-ins-list]");
   }
@@ -276,25 +288,57 @@ export class SortingStage {
         this.playReplay();
         return;
       }
+      if (!this.engineReady) {
+        this.onRequestEngine();
+        return;
+      }
       if (undecidedCount > 0) {
-        if (!this.engineReady) {
-          this.onRequestEngine();
-        } else {
-          this.onRequestClassify();
-        }
+        this.onRequestClassify();
         return;
       }
       if (this.tabs.some((t) => Boolean(t.decision))) {
-        this.startReplay();
+        this.onRequestReverify("all");
       }
     });
 
+    this.replayBtn.addEventListener("click", () => {
+      if (this.isReplaying) {
+        this.pauseReplay();
+      } else {
+        this.startReplay();
+      }
+    });
     this.stepBtn.addEventListener("click", () => this.stepReplayOnce());
     this.resetBtn.addEventListener("click", () => this.resetToRealState());
+    this.completeReverifyBtn.addEventListener("click", () => {
+      if (!this.engineReady) {
+        this.onRequestEngine();
+      } else {
+        this.onRequestReverify("all");
+      }
+    });
+    this.completeReverifyReviewBtn.addEventListener("click", () => {
+      if (!this.engineReady) {
+        this.onRequestEngine();
+      } else {
+        this.onRequestReverify("review");
+      }
+    });
     this.completeReplayBtn.addEventListener("click", () => this.startReplay());
     this.emptyScanBtn.addEventListener("click", () => this.onRequestScan());
     this.emptyImportBtn.addEventListener("click", () => this.onRequestImport());
     this.emptyEngineBtn.addEventListener("click", () => this.onRequestEngine());
+
+    this.insReverifyBtn.addEventListener("click", () => {
+      if (!this.selectedDockKey) return;
+      const key = this.selectedDockKey;
+      this._closeSheet();
+      if (!this.engineReady) {
+        this.onRequestEngine();
+      } else {
+        this.onRequestReverifyDock(key);
+      }
+    });
 
     this.insSplitBtn.addEventListener("click", () => {
       if (!this.selectedDockKey) return;
@@ -475,10 +519,17 @@ export class SortingStage {
   setData(
     categories,
     tabs,
-    { threshold = this.threshold, isRunning = false, engineReady = this.engineReady, resetState = false } = {}
+    {
+      threshold = this.threshold,
+      isRunning = false,
+      engineReady = this.engineReady,
+      categoriesChanged = false,
+      resetState = false
+    } = {}
   ) {
     this.isLiveRunning = Boolean(isRunning);
     this.engineReady = Boolean(engineReady);
+    this.categoriesChanged = Boolean(categoriesChanged);
     this.tabs = (Array.isArray(tabs) ? tabs : []).filter((t) => !t.isDuplicate);
     this.threshold = Number(threshold) || 0.7;
 
@@ -489,13 +540,15 @@ export class SortingStage {
 
     this._buildDocksFromCategories(categories);
 
-    // 如果正在回放且非用户主动 reset，仅刷新结构而不打断；否则重建为当前真实状态
-    if (resetState || !this.isReplaying) {
+    // 如果正在回放或仍有实时卡片在空中飞行（且非主动 reset），仅更新控制态避免打断飞行
+    const canRebuildAll =
+      resetState || (!this.isReplaying && this.activeFlights === 0 && this.liveQueue.length === 0);
+    if (canRebuildAll) {
       this._syncFromRealTabs();
     } else {
-      this._renderDocks();
-      this._renderDeck();
+      this._syncDockSelection();
       this._syncControls();
+      if (this.deck.length === 0) this._renderDeck();
       if (this.selectedDockKey) this._renderInspector();
     }
   }
@@ -602,6 +655,11 @@ export class SortingStage {
   }
 
   _commitSettledItem(item, evalRes) {
+    const deckIdx = this.deck.findIndex((d) => d.id === item.id);
+    if (deckIdx >= 0) {
+      this.deck.splice(deckIdx, 1);
+      if (this.deck.length > 0) this._renderDeck();
+    }
     const list = this.dockItems.get(evalRes.targetKey) || [];
     if (!list.some((x) => x.item.id === item.id)) {
       list.unshift({ item, conf: evalRes.topProb, evalRes });
@@ -881,6 +939,7 @@ export class SortingStage {
       this.deckEl.replaceChildren();
       this.deckPillEl.style.opacity = "0";
       if (this.tabs.length === 0) {
+        this.completeBadgeEl?.classList.remove("is-drift");
         this.completeBadgeEl?.classList.add("is-idle");
         if (this.completeBadgeEl) {
           this.completeBadgeEl.innerHTML =
@@ -894,20 +953,43 @@ export class SortingStage {
         if (this.emptyEngineBtn) {
           this.emptyEngineBtn.textContent = this.engineReady ? "2. AI 已就绪" : "2. 配置 AI";
         }
+        this.completeReverifyBtn?.classList.add("hidden");
+        this.completeReverifyReviewBtn?.classList.add("hidden");
         this.completeReplayBtn.classList.add("hidden");
       } else {
         this.completeBadgeEl?.classList.remove("is-idle");
+        this.completeBadgeEl?.classList.toggle("is-drift", this.categoriesChanged);
         if (this.completeBadgeEl) {
-          this.completeBadgeEl.innerHTML =
-            '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+          this.completeBadgeEl.innerHTML = this.categoriesChanged
+            ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>'
+            : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
         }
         this.emptyScanBtn.classList.add("hidden");
         this.emptyImportBtn.classList.add("hidden");
         this.emptyEngineBtn?.classList.add("hidden");
-        this.completeTitleEl.textContent = "本轮智能分拣已完成";
-        this.completeSubEl.textContent = rev > 0
-          ? `已自动归类 ${Math.max(0, done - rev)} 页 · 待人工确认 ${rev} 页`
-          : `已精准归类全部 ${done} 个唯一网页`;
+
+        if (this.categoriesChanged) {
+          this.completeTitleEl.textContent = "分类目录已更新";
+          this.completeSubEl.textContent = "可按最新目录与规则重新验证分拣，或先回放当前结果";
+        } else {
+          this.completeTitleEl.textContent = "本轮智能分拣已完成";
+          this.completeSubEl.textContent = rev > 0
+            ? `已自动归类 ${Math.max(0, done - rev)} 页 · 待人工确认 ${rev} 页`
+            : `已精准归类全部 ${done} 个唯一网页`;
+        }
+
+        if (this.completeReverifyBtn) {
+          this.completeReverifyBtn.classList.toggle("hidden", !hasDecided);
+          this.completeReverifyBtn.textContent = !this.engineReady
+            ? "2. 先配置 AI"
+            : this.categoriesChanged
+              ? "按新目录重分"
+              : "重新验证分拣";
+        }
+        if (this.completeReverifyReviewBtn) {
+          this.completeReverifyReviewBtn.classList.toggle("hidden", !(hasDecided && rev > 0));
+          this.completeReverifyReviewBtn.textContent = `仅重验待确认 (${rev})`;
+        }
         this.completeReplayBtn.classList.toggle("hidden", !hasDecided);
       }
       this.completeEl.classList.add("is-visible");
@@ -1061,23 +1143,42 @@ export class SortingStage {
 
     if (this.isLiveRunning) {
       this.toggleBtn.textContent = "暂停分类";
+      this.toggleBtn.title = "暂停当前实时分拣";
       this.toggleBtn.disabled = false;
+      if (this.replayBtn) {
+        this.replayBtn.textContent = "回放";
+        this.replayBtn.disabled = true;
+      }
       this.stepBtn.disabled = true;
       this.resetBtn.disabled = true;
     } else if (this.isReplaying) {
       this.toggleBtn.textContent = "暂停回放";
+      this.toggleBtn.title = "暂停当前回放动画";
       this.toggleBtn.disabled = false;
+      if (this.replayBtn) {
+        this.replayBtn.textContent = "暂停";
+        this.replayBtn.disabled = false;
+      }
       this.stepBtn.disabled = false;
       this.resetBtn.disabled = false;
     } else if (this.replayQueue.length > 0) {
       this.toggleBtn.textContent = "继续回放";
+      this.toggleBtn.title = "继续播放剩余回放动画";
       this.toggleBtn.disabled = false;
+      if (this.replayBtn) {
+        this.replayBtn.textContent = "继续";
+        this.replayBtn.disabled = false;
+      }
       this.stepBtn.disabled = false;
       this.resetBtn.disabled = false;
     } else if (total === 0) {
       this.toggleBtn.textContent = "开始分类";
       this.toggleBtn.title = "请先第 1 步收集标签页";
       this.toggleBtn.disabled = true;
+      if (this.replayBtn) {
+        this.replayBtn.textContent = "回放";
+        this.replayBtn.disabled = true;
+      }
       this.stepBtn.disabled = true;
       this.resetBtn.disabled = true;
     } else if (undecidedTotal > 0) {
@@ -1089,12 +1190,25 @@ export class SortingStage {
         this.toggleBtn.title = decidedTotal > 0 ? "继续未完成的实时分类" : "按当前目录开始 AI 实时分拣";
       }
       this.toggleBtn.disabled = false;
+      if (this.replayBtn) {
+        this.replayBtn.textContent = "回放";
+        this.replayBtn.disabled = decidedTotal === 0;
+      }
       this.stepBtn.disabled = decidedTotal === 0;
       this.resetBtn.disabled = decidedTotal === 0;
     } else {
-      this.toggleBtn.textContent = "回放分拣";
-      this.toggleBtn.title = "从头回放本轮 AI 分拣入槽动画";
+      if (!this.engineReady) {
+        this.toggleBtn.textContent = "2. 先配置 AI";
+        this.toggleBtn.title = "配置 AI 引擎后可重新验证分拣";
+      } else {
+        this.toggleBtn.textContent = this.categoriesChanged ? "按新目录重分" : "重新分拣";
+        this.toggleBtn.title = "用当前目录与规则重新验证已收集网页（可在「4 分类」设置是否保留手动归类）";
+      }
       this.toggleBtn.disabled = decidedTotal === 0;
+      if (this.replayBtn) {
+        this.replayBtn.textContent = "回放";
+        this.replayBtn.disabled = decidedTotal === 0;
+      }
       this.stepBtn.disabled = decidedTotal === 0;
       this.resetBtn.disabled = false;
     }
@@ -1197,6 +1311,11 @@ export class SortingStage {
     this.insDotEl.style.background = col;
     this.insTitleEl.textContent = d.label;
     this.insCountEl.textContent = String(items.length);
+    if (this.insReverifyBtn) {
+      const canReverifyDock = items.length > 0 && !this.isLiveRunning;
+      this.insReverifyBtn.classList.toggle("hidden", !canReverifyDock);
+      this.insReverifyBtn.textContent = this.engineReady ? `重验本组 (${items.length})` : "2. 先配置 AI";
+    }
     if (this.insSplitBtn) {
       const canSplit = !d.isReview && d.key !== "other" && items.length >= 6 && !this.isLiveRunning;
       this.insSplitBtn.classList.toggle("hidden", !canSplit);
@@ -1262,6 +1381,22 @@ export class SortingStage {
         pct.textContent = this._formatEntryBadge(entry);
         actionsWrap.appendChild(pct);
       }
+
+      const reverifyBtn = document.createElement("button");
+      reverifyBtn.type = "button";
+      reverifyBtn.className = "btn btn-ghost btn-sm sort-ins-reverify-btn";
+      reverifyBtn.textContent = "重验";
+      reverifyBtn.disabled = this.isLiveRunning;
+      reverifyBtn.title = this.engineReady ? "用 AI 重新验证这一页" : "请先配置 AI 引擎";
+      reverifyBtn.addEventListener("click", () => {
+        this._closeSheet();
+        if (!this.engineReady) {
+          this.onRequestEngine();
+        } else {
+          this.onRequestReverifyTab(entry.item.tab);
+        }
+      });
+      actionsWrap.appendChild(reverifyBtn);
 
       const select = document.createElement("select");
       select.className = "sort-ins-select";

@@ -1,8 +1,11 @@
 import {
+  CUSTOM_TAG_PRESETS,
   DEFAULT_CATEGORIES,
   SUBCATEGORY_SPLIT_MIN_TABS,
   SUBCATEGORY_SPLIT_RECOMMENDED_THRESHOLD,
   TAB_GROUP_COLORS,
+  TAB_GROUP_COLOR_META,
+  computeCategoriesFingerprint,
   normalizeCategories,
   resolveEffectiveCategoryKey
 } from "./categories.js";
@@ -181,7 +184,7 @@ const state = {
   isDraggingIsland: false,
   activeIslandPanel: null,
   lastIslandPanel: "import",
-  quickActionMode: "classify", // "engine" | "classify" | "pause" | "review" | "output"
+  quickActionMode: "classify", // "engine" | "classify" | "pause" | "review" | "reverify" | "output"
   providerId: "gemini",
   // 每个服务商独立保存 API Key / Base URL / 选中模型 / 已探测模型列表，切换服务商不丢失配置
   providerConfigs: {
@@ -199,12 +202,14 @@ const state = {
   concurrency: 2,
   currentSourceLabel: "Chrome-当前",
   methodologyId: "balanced_panorama",
-  namingStyleId: "numbered_emoji",
+  namingStyleId: "tag_concise",
   architectChat: [],
   architectBusy: false,
   previousCategoriesBackup: null,
   editorDraftCategories: null,
+  newCatColor: "blue",
   categories: normalizeCategories(structuredClone(DEFAULT_CATEGORIES)),
+  lastClassifiedFingerprint: "",
   tabs: [],
   scannedAt: null,
   windowCount: 0,
@@ -343,23 +348,33 @@ const el = {
 
   toggleCatsEditorBtn: document.getElementById("toggleCatsEditorBtn"),
   catCountBadge: document.getElementById("catCountBadge"),
+  catUnsavedBadge: document.getElementById("catUnsavedBadge"),
 
+  classifyDriftHint: document.getElementById("classifyDriftHint"),
   progressText: document.getElementById("progressText"),
   progressPercent: document.getElementById("progressPercent"),
   progressFill: document.getElementById("progressFill"),
   progressSub: document.getElementById("progressSub"),
 
+  optPreserveManual: document.getElementById("optPreserveManual"),
   startClassifyBtn: document.getElementById("startClassifyBtn"),
+  reverifyReviewBtn: document.getElementById("reverifyReviewBtn"),
   pauseClassifyBtn: document.getElementById("pauseClassifyBtn"),
   reclassifyAllBtn: document.getElementById("reclassifyAllBtn"),
   clearCacheBtn: document.getElementById("clearCacheBtn"),
   classifyNextStepBtn: document.getElementById("classifyNextStepBtn"),
 
   categoriesEditorSection: document.getElementById("categoriesEditorSection"),
+  newCategoryForm: document.getElementById("newCategoryForm"),
+  newCatSwatches: document.getElementById("newCatSwatches"),
+  newCatLabelInput: document.getElementById("newCatLabelInput"),
+  newCatDescInput: document.getElementById("newCatDescInput"),
+  catQuickTagChips: document.getElementById("catQuickTagChips"),
   categoriesList: document.getElementById("categoriesList"),
   addCategoryBtn: document.getElementById("addCategoryBtn"),
   resetCategoriesBtn: document.getElementById("resetCategoriesBtn"),
   saveCategoriesBtn: document.getElementById("saveCategoriesBtn"),
+  saveAndReverifyCatsBtn: document.getElementById("saveAndReverifyCatsBtn"),
 
   outputPreviewSummary: document.getElementById("outputPreviewSummary"),
   optDedup: document.getElementById("optDedup"),
@@ -525,13 +540,68 @@ function validateActiveFilter() {
   }
 }
 
+function getReverifyStats() {
+  const uniqueTabs = getUniqueTabs();
+  const catMap = getCategoryMap();
+  const currentFp = computeCategoriesFingerprint(state.categories);
+
+  const undecided = [];
+  const reviewOrStale = [];
+  let doneUnique = 0;
+  let manualCount = 0;
+
+  for (const t of uniqueTabs) {
+    if (!t.decision) {
+      undecided.push(t);
+      reviewOrStale.push(t);
+      continue;
+    }
+    doneUnique += 1;
+    if (t.decision.manualOverride) {
+      manualCount += 1;
+    }
+    const effective = resolveEffectiveCategoryKey(t.decision, catMap);
+    const hasMissingCat =
+      t.decision.finalCategory &&
+      t.decision.finalCategory !== "__review__" &&
+      !catMap.has(t.decision.finalCategory);
+    if (t.decision.status === "error" || effective === "__review__" || hasMissingCat) {
+      reviewOrStale.push(t);
+    }
+  }
+
+  const categoriesChanged = Boolean(
+    doneUnique > 0 && state.lastClassifiedFingerprint && state.lastClassifiedFingerprint !== currentFp
+  );
+
+  return {
+    currentFp,
+    uniqueTabs,
+    undecided,
+    reviewOrStale,
+    doneUnique,
+    manualCount,
+    categoriesChanged
+  };
+}
+
+function getDockUniqueTabs(dockKey) {
+  const catMap = getCategoryMap();
+  return getUniqueTabs().filter((t) => {
+    if (!t.decision) return false;
+    return resolveEffectiveCategoryKey(t.decision, catMap) === dockKey;
+  });
+}
+
 function syncSortingStage({ resetState = false } = {}) {
   if (state.viewMode !== "sorting" || !sortingStage) return;
   const visibleTabs = state.tabs.filter((t) => tabMatchesSourceFilter(t));
+  const stats = getReverifyStats();
   sortingStage.setData(state.categories, visibleTabs, {
     threshold: state.confidenceThreshold,
     isRunning: state.isRunning,
     engineReady: isEngineConfigured(),
+    categoriesChanged: stats.categoriesChanged,
     resetState
   });
 }
@@ -559,7 +629,34 @@ function ensureSortingStage() {
       syncSortingStage();
     },
     onOpenTab: (tab) => openTabInBrowser(tab),
-    onRequestClassify: () => runClassification(),
+    onRequestClassify: () => runClassification({ scope: "auto" }),
+    onRequestReverify: (scope = "all") => runClassification({ scope }),
+    onRequestReverifyDock: (dockKey) => {
+      const dockTabs = getDockUniqueTabs(dockKey);
+      if (dockTabs.length === 0) {
+        showToast("当前分组暂无可重新验证的网页", "info");
+        return;
+      }
+      const catLabel =
+        dockKey === "__review__"
+          ? "待人工确认"
+          : getCategoryMap().get(dockKey)?.label || dockKey;
+      runClassification({
+        targetTabs: dockTabs,
+        scope: "custom",
+        preserveManual: false,
+        label: `重验「${catLabel}」中...`
+      });
+    },
+    onRequestReverifyTab: (tab) => {
+      if (!tab) return;
+      runClassification({
+        targetTabs: [tab],
+        scope: "custom",
+        preserveManual: false,
+        label: "单页重新验证中..."
+      });
+    },
     onRequestPause: () => state.abortController?.abort(),
     onRequestScan: () => el.scanBtn.click(),
     onRequestImport: () => openIslandPanel("import"),
@@ -581,10 +678,12 @@ function setWorkspaceMode(mode) {
   if (next === "sorting") {
     const stage = ensureSortingStage();
     const visibleTabs = state.tabs.filter((t) => tabMatchesSourceFilter(t));
+    const stats = getReverifyStats();
     stage?.setData(state.categories, visibleTabs, {
       threshold: state.confidenceThreshold,
       isRunning: state.isRunning,
       engineReady: isEngineConfigured(),
+      categoriesChanged: stats.categoriesChanged,
       resetState: false
     });
   } else if (sortingStage) {
@@ -894,6 +993,9 @@ function morphDynamicIsland(mutateFn) {
     island.style.width = "";
     island.style.height = "";
     applyIslandPosition({ x: state.islandPos.x, y: state.islandPos.y, clamp: true });
+    if (state.activeIslandPanel) {
+      moveIslandNavGlider(state.activeIslandPanel, { instant: true });
+    }
   };
 
   islandMorphEndHandler = (e) => {
@@ -1106,7 +1208,8 @@ async function saveSession() {
       tabs: state.tabs,
       scannedAt: state.scannedAt,
       windowCount: state.windowCount,
-      totalInputTokens: state.totalInputTokens
+      totalInputTokens: state.totalInputTokens,
+      lastClassifiedFingerprint: state.lastClassifiedFingerprint
     }
   });
   if (!ok) {
@@ -1222,6 +1325,7 @@ async function loadState() {
     state.scannedAt = session.scannedAt || null;
     state.windowCount = session.windowCount || 0;
     state.totalInputTokens = session.totalInputTokens || 0;
+    state.lastClassifiedFingerprint = String(session.lastClassifiedFingerprint || "");
   }
 
   const architect = data[STORAGE_KEYS.ARCHITECT] ?? data[LEGACY_STORAGE_KEYS.ARCHITECT];
@@ -1474,9 +1578,9 @@ function renderWorkflowGuideBar() {
     return;
   }
 
-  const uniqueTabs = getUniqueTabs();
-  const uniqueCount = uniqueTabs.length;
-  const doneUnique = uniqueTabs.filter((t) => Boolean(t.decision)).length;
+  const rStats = getReverifyStats();
+  const uniqueCount = rStats.uniqueTabs.length;
+  const doneUnique = rStats.doneUnique;
   const allClassified = uniqueCount > 0 && doneUnique === uniqueCount;
   const reviewCount = state.tabs.filter((t) => t.decision?.finalCategory === "__review__").length;
   const engineReady = isEngineConfigured();
@@ -1528,6 +1632,27 @@ function renderWorkflowGuideBar() {
       openIslandPanel("architect");
     });
     actions.append(primaryBtn, archBtn);
+  } else if (allClassified && rStats.categoriesChanged) {
+    pill.className = "mac-pill is-amber";
+    pill.textContent = "目录已更新";
+    text.textContent = "分类目录或判断标准已调整，可按新目录重新验证分拣";
+
+    const reverifyBtn = document.createElement("button");
+    reverifyBtn.type = "button";
+    reverifyBtn.className = "btn btn-primary-mono btn-sm";
+    reverifyBtn.textContent = "按新目录重分";
+    reverifyBtn.addEventListener("click", () => {
+      runClassification({ scope: "all" });
+    });
+
+    const outputBtn = document.createElement("button");
+    outputBtn.type = "button";
+    outputBtn.className = "btn btn-subtle btn-sm";
+    outputBtn.textContent = "5. 保存结果";
+    outputBtn.addEventListener("click", () => {
+      openIslandPanel("output");
+    });
+    actions.append(reverifyBtn, outputBtn);
   } else if (allClassified && reviewCount > 0) {
     pill.className = "mac-pill is-amber";
     pill.textContent = "待确认";
@@ -1560,7 +1685,7 @@ function renderWorkflowGuideBar() {
   } else {
     pill.className = "mac-pill is-green";
     pill.textContent = "第 5 步";
-    text.textContent = `${uniqueCount} 条已全部分类，可写入 Chrome 书签、生成标签组或导出备份`;
+    text.textContent = `${uniqueCount} 条已全部分类，可写入 Chrome 书签、生成标签组或重新验证分拣`;
 
     const outputBtn = document.createElement("button");
     outputBtn.type = "button";
@@ -1570,6 +1695,14 @@ function renderWorkflowGuideBar() {
       openIslandPanel("output");
     });
 
+    const reverifyBtn = document.createElement("button");
+    reverifyBtn.type = "button";
+    reverifyBtn.className = "btn btn-subtle btn-sm";
+    reverifyBtn.textContent = "重新分拣";
+    reverifyBtn.addEventListener("click", () => {
+      runClassification({ scope: "all" });
+    });
+
     const viewBtn = document.createElement("button");
     viewBtn.type = "button";
     viewBtn.className = "btn btn-subtle btn-sm";
@@ -1577,7 +1710,7 @@ function renderWorkflowGuideBar() {
     viewBtn.addEventListener("click", () => {
       setWorkspaceMode(state.viewMode === "sorting" ? "list" : "sorting");
     });
-    actions.append(outputBtn, viewBtn);
+    actions.append(outputBtn, reverifyBtn, viewBtn);
   }
 
   left.append(pill, text);
@@ -1656,11 +1789,14 @@ function renderStepFootersAndOutputPreview() {
 
 function renderStatsAndProgress() {
   const total = state.tabs.length;
-  const uniqueTabs = getUniqueTabs();
+  const rStats = getReverifyStats();
+  const uniqueTabs = rStats.uniqueTabs;
   const uniqueCount = uniqueTabs.length;
   const dupCount = total - uniqueCount;
-  const doneUnique = uniqueTabs.filter((t) => Boolean(t.decision)).length;
+  const doneUnique = rStats.doneUnique;
   const doneTotal = state.tabs.filter((t) => Boolean(t.decision)).length;
+  const drift = rStats.categoriesChanged;
+  const reverifyReviewCount = rStats.reviewOrStale.length;
   const liveDupCount = state.tabs.filter((t) => !t.isExternal && t.chromeTabId != null && t.isDuplicate && !t.pinned).length;
   const liveClassifiedCount = state.tabs.filter((t) => !t.isExternal && t.chromeTabId != null && Boolean(t.decision)).length;
   const sourceStats = getSourceStats(state.tabs);
@@ -1697,7 +1833,9 @@ function renderStatsAndProgress() {
     el.progressSub.textContent = `${engineLabel} · 已输入 ${state.totalInputTokens.toLocaleString()} tokens`;
   } else if (doneUnique === uniqueCount && uniqueCount > 0) {
     const srcText = sourceStats.length > 1 ? ` · ${sourceStats.length} 个来源` : "";
-    el.progressText.textContent = `分类完成（${uniqueCount} 唯一 / 共 ${total} 条${srcText}）`;
+    el.progressText.textContent = drift
+      ? `目录已更新（${uniqueCount} 唯一 / 共 ${total} 条 · 可重验）`
+      : `分类完成（${uniqueCount} 唯一 / 共 ${total} 条${srcText}）`;
     el.progressSub.textContent = `${engineLabel} · 消耗 ${state.totalInputTokens.toLocaleString()} tokens`;
   } else if (doneUnique > 0) {
     el.progressText.textContent = `已保存断点：${doneUnique} / ${uniqueCount}`;
@@ -1731,8 +1869,8 @@ function renderStatsAndProgress() {
   // Sync Dynamic Island status dot
   if (el.islandStatusDot) {
     el.islandStatusDot.classList.toggle("is-running", state.isRunning);
-    el.islandStatusDot.classList.toggle("is-review", !state.isRunning && reviewCount > 0);
-    el.islandStatusDot.classList.toggle("is-ready", !state.isRunning && allClassified && reviewCount === 0);
+    el.islandStatusDot.classList.toggle("is-review", !state.isRunning && (reviewCount > 0 || drift));
+    el.islandStatusDot.classList.toggle("is-ready", !state.isRunning && allClassified && reviewCount === 0 && !drift);
   }
 
   // Sync Dynamic Island Live Activity strip (with FLIP height morph on enter/exit)
@@ -1752,7 +1890,7 @@ function renderStatsAndProgress() {
     }
   }
 
-  // 智能流转分段快捷按钮：扫描 → 配 AI → 分类 / 继续 → 暂停 → 复核(N) → 保存
+  // 智能流转分段快捷按钮：扫描 → 配 AI → 分类 / 继续 → 暂停 → 重分拣 / 复核(N) → 保存
   if (el.islandQuickScanBtn && el.islandQuickClassifyBtn) {
     el.islandQuickScanBtn.disabled = state.isRunning;
     el.islandQuickScanBtn.classList.toggle("active", !hasTabs && !state.isRunning);
@@ -1769,6 +1907,11 @@ function renderStatsAndProgress() {
       state.quickActionMode = "classify";
       el.islandQuickClassifyBtn.textContent = "分类";
       el.islandQuickClassifyBtn.title = "请先第 1 步扫描标签页或导入书签";
+    } else if (allClassified && drift) {
+      state.quickActionMode = "reverify";
+      el.islandQuickClassifyBtn.textContent = "重分拣";
+      el.islandQuickClassifyBtn.title = "分类目录或规则已更新，点击按新目录重新验证分拣";
+      el.islandQuickClassifyBtn.classList.add("review-mode");
     } else if (allClassified && reviewCount > 0) {
       state.quickActionMode = "review";
       el.islandQuickClassifyBtn.textContent = `复核 ${reviewCount}`;
@@ -1809,14 +1952,42 @@ function renderStatsAndProgress() {
   el.suggestCatsBtn.title = hasTabs
     ? "根据已收集标签页一键生成推荐目录"
     : "请先第 1 步收集标签页";
+
+  el.classifyDriftHint?.classList.toggle("hidden", !drift);
+
   el.startClassifyBtn.disabled = !hasTabs || state.isRunning;
   el.startClassifyBtn.textContent =
     doneUnique > 0 && doneUnique < uniqueCount
       ? "继续分类"
-      : "开始分类";
+      : drift
+        ? "按新目录重分"
+        : allClassified
+          ? "重新验证分拣"
+          : "开始分类";
+  el.startClassifyBtn.title = !hasTabs
+    ? "请先第 1 步收集标签页"
+    : allClassified
+      ? "用当前目录与规则重新验证已收集网页（可在上方勾选是否保留手动归类）"
+      : "开始 AI 实时分拣";
+
+  if (el.reverifyReviewBtn) {
+    el.reverifyReviewBtn.disabled = !hasTabs || state.isRunning || reverifyReviewCount === 0;
+    el.reverifyReviewBtn.textContent =
+      reverifyReviewCount > 0 ? `仅重验待确认 (${reverifyReviewCount})` : "仅重验待确认";
+    el.reverifyReviewBtn.title =
+      reverifyReviewCount > 0
+        ? `仅重新验证 ${reverifyReviewCount} 条待确认 / 失效分类 / 尚未分类网页`
+        : "当前没有待确认或失效分类网页";
+  }
+
   el.pauseClassifyBtn.classList.toggle("hidden", !state.isRunning);
   el.reclassifyAllBtn.disabled = !hasAnyDecision || state.isRunning;
   el.clearCacheBtn.disabled = !hasTabs || state.isRunning;
+
+  el.saveAndReverifyCatsBtn?.classList.toggle("hidden", doneUnique === 0);
+  if (el.saveAndReverifyCatsBtn) {
+    el.saveAndReverifyCatsBtn.disabled = state.isRunning;
+  }
 
   el.saveBookmarksBtn.disabled = !hasTabs || state.isRunning;
   el.applyTabGroupsBtn.disabled = liveClassifiedCount === 0 || state.isRunning;
@@ -2634,6 +2805,22 @@ function renderTabsList() {
     const controls = document.createElement("div");
     controls.className = "tab-controls";
 
+    const reverifyRowBtn = document.createElement("button");
+    reverifyRowBtn.type = "button";
+    reverifyRowBtn.className = "btn btn-ghost btn-sm tab-reverify-btn";
+    reverifyRowBtn.textContent = "重验";
+    reverifyRowBtn.disabled = state.isRunning;
+    reverifyRowBtn.title = "用 AI 重新验证这一页";
+    reverifyRowBtn.addEventListener("click", () => {
+      runClassification({
+        targetTabs: [tab],
+        scope: "custom",
+        preserveManual: false,
+        label: "单页重新验证中..."
+      });
+    });
+    controls.appendChild(reverifyRowBtn);
+
     const select = document.createElement("select");
     select.className = "tab-cat-select";
     select.title = "手动调整归属分类 / 二级子目录";
@@ -2800,6 +2987,83 @@ async function manuallyAssignCategory(tab, newValue, { skipSortingSync = false }
   }
 }
 
+function buildAsciiKeyFromLabel(label, draft) {
+  const ascii = String(label || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 32);
+  let candidate = ascii || `tag_${Date.now().toString(36).slice(-5)}`;
+  const existing = new Set((draft || []).map((c) => c.key));
+  let n = 2;
+  const base = candidate;
+  while (existing.has(candidate)) {
+    candidate = `${base}_${n++}`.slice(0, 48);
+  }
+  return candidate;
+}
+
+function createColorSwatchRow({ selectedColor, compact = false, ariaLabel = "标签颜色", onSelect }) {
+  const row = document.createElement("div");
+  row.className = compact ? "cat-swatch-row is-compact" : "cat-swatch-row";
+  row.setAttribute("role", "radiogroup");
+  row.setAttribute("aria-label", ariaLabel);
+
+  for (const color of TAB_GROUP_COLORS) {
+    const meta = TAB_GROUP_COLOR_META[color] || { id: color, name: color, hex: "#007AFF" };
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `cat-swatch-btn ${color === selectedColor ? "active" : ""}`;
+    btn.style.setProperty("--swatch-color", meta.hex);
+    btn.dataset.swatchColor = color;
+    btn.title = meta.name;
+    btn.setAttribute("aria-label", meta.name);
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", color === selectedColor ? "true" : "false");
+    btn.addEventListener("click", () => onSelect(color, row));
+    row.appendChild(btn);
+  }
+  return row;
+}
+
+function hasUnsavedCategoryChanges() {
+  const draft = Array.isArray(state.editorDraftCategories) ? state.editorDraftCategories : null;
+  if (!draft) return false;
+  if (draft.length !== state.categories.length) return true;
+  for (let i = 0; i < draft.length; i++) {
+    const a = draft[i];
+    const b = state.categories[i];
+    if (!b) return true;
+    if (
+      String(a.label || "").trim() !== String(b.label || "").trim() ||
+      String(a.description || "").trim() !== String(b.description || "").trim() ||
+      (a.color || "blue") !== (b.color || "blue") ||
+      (a.key || "") !== (b.key || "")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function syncCategoriesEditorMeta() {
+  const draft = Array.isArray(state.editorDraftCategories)
+    ? state.editorDraftCategories
+    : state.categories;
+  if (el.catCountBadge) {
+    el.catCountBadge.textContent = String(draft.length);
+  }
+  if (el.catUnsavedBadge) {
+    el.catUnsavedBadge.classList.toggle("hidden", !hasUnsavedCategoryChanges());
+  }
+  const doneUnique = getReverifyStats().doneUnique;
+  if (el.saveAndReverifyCatsBtn) {
+    el.saveAndReverifyCatsBtn.classList.toggle("hidden", doneUnique === 0);
+    el.saveAndReverifyCatsBtn.disabled = state.isRunning;
+  }
+}
+
 function syncDraftFromEditorInputs() {
   if (!Array.isArray(state.editorDraftCategories)) {
     state.editorDraftCategories = structuredClone(state.categories);
@@ -2809,9 +3073,116 @@ function syncDraftFromEditorInputs() {
     const target = state.editorDraftCategories[i];
     if (!target) return;
     target.label = card.querySelector('[data-field="label"]')?.value ?? target.label;
-    target.color = card.querySelector('[data-field="color"]')?.value ?? target.color;
+    target.color = card.dataset.color || target.color || "blue";
     target.description = card.querySelector('[data-field="description"]')?.value ?? target.description;
   });
+}
+
+function addCustomCategoryToDraft({
+  key = "",
+  label,
+  color = state.newCatColor || "blue",
+  description = "",
+  scrollToCard = true
+}) {
+  const cleanLabel = String(label || "").trim();
+  if (!cleanLabel) return false;
+  syncDraftFromEditorInputs();
+  const draft = state.editorDraftCategories;
+
+  if (draft.some((c) => String(c.label || "").trim().toLowerCase() === cleanLabel.toLowerCase())) {
+    showToast(`目录中已有「${cleanLabel}」，可直接修改该卡片描述或配色`, "warning");
+    return false;
+  }
+
+  const assignedColor = TAB_GROUP_COLORS.includes(color) ? color : "blue";
+  const resolvedKey = key && !draft.some((c) => c.key === key)
+    ? key
+    : buildAsciiKeyFromLabel(cleanLabel, draft);
+
+  const otherIdx = draft.findIndex((c) => c.key === "other");
+  const newItem = {
+    key: resolvedKey,
+    label: cleanLabel,
+    color: assignedColor,
+    description:
+      String(description || "").trim() ||
+      `${cleanLabel}相关的核心网页、工具或文章资料。`,
+    children: []
+  };
+
+  const insertIdx = otherIdx >= 0 ? otherIdx : draft.length;
+  draft.splice(insertIdx, 0, newItem);
+
+  const colorIdx = TAB_GROUP_COLORS.indexOf(state.newCatColor);
+  state.newCatColor = TAB_GROUP_COLORS[(colorIdx + 1) % TAB_GROUP_COLORS.length];
+
+  renderCategoriesEditor();
+  if (scrollToCard) {
+    const newCard = el.categoriesList.querySelector(`.cat-edit-item[data-index="${insertIdx}"]`);
+    newCard?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  return true;
+}
+
+function renderNewCategoryComposer() {
+  if (el.newCatSwatches) {
+    const swatchRow = createColorSwatchRow({
+      selectedColor: state.newCatColor,
+      compact: false,
+      ariaLabel: "新标签颜色",
+      onSelect: (color) => {
+        state.newCatColor = color;
+        renderNewCategoryComposer();
+      }
+    });
+    el.newCatSwatches.replaceChildren(...swatchRow.childNodes);
+  }
+
+  if (el.catQuickTagChips) {
+    const draft = Array.isArray(state.editorDraftCategories)
+      ? state.editorDraftCategories
+      : state.categories;
+    const existingKeys = new Set(draft.map((c) => c.key));
+    const existingLabels = new Set(draft.map((c) => String(c.label || "").trim().toLowerCase()));
+
+    const available = CUSTOM_TAG_PRESETS.filter(
+      (p) => !existingKeys.has(p.key) && !existingLabels.has(p.label.toLowerCase())
+    );
+
+    const frag = document.createDocumentFragment();
+    if (available.length === 0) {
+      const doneHint = document.createElement("span");
+      doneHint.className = "micro-hint";
+      doneHint.textContent = "已全部添加，可直接在上方输入任意自定义标签";
+      frag.appendChild(doneHint);
+    } else {
+      for (const preset of available) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "cat-quick-tag-chip";
+        chip.title = preset.description;
+        chip.dataset.presetKey = preset.key;
+
+        const dot = document.createElement("span");
+        dot.className = `color-dot dot-${preset.color}`;
+        dot.setAttribute("aria-hidden", "true");
+
+        chip.append(dot, document.createTextNode(`+ ${preset.label}`));
+        chip.addEventListener("click", () => {
+          addCustomCategoryToDraft({
+            key: preset.key,
+            label: preset.label,
+            color: preset.color,
+            description: preset.description,
+            scrollToCard: true
+          });
+        });
+        frag.appendChild(chip);
+      }
+    }
+    el.catQuickTagChips.replaceChildren(frag);
+  }
 }
 
 function renderCategoriesEditor() {
@@ -2819,58 +3190,149 @@ function renderCategoriesEditor() {
     state.editorDraftCategories = structuredClone(state.categories);
   }
   const draft = state.editorDraftCategories;
+  const catMap = getCategoryMap();
+  const uniqueTabs = getUniqueTabs();
+  const countsByKey = new Map();
+  for (const t of uniqueTabs) {
+    if (!t.decision) continue;
+    const eff = resolveEffectiveCategoryKey(t.decision, catMap);
+    countsByKey.set(eff, (countsByKey.get(eff) || 0) + 1);
+  }
+
+  const lastNormalIdx = draft.reduce(
+    (last, item, i) => (item.key !== "other" ? i : last),
+    -1
+  );
+
   const frag = document.createDocumentFragment();
   draft.forEach((cat, idx) => {
+    const colorMeta = TAB_GROUP_COLOR_META[cat.color] || TAB_GROUP_COLOR_META.blue;
     const item = document.createElement("div");
     item.className = "cat-edit-item";
     item.dataset.index = String(idx);
+    item.dataset.color = cat.color || "blue";
 
     const top = document.createElement("div");
     top.className = "cat-edit-top";
 
+    const dot = document.createElement("span");
+    dot.className = "cat-edit-dot";
+    dot.style.setProperty("--cat-color", colorMeta.hex);
+    dot.setAttribute("aria-hidden", "true");
+
     const labelInput = document.createElement("input");
     labelInput.type = "text";
     labelInput.value = cat.label;
-    labelInput.placeholder = "分类名称（如：AI 与大模型）";
+    labelInput.placeholder = "精简标签名（如 AI Agent）";
+    labelInput.maxLength = 32;
     labelInput.dataset.field = "label";
 
-    const colorSelect = document.createElement("select");
-    colorSelect.dataset.field = "color";
-    for (const color of TAB_GROUP_COLORS) {
-      const opt = document.createElement("option");
-      opt.value = color;
-      opt.textContent = color;
-      if (color === cat.color) opt.selected = true;
-      colorSelect.appendChild(opt);
-    }
+    const countPill = document.createElement("span");
+    countPill.className = "cat-edit-count";
+    countPill.textContent = `${countsByKey.get(cat.key) || 0} 页`;
+    countPill.title = "当前已归入该标签的唯一网页数";
+
+    const lenWarn = document.createElement("span");
+    lenWarn.className = "cat-edit-len-warn";
+    lenWarn.textContent = "建议≤6字";
+    lenWarn.title = "精简短名有助于列表与分拣台更清晰，详情规则建议写进下方判断标准框";
+    lenWarn.classList.toggle("hidden", String(cat.label || "").trim().length <= 8);
+
+    const actions = document.createElement("div");
+    actions.className = "cat-card-actions";
+
+    const isOther = cat.key === "other";
+    const upBtn = document.createElement("button");
+    upBtn.type = "button";
+    upBtn.className = "cat-icon-btn";
+    upBtn.dataset.catAction = "up";
+    upBtn.textContent = "↑";
+    upBtn.title = "上移顺序";
+    upBtn.disabled = isOther || idx === 0;
+    upBtn.addEventListener("click", () => {
+      syncDraftFromEditorInputs();
+      const targetIdx = idx - 1;
+      if (targetIdx < 0) return;
+      [state.editorDraftCategories[targetIdx], state.editorDraftCategories[idx]] = [
+        state.editorDraftCategories[idx],
+        state.editorDraftCategories[targetIdx]
+      ];
+      renderCategoriesEditor();
+    });
+
+    const downBtn = document.createElement("button");
+    downBtn.type = "button";
+    downBtn.className = "cat-icon-btn";
+    downBtn.dataset.catAction = "down";
+    downBtn.textContent = "↓";
+    downBtn.title = "下移顺序";
+    downBtn.disabled = isOther || idx >= lastNormalIdx;
+    downBtn.addEventListener("click", () => {
+      syncDraftFromEditorInputs();
+      const targetIdx = idx + 1;
+      if (targetIdx > lastNormalIdx) return;
+      [state.editorDraftCategories[idx], state.editorDraftCategories[targetIdx]] = [
+        state.editorDraftCategories[targetIdx],
+        state.editorDraftCategories[idx]
+      ];
+      renderCategoriesEditor();
+    });
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn btn-ghost btn-sm";
-    delBtn.textContent = "删除";
-    delBtn.disabled = cat.key === "other";
+    delBtn.className = "cat-icon-btn";
+    delBtn.dataset.catAction = "delete";
+    delBtn.textContent = "×";
+    delBtn.title = isOther ? "兜底分类不可删除" : "删除该标签分类";
+    delBtn.disabled = isOther;
     delBtn.addEventListener("click", () => {
       syncDraftFromEditorInputs();
       state.editorDraftCategories.splice(idx, 1);
       renderCategoriesEditor();
     });
 
-    top.appendChild(labelInput);
-    top.appendChild(colorSelect);
-    top.appendChild(delBtn);
+    actions.append(upBtn, downBtn, delBtn);
+    top.append(dot, labelInput, countPill, lenWarn, actions);
+
+    const swatchRow = createColorSwatchRow({
+      selectedColor: cat.color || "blue",
+      compact: true,
+      ariaLabel: `${cat.label} 标签颜色`,
+      onSelect: (nextColor, rowEl) => {
+        const meta = TAB_GROUP_COLOR_META[nextColor] || TAB_GROUP_COLOR_META.blue;
+        cat.color = nextColor;
+        item.dataset.color = nextColor;
+        dot.style.setProperty("--cat-color", meta.hex);
+        for (const sw of rowEl.querySelectorAll(".cat-swatch-btn")) {
+          const isAct = sw.dataset.swatchColor === nextColor;
+          sw.classList.toggle("active", isAct);
+          sw.setAttribute("aria-checked", isAct ? "true" : "false");
+        }
+        syncCategoriesEditorMeta();
+      }
+    });
 
     const descInput = document.createElement("textarea");
     descInput.value = cat.description;
-    descInput.placeholder = "判断标准描述（越具体，分类越精准）";
+    descInput.placeholder = "判断标准描述（写明典型域名/关键词与排除边界，决策模型主要依据此段判断）";
     descInput.dataset.field = "description";
 
-    item.appendChild(top);
-    item.appendChild(descInput);
+    labelInput.addEventListener("input", () => {
+      cat.label = labelInput.value;
+      lenWarn.classList.toggle("hidden", labelInput.value.trim().length <= 8);
+      syncCategoriesEditorMeta();
+    });
+    descInput.addEventListener("input", () => {
+      cat.description = descInput.value;
+      syncCategoriesEditorMeta();
+    });
+
+    item.append(top, swatchRow, descInput);
 
     if (Array.isArray(cat.children) && cat.children.length > 0) {
       const subHint = document.createElement("div");
-      subHint.className = "micro-hint";
-      subHint.textContent = `已含 ${cat.children.length} 个二级子目录：${cat.children.map((s) => s.label).join(" / ")}`;
+      subHint.className = "cat-edit-subs";
+      subHint.textContent = `已含 ${cat.children.length} 个子目录：${cat.children.map((s) => s.label).join(" / ")}`;
       item.appendChild(subHint);
     }
 
@@ -2878,6 +3340,8 @@ function renderCategoriesEditor() {
   });
 
   el.categoriesList.replaceChildren(frag);
+  renderNewCategoryComposer();
+  syncCategoriesEditorMeta();
 }
 
 function readCategoriesFromEditor() {
@@ -2888,9 +3352,9 @@ function readCategoriesFromEditor() {
   const updated = [];
   cards.forEach((card, i) => {
     const prev = baseDraft[i] || {};
-    const label = card.querySelector('[data-field="label"]').value;
-    const color = card.querySelector('[data-field="color"]').value;
-    const description = card.querySelector('[data-field="description"]').value;
+    const label = card.querySelector('[data-field="label"]')?.value ?? prev.label;
+    const color = card.dataset.color || prev.color || "blue";
+    const description = card.querySelector('[data-field="description"]')?.value ?? prev.description;
     updated.push({
       key: prev.key || "",
       label,
@@ -2960,14 +3424,69 @@ async function handleProbeAndTest() {
 }
 
 /**
- * 执行分类：
- * - 模式 A (gemini_decision)：使用 Google Gemini Decisions API (gemini-decision-1) 逐页校准概率决策
- * - 模式 B (active_provider_batch)：使用当前服务商（DeepSeek / 本地 Codex / Groq / OpenRouter / 硅基流动 / Chrome 内置 AI）每批 20~25 页打包分类
+ * 执行分类或可重复的局部/全量重新验证分拣：
+ * - scope = "auto"：有未分类网页时先完成增量；全部已分完时自动支持重新验证分拣
+ * - scope = "all"：按当前目录与规则重新验证全部唯一网页（支持勾选保留手动归类）
+ * - scope = "review"：仅重验待人工确认、请求出错、失效分类或未归类网页
+ * - targetTabs = [...]：重验指定坞站或单个网页
  */
-async function runClassification() {
-  const pending = getUniqueTabs().filter((t) => !t.decision);
+async function runClassification({
+  scope = "auto",
+  preserveManual = null,
+  targetTabs = null,
+  label = ""
+} = {}) {
+  if (state.isRunning) return;
+
+  const rStats = getReverifyStats();
+  const uniqueTabs = rStats.uniqueTabs;
+  if (uniqueTabs.length === 0) {
+    openIslandPanel("import");
+    showToast("请先第 1 步扫描当前窗口或导入书签文件", "info");
+    return;
+  }
+
+  const keepManual =
+    preserveManual !== null
+      ? Boolean(preserveManual)
+      : Boolean(el.optPreserveManual?.checked ?? true);
+
+  let pending = [];
+  if (Array.isArray(targetTabs) && targetTabs.length > 0) {
+    const targetIds = new Set(targetTabs.map((t) => t?.id).filter(Boolean));
+    const targetUrls = new Set(targetTabs.map((t) => t?.cleanUrl || t?.url).filter(Boolean));
+    pending = uniqueTabs.filter(
+      (t) =>
+        targetIds.has(t.id) ||
+        targetUrls.has(t.cleanUrl) ||
+        targetUrls.has(t.url)
+    );
+  } else if (scope === "review") {
+    pending = rStats.reviewOrStale;
+  } else if (scope === "all") {
+    pending = keepManual
+      ? uniqueTabs.filter((t) => !t.decision?.manualOverride)
+      : uniqueTabs;
+    if (pending.length === 0) {
+      pending = uniqueTabs;
+    }
+  } else {
+    pending =
+      rStats.undecided.length > 0
+        ? rStats.undecided
+        : keepManual
+          ? uniqueTabs.filter((t) => !t.decision?.manualOverride)
+          : uniqueTabs;
+    if (pending.length === 0) {
+      pending = uniqueTabs;
+    }
+  }
+
   if (pending.length === 0) {
-    showToast("所有唯一标签页都已完成分类。如需重跑，请打开「4 分类」点击「清空重跑」。", "info");
+    showToast(
+      scope === "review" ? "当前没有待确认或失效分类的网页" : "暂无需要重新验证的网页",
+      "info"
+    );
     return;
   }
 
@@ -3000,13 +3519,21 @@ async function runClassification() {
     return;
   }
 
+  const isReverifyPass = pending.some((t) => Boolean(t.decision));
+  for (const t of pending) {
+    t.decision = null;
+  }
+  syncDuplicateDecisions();
+
   closeIsland();
   if (state.viewMode !== "sorting") setWorkspaceMode("sorting");
   state.isRunning = true;
+  state.runningLabel =
+    label || (isReverifyPass ? `重新验证分拣（${pending.length} 条）...` : "");
   state.abortController = new AbortController();
   const signal = state.abortController.signal;
   renderStatsAndProgress();
-  syncSortingStage();
+  syncSortingStage({ resetState: true });
 
   let fatalErrorMsg = "";
 
@@ -3017,13 +3544,28 @@ async function runClassification() {
       await runGenerativeBatchLoop(pending, signal, (msg) => (fatalErrorMsg = msg));
     }
   } finally {
+    const postStats = getReverifyStats();
+    if (!signal.aborted && !fatalErrorMsg && postStats.undecided.length === 0) {
+      if (
+        scope === "all" ||
+        (scope === "auto" && !isReverifyPass) ||
+        postStats.uniqueTabs.every(
+          (t) =>
+            t.decision?.manualOverride ||
+            t.decision?.categoriesFingerprint === postStats.currentFp
+        )
+      ) {
+        state.lastClassifiedFingerprint = postStats.currentFp;
+      }
+    }
     state.isRunning = false;
+    state.runningLabel = "";
     state.abortController = null;
     await saveSession();
     renderStatsAndProgress();
     renderCategoryNav();
     renderTabsList();
-    syncSortingStage();
+    syncSortingStage({ resetState: false });
   }
 
   const remaining = getUniqueTabs().filter((t) => !t.decision).length;
@@ -3039,6 +3581,8 @@ async function runClassification() {
       "warning",
       6000
     );
+  } else if (isReverifyPass) {
+    showToast(`已完成 ${pending.length} 条网页的重新验证分拣`, "success", 4600);
   } else {
     showToast("全部标签页智能分类完成，可检查待确认项或进入「5 保存」输出。", "success", 5000);
   }
@@ -3046,6 +3590,7 @@ async function runClassification() {
 
 async function runGeminiDecisionLoop(pending, signal, onFatal) {
   const apiKey = state.providerConfigs.gemini.apiKey.trim();
+  const activeFp = computeCategoriesFingerprint(state.categories);
   const concurrency = Math.max(1, Math.min(12, state.concurrency || 2));
   let cursor = 0;
   let completed = 0;
@@ -3061,6 +3606,7 @@ async function runGeminiDecisionLoop(pending, signal, onFatal) {
           apiKey,
           { confidenceThreshold: state.confidenceThreshold, signal }
         );
+        decision.categoriesFingerprint = activeFp;
         tab.decision = decision;
         state.totalInputTokens += decision.inputTokens || 0;
         consecutiveErrors = 0;
@@ -3096,6 +3642,7 @@ async function runGeminiDecisionLoop(pending, signal, onFatal) {
           needsReview: true,
           likelyTemporary: false,
           inputTokens: 0,
+          categoriesFingerprint: activeFp,
           status: "error",
           errorMessage: err.message.slice(0, 90)
         };
@@ -3122,6 +3669,7 @@ async function runGenerativeBatchLoop(pending, signal, onFatal) {
   const pid = state.providerId;
   const preset = PROVIDER_PRESETS[pid];
   const cfg = getCurrentProviderConfig();
+  const activeFp = computeCategoriesFingerprint(state.categories);
   const batchSize = preset.batchSize || 20;
 
   // 将待分类列表切成每批 20~25 个标签页
@@ -3150,6 +3698,7 @@ async function runGenerativeBatchLoop(pending, signal, onFatal) {
           { confidenceThreshold: state.confidenceThreshold, signal }
         );
         for (let i = 0; i < batch.length; i++) {
+          decisions[i].categoriesFingerprint = activeFp;
           batch[i].decision = decisions[i];
           state.totalInputTokens += decisions[i].inputTokens || 0;
         }
@@ -3742,7 +4291,12 @@ async function applyCategoriesDraft(newCategories, toastMessage) {
   renderArchitectControls();
   renderArchitectChat();
   syncSortingStage({ resetState: true });
-  showToast(toastMessage || `已应用新版分类目录（共 ${normalized.length} 个分类）`, "success", 5200);
+  const reverifyStats = getReverifyStats();
+  const defaultToast =
+    reverifyStats.doneUnique > 0 && reverifyStats.categoriesChanged
+      ? `已应用新版分类目录（共 ${normalized.length} 个），可点击「按新目录重分」重新验证`
+      : `已应用新版分类目录（共 ${normalized.length} 个分类）`;
+  showToast(toastMessage || defaultToast, "success", 5200);
 }
 
 /**
@@ -4056,6 +4610,10 @@ function bindEvents() {
     }
     if (state.quickActionMode === "engine") {
       openIslandPanel("engine", { focusEl: el.apiKeyInput });
+      return;
+    }
+    if (state.quickActionMode === "reverify") {
+      runClassification({ scope: "all" });
       return;
     }
     if (state.quickActionMode === "review") {
@@ -4438,7 +4996,8 @@ function bindEvents() {
         showToast("未授予自定义接口域名的网络权限，无法生成目录。", "warning", 5000);
         return;
       }
-      const suggested = await generateTaxonomyWithProvider(uniqueTabs, cfg);
+      const namingRule = getNamingStyleById(state.namingStyleId).promptRule;
+      const suggested = await generateTaxonomyWithProvider(uniqueTabs, cfg, { namingRule });
       await applyCategoriesDraft(
         suggested,
         `已用 ${cfg.model} 为你的 ${uniqueTabs.length} 个网页定制 ${suggested.length} 个分类目录`
@@ -4465,7 +5024,9 @@ function bindEvents() {
       showToast("请先扫描标签页或导入书签文件", "warning");
       return;
     }
-    const prompt = buildTaxonomyPrompt(getUniqueTabs());
+    const prompt = buildTaxonomyPrompt(getUniqueTabs(), {
+      namingRule: getNamingStyleById(state.namingStyleId).promptRule
+    });
     try {
       await copyTextToClipboard(prompt);
       showToast(
@@ -4496,21 +5057,30 @@ function bindEvents() {
     toggleIslandPanel("categories");
   });
 
-  el.addCategoryBtn.addEventListener("click", () => {
-    syncDraftFromEditorInputs();
-    const draft = state.editorDraftCategories;
-    const otherIdx = draft.findIndex((c) => c.key === "other");
-    const newItem = {
-      key: `custom_${Date.now().toString(36)}`,
-      label: "新分类",
-      color: TAB_GROUP_COLORS[draft.length % TAB_GROUP_COLORS.length],
-      description: "请描述该分类涵盖的网站类型与主题特征。",
-      children: []
-    };
-    if (otherIdx >= 0) draft.splice(otherIdx, 0, newItem);
-    else draft.push(newItem);
-    renderCategoriesEditor();
+  el.newCategoryForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const added = addCustomCategoryToDraft({
+      label: el.newCatLabelInput?.value,
+      color: state.newCatColor,
+      description: el.newCatDescInput?.value
+    });
+    if (added) {
+      if (el.newCatLabelInput) el.newCatLabelInput.value = "";
+      if (el.newCatDescInput) el.newCatDescInput.value = "";
+    } else {
+      el.newCatLabelInput?.focus();
+    }
   });
+
+  for (const inputEl of [el.newCatLabelInput, el.newCatDescInput]) {
+    inputEl?.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        el.newCategoryForm?.requestSubmit();
+      }
+    });
+  }
 
   el.resetCategoriesBtn.addEventListener("click", async () => {
     await applyCategoriesDraft(structuredClone(DEFAULT_CATEGORIES), "已恢复默认分类目录");
@@ -4522,7 +5092,19 @@ function bindEvents() {
     closeIsland();
   });
 
-  el.startClassifyBtn.addEventListener("click", runClassification);
+  el.saveAndReverifyCatsBtn?.addEventListener("click", async () => {
+    const nextCategories = readCategoriesFromEditor();
+    await applyCategoriesDraft(
+      nextCategories,
+      `已保存 ${nextCategories.length} 个分类目录，正在按新目录重分...`
+    );
+    closeIsland();
+    await runClassification({ scope: "all" });
+  });
+
+  el.startClassifyBtn.addEventListener("click", () => runClassification({ scope: "auto" }));
+  el.reverifyReviewBtn?.addEventListener("click", () => runClassification({ scope: "review" }));
+  el.optPreserveManual?.addEventListener("change", () => renderStatsAndProgress());
   el.pauseClassifyBtn.addEventListener("click", () => state.abortController?.abort());
 
   el.reclassifyAllBtn.addEventListener("click", async () => {
@@ -4534,6 +5116,7 @@ function bindEvents() {
     if (!ok) return;
     for (const t of state.tabs) t.decision = null;
     state.totalInputTokens = 0;
+    state.lastClassifiedFingerprint = "";
     await saveSession();
     renderStatsAndProgress();
     renderCategoryNav();
@@ -4554,6 +5137,7 @@ function bindEvents() {
     state.scannedAt = null;
     state.windowCount = 0;
     state.totalInputTokens = 0;
+    state.lastClassifiedFingerprint = "";
     state.activeFilter = "__all__";
     state.activeSourceFilter = "__all__";
     await storageRemove([STORAGE_KEYS.SESSION, LEGACY_STORAGE_KEYS.SESSION]);
@@ -4697,7 +5281,7 @@ function bindEvents() {
       .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "_")
       .slice(0, 24);
     const extVersion =
-      (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.().version) || "2.5.0";
+      (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.().version) || "2.6.0";
     const payload = {
       version: extVersion,
       exportedAt: new Date().toISOString(),

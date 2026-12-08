@@ -983,7 +983,7 @@ export async function callGenerativeChat(
 /**
  * 构造阶段一「目录规划」提示词（复用于所有 API 引擎、本地 Codex 与网页版 Gemini 复制模式）
  */
-export function buildTaxonomyPrompt(tabs) {
+export function buildTaxonomyPrompt(tabs, { namingRule = "" } = {}) {
   const domainMap = new Map();
   for (const t of tabs) {
     const host = t.domain || "unknown";
@@ -1005,16 +1005,20 @@ export function buildTaxonomyPrompt(tabs) {
     ([host, info]) => `- ${host} (${info.count}个): ${info.samples.join(" | ")}`
   );
 
+  const namingHint = namingRule
+    ? `\n4. 命名格式偏好：${namingRule}`
+    : "";
+
   return `你是一位信息架构专家。下面是一位用户 Chrome 浏览器中当前打开的 ${tabs.length} 个唯一网页的域名与代表性标题汇总。
-请你为用户设计一套最清晰、互斥、易管理的书签分类目录（8 到 15 个分类），用于后续交给 Google Gemini Decisions API (gemini-decision-1) 或 AI 批量精准归类。
+请你为用户设计一套最清晰、互斥、易管理的标签式书签分类目录（8 到 14 个分类），用于后续交给 Google Gemini Decisions API (gemini-decision-1) 或 AI 批量精准归类。
 
 严格要求：
 1. 仅返回合法的 JSON 数组，不要包含 Markdown 代码块或任何额外文字。
 2. 数组每项包含 3 个字段：
-   - "key": 简短英文下划线标识（仅限小写字母、数字、下划线，如 "ai_tools"）
-   - "label": 简洁中文目录名（4~10个字）
-   - "description": 清晰具体的判断标准（中文，25~80字，列举典型网站/主题，不同目录之间避免重叠）
-3. 最后一个分类的 "key" 必须是 "other"（兜底分类）。
+   - "key": 简短英文下划线标识（仅限小写字母、数字、下划线，如 "ai_agent"）
+   - "label": 精简精准的标签式短名（优先 2~5 个字或 1~2 个短英文词，如 "AI Agent"、"前端工程"、"设计素材"、"投资理财"；严禁使用「A、B与C」式 8 字以上宽泛大杂烩命名；按用户真实高频领域合理细分、低频可适度合并，不要一刀切）
+   - "description": 清晰具体的判断标准（中文，25~80字，列举典型域名锚点、关键词与排除边界「不含：…」，把细节规则放进这里而非塞进 label）
+3. 最后一个分类的 "key" 必须是 "other"，"label" 设为 "其他"（兜底分类）。${namingHint}
 
 用户当前标签页分布汇总：
 ${summaryLines.join("\n")}`;
@@ -1023,8 +1027,8 @@ ${summaryLines.join("\n")}`;
 /**
  * 使用任意已选生成式引擎完成阶段一「自动定制分类目录」
  */
-export async function generateTaxonomyWithProvider(tabs, providerConfig) {
-  const prompt = buildTaxonomyPrompt(tabs);
+export async function generateTaxonomyWithProvider(tabs, providerConfig, options = {}) {
+  const prompt = buildTaxonomyPrompt(tabs, options);
   const { text } = await callGenerativePrompt(prompt, providerConfig);
   const parsed = extractJsonFromText(text);
   const arr = Array.isArray(parsed) ? parsed : parsed?.categories;
@@ -1204,15 +1208,15 @@ export function buildSubcategoryTaxonomyPrompt(parentCategory, tabsInCategory) {
 
   return `你是一位信息架构专家。用户的一级书签分类「${parentCategory.label}」（${parentCategory.description || ""}）下已经积累了 ${tabsInCategory.length} 个唯一网页，需要进一步拆分为清晰的二级子目录。
 
-请你设计 4 到 8 个互斥、粒度均匀、易管理的二级子目录，用于后续交给判别式决策模型或 AI 批量细分。
+请你设计 4 到 8 个互斥、粒度均匀、易管理的标签式二级子目录，用于后续交给判别式决策模型或 AI 批量细分。
 
 严格要求：
 1. 仅返回合法的 JSON 数组，不要包含 Markdown 代码块或任何额外文字。
 2. 数组每项包含 3 个字段：
    - "key": 简短英文下划线标识（仅限小写字母、数字、下划线，如 "llm_agents"）
-   - "label": 简洁中文二级目录名（3~10个字）
-   - "description": 清晰具体的细分判断标准（中文，20~70字，列举该子目录覆盖的典型主题或特征，不同子目录之间避免重叠）
-3. 最后一个子目录的 "key" 必须是 "other"（兜底子目录，如「其他 / 综合」）。
+   - "label": 2~5 字精简标签式短名（或简短英文，如 "Agent 框架"、"推理部署"、"RAG 检索"，严禁「A、B与C」式冗长宽泛命名）
+   - "description": 清晰具体的细分判断标准（中文，20~70字，列举典型主题与域名锚点，不同子目录之间避免重叠）
+3. 最后一个子目录的 "key" 必须是 "other"，"label" 设为 "其他"。
 
 该一级分类「${parentCategory.label}」下的网页分布汇总：
 ${summaryLines.join("\n")}${extraTitles.length > 0 ? `\n\n代表性页面标题抽样：\n${extraTitles.join("\n")}` : ""}`;

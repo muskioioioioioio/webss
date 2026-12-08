@@ -7,10 +7,20 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { normalizeCategories, resolveEffectiveCategoryKey } from "../js/categories.js";
+import {
+  CUSTOM_TAG_PRESETS,
+  DEFAULT_CATEGORIES,
+  TAB_GROUP_COLORS,
+  TAB_GROUP_COLOR_META,
+  computeCategoriesFingerprint,
+  normalizeCategories,
+  resolveEffectiveCategoryKey
+} from "../js/categories.js";
 import {
   PROVIDER_PRESETS,
   buildGeminiGenerationConfig,
+  buildSubcategoryTaxonomyPrompt,
+  buildTaxonomyPrompt,
   callGenerativeChat,
   extractGeminiResponseText,
   fetchWithRetry,
@@ -505,7 +515,7 @@ test("v2.4 live probe verifies Gemini 4 Hydrogen first and auto-falls back to ge
   }
 });
 
-test("v2.5 triple-theme, default sorting stage, 5-step workflow & draggable Island integrity", () => {
+test("v2.6 triple-theme, custom tag composer, multi-pass reverify, default sorting stage, 5-step workflow & draggable Island integrity", () => {
   const html = fs.readFileSync(path.join(ROOT, "dashboard.html"), "utf8");
   const css = fs.readFileSync(path.join(ROOT, "styles.css"), "utf8");
 
@@ -525,6 +535,21 @@ test("v2.5 triple-theme, default sorting stage, 5-step workflow & draggable Isla
   assert.ok(html.includes('id="outputPreviewSummary"'), "dashboard.html must include #outputPreviewSummary");
   assert.ok(html.includes('class="onboarding-card"'), "dashboard.html must provide 5-step .onboarding-card");
 
+  for (const id of [
+    "newCategoryForm",
+    "newCatLabelInput",
+    "newCatDescInput",
+    "newCatSwatches",
+    "catQuickTagChips",
+    "catUnsavedBadge",
+    "saveAndReverifyCatsBtn",
+    "reverifyReviewBtn",
+    "optPreserveManual",
+    "classifyDriftHint"
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `dashboard.html must contain #${id}`);
+  }
+
   const islandRuleMatch = css.match(/^\.dynamic-island\s*\{[^}]*\}/m);
   assert.ok(islandRuleMatch, "styles.css must define base .dynamic-island");
   assert.equal(/color-scheme\s*:\s*dark/.test(islandRuleMatch[0]), false, "base .dynamic-island must not force color-scheme: dark");
@@ -543,13 +568,19 @@ test("v2.5 triple-theme, default sorting stage, 5-step workflow & draggable Isla
     ".panel-step-footer",
     ".output-preview-bar",
     ".onboarding-card",
-    ".workflow-guide-bar"
+    ".workflow-guide-bar",
+    ".cat-composer",
+    ".cat-swatch-btn",
+    ".cat-quick-tag-chip",
+    ".tab-reverify-btn",
+    ".classify-drift-banner",
+    ".sort-complete-badge.is-drift"
   ]) {
     assert.ok(css.includes(selector), `styles.css must define ${selector}`);
   }
 });
 
-test("v2.5 production static integrity: zero dev junk, zero innerHTML clears, zero fake sorting fallbacks, CSS completeness", () => {
+test("v2.6 production static integrity: zero dev junk, zero innerHTML clears, zero fake sorting fallbacks, reverify hooks & CSS completeness", () => {
   assert.equal(fs.existsSync(path.join(ROOT, "dev")), false, "dev/ directory must not exist");
   const legacyStageName = `js/${["pr", "ism"].join("")}-stage.js`;
   const legacyBrandPrefix = ["tab", "pr", "ism"].join("");
@@ -563,7 +594,7 @@ test("v2.5 production static integrity: zero dev junk, zero innerHTML clears, ze
   }
 
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
-  assert.equal(manifest.version, "2.5.0");
+  assert.equal(manifest.version, "2.6.0");
   assert.ok(Array.isArray(manifest.optional_host_permissions) && manifest.optional_host_permissions.length > 0);
   assert.ok(manifest.description.length <= 132);
   assert.ok(manifest.name.includes("webss"), "manifest.name must identify webss");
@@ -592,10 +623,68 @@ test("v2.5 production static integrity: zero dev junk, zero innerHTML clears, ze
 
   assert.equal(/hash\s*%/.test(sortingJs), false, "js/sorting-stage.js must not contain hash-based fake category assignment");
   assert.equal(/\.slice\(\s*0\s*,\s*5\s*\)/.test(sortingJs), false, "js/sorting-stage.js must not truncate categories to 5");
+  for (const token of [
+    "onRequestReverify",
+    "onRequestReverifyDock",
+    "onRequestReverifyTab",
+    "data-sort-ins-reverify"
+  ]) {
+    assert.ok(sortingJs.includes(token), `js/sorting-stage.js must expose ${token}`);
+  }
 
   for (const selector of [".mini-badge", ".conf-high", ".conf-mid", ".conf-low", ".confirm-dialog"]) {
     assert.ok(css.includes(selector), `styles.css must define ${selector}`);
   }
+});
+
+test("v2.6 concise tag categories, presets, color meta, fingerprint drift & taxonomy prompts", () => {
+  assert.equal(DEFAULT_CATEGORIES.length, 10);
+  assert.equal(DEFAULT_CATEGORIES[DEFAULT_CATEGORIES.length - 1].key, "other");
+  for (const cat of DEFAULT_CATEGORIES) {
+    assert.ok(cat.label.length >= 2 && cat.label.length <= 6, `Category label too long: ${cat.label}`);
+    assert.equal(/[、与]/.test(cat.label), false, `Category label must avoid bloated conjunctions: ${cat.label}`);
+  }
+
+  assert.ok(CUSTOM_TAG_PRESETS.length >= 8);
+  for (const preset of CUSTOM_TAG_PRESETS) {
+    assert.ok(preset.label && preset.label.length <= 8, `Preset label too long: ${preset.label}`);
+    assert.ok(TAB_GROUP_COLORS.includes(preset.color), `Invalid preset color: ${preset.color}`);
+    assert.ok(preset.description && preset.description.length >= 6);
+  }
+
+  for (const color of TAB_GROUP_COLORS) {
+    const meta = TAB_GROUP_COLOR_META[color];
+    assert.ok(meta && meta.name && /^#[0-9a-f]{6}$/i.test(meta.hex), `Missing metadata for color ${color}`);
+  }
+
+  const baseFp = computeCategoriesFingerprint(DEFAULT_CATEGORIES);
+  assert.ok(baseFp.length > 0);
+  assert.equal(baseFp, computeCategoriesFingerprint(normalizeCategories(DEFAULT_CATEGORIES)));
+
+  const renamed = structuredClone(DEFAULT_CATEGORIES);
+  renamed[0].label = "AI Agent";
+  assert.notEqual(computeCategoriesFingerprint(renamed), baseFp, "Label change must change fingerprint");
+
+  const reordered = structuredClone(DEFAULT_CATEGORIES);
+  [reordered[0], reordered[1]] = [reordered[1], reordered[0]];
+  assert.notEqual(computeCategoriesFingerprint(reordered), baseFp, "Order change must change fingerprint");
+
+  const redescribed = structuredClone(DEFAULT_CATEGORIES);
+  redescribed[0].description += "（新增测试规则）";
+  assert.notEqual(computeCategoriesFingerprint(redescribed), baseFp, "Description change must change fingerprint");
+
+  const taxPrompt = buildTaxonomyPrompt(
+    [{ id: 1, title: "OpenAI Docs", url: "https://platform.openai.com/docs" }],
+    { namingRule: "2-4 字精简标签" }
+  );
+  assert.ok(taxPrompt.includes("2-4 字精简标签") || taxPrompt.includes("精准标签"));
+  assert.ok(taxPrompt.includes("2-5 字") || taxPrompt.includes("2-5 个字") || taxPrompt.includes("精简"));
+
+  const subPrompt = buildSubcategoryTaxonomyPrompt(
+    { key: "ai_llm", label: "AI 大模型", description: "大模型与 Agent" },
+    [{ id: 1, title: "LangGraph", url: "https://langchain.com" }]
+  );
+  assert.ok(subPrompt.includes("2-5") || subPrompt.includes("精简") || subPrompt.includes("子标签"));
 });
 
 test("v2.3 strict naming hygiene: entire repository uses webss branding with zero legacy names or banned metaphors", () => {
