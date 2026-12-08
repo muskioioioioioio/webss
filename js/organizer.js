@@ -4,7 +4,9 @@
 // 3. 导出标准 Netscape Bookmark HTML（可直接导入 Chrome/Edge/Firefox/Safari）
 // 4. 导出 Markdown 梳理报告 / JSON 完整备份
 
+import { resolveEffectiveCategoryKey } from "./categories.js";
 import { VALUE_LABELS } from "./decisions-api.js";
+import { normalizeUrl } from "./scanner.js";
 
 function formatTimestamp(date = new Date()) {
   const pad = (n) => String(n).padStart(2, "0");
@@ -111,7 +113,11 @@ function buildSubgroupsForCategory(cat, list) {
 /**
  * 将已分类的标签页按最终目录分组（支持三级树：根目录 -> 一级目录 -> 二级子目录），并按留存价值降序排序
  */
-export function groupTabsByFinalCategory(tabs, categories, { deduplicate = true } = {}) {
+export function groupTabsByFinalCategory(
+  tabs,
+  categories,
+  { deduplicate = true, includeLowValue = true } = {}
+) {
   const catMap = new Map();
   for (const c of categories) {
     catMap.set(c.key, c);
@@ -121,12 +127,16 @@ export function groupTabsByFinalCategory(tabs, categories, { deduplicate = true 
   const seenUrls = new Set();
 
   for (const tab of tabs) {
-    if (deduplicate && seenUrls.has(tab.cleanUrl)) {
+    if (!includeLowValue && tab.decision?.likelyTemporary) {
       continue;
     }
-    seenUrls.add(tab.cleanUrl);
+    const dedupKey = tab.cleanUrl || normalizeUrl(tab.url);
+    if (deduplicate && seenUrls.has(dedupKey)) {
+      continue;
+    }
+    seenUrls.add(dedupKey);
 
-    const key = tab.decision?.finalCategory || "__unclassified__";
+    const key = resolveEffectiveCategoryKey(tab.decision, catMap);
     if (!buckets.has(key)) {
       buckets.set(key, []);
     }
@@ -202,12 +212,15 @@ export async function saveToChromeBookmarks(
     includeSourceTag = false
   } = {}
 ) {
-  const filteredTabs = includeLowValue
-    ? tabs
-    : tabs.filter((t) => !t.decision?.likelyTemporary);
+  if (typeof chrome === "undefined" || !chrome?.bookmarks?.create) {
+    throw new Error("当前环境不支持 Chrome Bookmarks API");
+  }
 
-  const groups = groupTabsByFinalCategory(filteredTabs, categories, { deduplicate });
-  const folderTitle = rootFolderName.trim() || `AI标签页整理_${formatTimestamp()}`;
+  const groups = groupTabsByFinalCategory(tabs, categories, { deduplicate, includeLowValue });
+  if (groups.length === 0) {
+    throw new Error("没有符合条件的可保存网页（请检查是否全被「跳过临时页」过滤）");
+  }
+  const folderTitle = rootFolderName.trim() || `webss_标签页整理_${formatTimestamp()}`;
 
   // parentId: "1" 通常是书签栏，"2" 通常是其他书签；如果不存在则回退到根节点第一个有效目录
   let targetParentId = parentId;
@@ -276,8 +289,8 @@ export async function saveToChromeBookmarks(
  * 一键在 Chrome 中按分类创建标签页分组（Tab Groups，按窗口分别分组；外部导入项自动跳过）
  */
 export async function applyChromeTabGroups(tabs, categories, { collapseGroups = false } = {}) {
-  if (!chrome.tabs.group || !chrome.tabGroups?.update) {
-    throw new Error("当前浏览器版本不支持 Tab Groups API");
+  if (typeof chrome === "undefined" || !chrome?.tabs?.group || !chrome?.tabGroups?.update) {
+    throw new Error("当前浏览器环境不支持 Tab Groups API");
   }
 
   // 查询当前依然存活的标签页，避免操作已被用户手动关闭的标签页
@@ -307,7 +320,7 @@ export async function applyChromeTabGroups(tabs, categories, { collapseGroups = 
       continue;
     }
 
-    const catKey = item.decision?.finalCategory || "__unclassified__";
+    const catKey = resolveEffectiveCategoryKey(item.decision, catMap);
     if (catKey === "__unclassified__") continue;
 
     if (!byWindow.has(live.windowId)) {
@@ -362,20 +375,50 @@ export async function applyChromeTabGroups(tabs, categories, { collapseGroups = 
 }
 
 /**
- * 仅关闭当前浏览器中完全重复的标签页（保留每个 URL 的主标签页，严格由用户主动确认触发，不触碰外部导入项）
+ * 仅关闭当前浏览器中完全重复的标签页：
+ * - 查询真实存活标签页，跳过已被关闭或用户后置固定（pinned）的标签页
+ * - 确保关闭后每个 cleanUrl 至少保留 1 个存活的 Chrome 标签页，绝不把最后一个存活页误关
  */
 export async function closeDuplicateTabs(tabs) {
+  if (typeof chrome === "undefined" || !chrome?.tabs?.query || !chrome?.tabs?.remove) {
+    throw new Error("当前浏览器环境不支持 Chrome Tabs API");
+  }
   const liveTabs = await chrome.tabs.query({});
-  const liveSet = new Set(liveTabs.map((t) => t.id));
+  const liveMap = new Map(liveTabs.map((t) => [t.id, t]));
+  const liveCountsByUrl = new Map();
 
-  const toClose = tabs
-    .filter((t) => !t.isExternal && t.chromeTabId != null && t.isDuplicate && !t.pinned && liveSet.has(t.chromeTabId))
-    .map((t) => t.chromeTabId);
+  for (const lt of liveTabs) {
+    const rawUrl = lt.url || lt.pendingUrl || "";
+    if (!rawUrl) continue;
+    const key = normalizeUrl(rawUrl);
+    liveCountsByUrl.set(key, (liveCountsByUrl.get(key) || 0) + 1);
+  }
+
+  const toClose = [];
+  const seenIds = new Set();
+
+  for (const t of tabs) {
+    if (t.isExternal || t.chromeTabId == null || !t.isDuplicate || t.pinned) continue;
+    if (seenIds.has(t.chromeTabId)) continue;
+    const live = liveMap.get(t.chromeTabId);
+    if (!live || live.pinned) continue;
+
+    const liveUrlKey = normalizeUrl(live.url || live.pendingUrl || t.url || "");
+    const remaining = liveCountsByUrl.get(liveUrlKey) || 0;
+    if (remaining <= 1) continue; // 安全底线：绝不关闭该网址最后 1 个存活标签页
+
+    liveCountsByUrl.set(liveUrlKey, remaining - 1);
+    seenIds.add(t.chromeTabId);
+    toClose.push(t.chromeTabId);
+  }
 
   if (toClose.length > 0) {
     await chrome.tabs.remove(toClose);
   }
-  return toClose.length;
+  return {
+    closedCount: toClose.length,
+    closedTabIds: toClose
+  };
 }
 
 /**
@@ -384,15 +427,15 @@ export async function closeDuplicateTabs(tabs) {
 export function buildNetscapeBookmarkHtml(
   tabs,
   categories,
-  { deduplicate = true, rootFolderName = "", includeSourceTag = false } = {}
+  { deduplicate = true, includeLowValue = true, rootFolderName = "", includeSourceTag = false } = {}
 ) {
-  const groups = groupTabsByFinalCategory(tabs, categories, { deduplicate });
+  const groups = groupTabsByFinalCategory(tabs, categories, { deduplicate, includeLowValue });
   const nowSec = Math.floor(Date.now() / 1000);
-  const rootTitle = rootFolderName.trim() || `AI标签页整理_${formatTimestamp()}`;
+  const rootTitle = rootFolderName.trim() || `webss_标签页整理_${formatTimestamp()}`;
 
   const lines = [
     "<!DOCTYPE NETSCAPE-Bookmark-file-1>",
-    "<!-- Generated by TabPrism v2.1 -->",
+    "<!-- Generated by webss v2.3 -->",
     '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
     "<TITLE>Bookmarks</TITLE>",
     "<H1>Bookmarks</H1>",
@@ -450,9 +493,9 @@ export function buildNetscapeBookmarkHtml(
 export function buildMarkdownReport(
   tabs,
   categories,
-  { deduplicate = true, includeSourceTag = false } = {}
+  { deduplicate = true, includeLowValue = true, includeSourceTag = false } = {}
 ) {
-  const groups = groupTabsByFinalCategory(tabs, categories, { deduplicate });
+  const groups = groupTabsByFinalCategory(tabs, categories, { deduplicate, includeLowValue });
   const sourceSet = new Set();
   for (const t of tabs) {
     for (const s of getTabSourcesList(t)) sourceSet.add(s);
@@ -460,7 +503,7 @@ export function buildMarkdownReport(
   const sourceNames = [...sourceSet];
 
   const lines = [
-    `# TabPrism 标签页 AI 梳理报告 (${formatTimestamp()})`,
+    `# webss 标签页 AI 梳理报告 (${formatTimestamp()})`,
     "",
     `- 总条目数：${tabs.length}`,
     `- 导出条目数（${deduplicate ? "已去重" : "含重复"}）：${groups.reduce(

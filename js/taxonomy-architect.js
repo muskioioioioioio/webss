@@ -12,8 +12,8 @@ export const DECISION_MODEL_GUIDE = {
   scenarios: [
     {
       badge: "choice · 单选分类",
-      title: "主题归类 & 大类二级裂变",
-      detail: "把 500–5,000+ 标签页按 8–15 个一级目录归类，或对 >50 条的大类裂变 4–8 个二级子目录；返回校准概率与 Top-2 候选，低于阈值自动入「待人工确认」。"
+      title: "主题归类 & 大类二级拆分",
+      detail: "把 500–5,000+ 标签页按 8–15 个一级目录归类，或对 >50 条的大类拆分为 4–8 个二级子目录；返回校准概率与 Top-2 候选，低于阈值自动入「待人工确认」。"
     },
     {
       badge: "score · 0~3 打分",
@@ -56,8 +56,8 @@ export const DECISION_MODEL_GUIDE = {
     },
     {
       step: "4",
-      title: "反哺优化 / 二级裂变 / 三级回写",
-      desc: "若「待人工确认」偏多，点快捷胶囊让 AI 诊断补强标准；单类 >50 条一键裂变二级子目录，最终输出三级书签树。"
+      title: "反哺优化 / 二级拆分 / 三级回写",
+      desc: "若「待人工确认」偏多，点快捷胶囊让 AI 诊断补强标准；单类 >50 条一键拆分为二级子目录，最终输出三级书签树。"
     }
   ]
 };
@@ -556,7 +556,7 @@ export function buildArchitectSystemPrompt(
       ? `\n当前「待人工确认（低置信度）」典型样本（共 ${snapshot.reviewCount} 条，展示置信度最低的前 ${snapshot.reviewSampleLines.length} 条）：\n${snapshot.reviewSampleLines.join("\n")}`
       : "";
 
-  return `你是 TabPrism 的「AI 分类架构师」，专精于个人信息架构（PARA / GTD / 主题知识库）与 Google Gemini Decisions API (gemini-decision-1) 判别式决策模型调优。
+  return `你是 webss 的「AI 分类架构师」，专精于个人信息架构（PARA / GTD / 主题知识库）与 Google Gemini Decisions API (gemini-decision-1) 判别式决策模型调优。
 
 你的职责是与用户进行**多轮对话讨论**，持续打磨一套高质量、互斥、易用、在「仅凭网页标题 + 域名 + URL 路径分类」场景下准确率极高的书签分类目录（Criteria）。
 

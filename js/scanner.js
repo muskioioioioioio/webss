@@ -8,8 +8,15 @@ const TRACKING_PARAMS = new Set([
   "utm_content",
   "utm_id",
   "fbclid",
+  "fb_action_ids",
   "gclid",
   "msclkid",
+  "yclid",
+  "igshid",
+  "mc_cid",
+  "mc_eid",
+  "_hsenc",
+  "_hsmi",
   "spm",
   "spm_id_from",
   "vd_source",
@@ -18,6 +25,15 @@ const TRACKING_PARAMS = new Set([
   "source",
   "feature"
 ]);
+
+/**
+ * 过滤并清洗站点图标地址（拦截 chrome:// 等导致扩展控制台报错的受限协议）
+ */
+export function sanitizeFavIconUrl(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  if (!s) return "";
+  return /^(https?:\/\/|data:image\/)/i.test(s) ? s : "";
+}
 
 /**
  * 规范化 URL，用于识别重复标签页（去除常见跟踪参数与末尾斜杠，保留核心路径与有意义的查询参数）
@@ -122,7 +138,7 @@ export async function scanAllChromeTabs({ includeInternal = false, sourceLabel =
       cleanUrl,
       domain: parts.domain,
       path: parts.path,
-      favIconUrl: t.favIconUrl || "",
+      favIconUrl: sanitizeFavIconUrl(t.favIconUrl),
       existingGroupId: t.groupId ?? -1,
       existingGroupTitle: groupInfo?.title || "",
       existingGroupColor: groupInfo?.color || "",

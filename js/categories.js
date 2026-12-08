@@ -204,91 +204,25 @@ export function normalizeCategories(categories) {
 }
 
 /**
- * 可选的阶段一能力：调用生成式 Gemini 模型（如 gemini-2.5-flash）
- * 一次性浏览所有标签页的域名与标题样本，为用户定制最贴合的分类目录。
+ * 将 tab.decision 解析为当前分类体系下合法的有效分组 key：
+ * - 无 decision 或未分类 → "__unclassified__"
+ * - 待人工确认 → "__review__"
+ * - finalCategory 仍在当前分类目录中 → 原 key
+ * - finalCategory 已被删除/改名 → 安全回退到 "other"（零数据静默丢失）
  */
-export async function suggestCategoriesWithGemini(tabs, apiKey, model = "gemini-2.5-flash") {
-  if (!apiKey) {
-    throw new Error("请先填写 Google AI Studio API Key");
+export function resolveEffectiveCategoryKey(decision, validCategoryKeys) {
+  if (!decision || !decision.finalCategory || decision.finalCategory === "__unclassified__") {
+    return "__unclassified__";
   }
-
-  // 按域名聚合统计，再抽取代表性标题，确保几百上千个标签页也能轻松塞进一次请求
-  const domainMap = new Map();
-  for (const t of tabs) {
-    const host = t.domain || "unknown";
-    if (!domainMap.has(host)) {
-      domainMap.set(host, { count: 0, samples: [] });
-    }
-    const entry = domainMap.get(host);
-    entry.count += 1;
-    if (entry.samples.length < 4 && t.title) {
-      entry.samples.push(t.title.slice(0, 80));
-    }
+  const raw = decision.finalCategory;
+  if (raw === "__review__") return "__review__";
+  if (!validCategoryKeys) return raw;
+  if (typeof validCategoryKeys.has === "function") {
+    return validCategoryKeys.has(raw) ? raw : "other";
   }
-
-  const sortedDomains = [...domainMap.entries()]
-    .sort((a, b) => b[1].count - a[1].count)
-    .slice(0, 120);
-
-  const summaryLines = sortedDomains.map(
-    ([host, info]) => `- ${host} (${info.count}个): ${info.samples.join(" | ")}`
-  );
-
-  const prompt = `你是一位信息架构专家。下面是一位用户 Chrome 浏览器中当前打开的 ${tabs.length} 个标签页的域名与代表性标题汇总。
-请你为用户设计一套最清晰、互斥、易管理的书签分类目录（8 到 15 个分类），用于后续交给 Google Gemini Decisions API (gemini-decision-1) 做单选归类。
-
-要求：
-1. 返回严格的 JSON 数组，不要包含 Markdown 代码块或任何额外解释文字。
-2. 每个对象必须包含字段：
-   - "key": 简短英文下划线标识符（仅含小写字母、数字、下划线，如 "ai_tools"）
-   - "label": 简洁中文目录名（4~10个字）
-   - "description": 清晰具体的分类判断标准（中文，25~80字，列举典型网站/主题，方便决策模型精准区分，且不同分类尽量避免重叠）
-3. 最后一个分类必须是 key 为 "other" 的兜底类。
-
-用户标签页汇总：
-${summaryLines.join("\n")}`;
-
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
-  )}:generateContent`;
-
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": apiKey
-    },
-    body: JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.2,
-        responseMimeType: "application/json"
-      }
-    })
-  });
-
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(`自动生成目录失败 (HTTP ${response.status}): ${errText.slice(0, 300)}`);
+  if (Array.isArray(validCategoryKeys)) {
+    const found = validCategoryKeys.some((c) => (typeof c === "string" ? c === raw : c?.key === raw));
+    return found ? raw : "other";
   }
-
-  const data = await response.json();
-  const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!rawText) {
-    throw new Error("Gemini 未返回有效的目录 JSON");
-  }
-
-  let parsed;
-  try {
-    const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```\s*$/, "").trim();
-    parsed = JSON.parse(cleaned);
-  } catch (e) {
-    throw new Error(`解析生成的分类 JSON 失败: ${e.message}`);
-  }
-
-  if (!Array.isArray(parsed) || parsed.length < 2) {
-    throw new Error("返回的分类数量不足，请重试");
-  }
-
-  return normalizeCategories(parsed);
+  return "other";
 }

@@ -178,7 +178,7 @@ test("parseNetscapeBookmarkHtml parses nested folders, entities, and skips inter
   assert.equal(res.tabs[1].existingGroupTitle, "");
 });
 
-test("parseImportedJson supports TabPrism JSON and validates compatible decisions", () => {
+test("parseImportedJson supports webss JSON and validates compatible decisions", () => {
   const payload = {
     version: "2.1.0",
     sourceLabel: "Chrome-工作",

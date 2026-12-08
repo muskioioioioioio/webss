@@ -218,6 +218,85 @@ export function detectProviderFromApiKey(rawKey) {
   return null;
 }
 
+function sleepMs(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function createHttpError(message, status, cause) {
+  const err = new Error(message, cause !== undefined ? { cause } : undefined);
+  err.status = status;
+  return err;
+}
+
+/**
+ * 带超时控制、429/5xx 指数退避重试的统一 HTTP 请求函数
+ */
+export async function fetchWithRetry(
+  url,
+  init = {},
+  { maxAttempts = 4, timeoutMs = 90_000, signal = undefined } = {}
+) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const attemptSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs);
+
+    let response;
+    try {
+      response = await fetch(url, { ...init, signal: attemptSignal });
+    } catch (err) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      if (err.name === "AbortError" && !signal) throw err;
+      if (attempt === maxAttempts) {
+        const msg =
+          err.name === "TimeoutError"
+            ? `请求超时（>${Math.round(timeoutMs / 1000)}s）`
+            : `网络请求失败: ${err.message}`;
+        throw new Error(msg, { cause: err });
+      }
+      await sleepMs(Math.min(1200 * 2 ** (attempt - 1), 12000), signal);
+      continue;
+    }
+
+    const retryable = response.status === 429 || response.status >= 500;
+    if (!retryable || attempt === maxAttempts) {
+      return response;
+    }
+
+    // 读取响应体释放连接后等待退避
+    try {
+      await response.text();
+    } catch {
+      // ignore body read error before retry
+    }
+
+    const retryAfter = response.headers.get("Retry-After");
+    let delayMs = Math.min(1200 * 2 ** (attempt - 1), 20000) + Math.random() * 300;
+    if (retryAfter) {
+      const sec = Number(retryAfter);
+      if (Number.isFinite(sec) && sec > 0) {
+        delayMs = Math.min(sec * 1000 + 200, 30000);
+      }
+    }
+    await sleepMs(delayMs, signal);
+  }
+  throw new Error("请求达到最大重试次数");
+}
+
 /**
  * 探测服务商实时可用模型并自动推荐最优模型
  */
@@ -233,15 +312,16 @@ export async function probeProviderAndRecommendModel(providerId, { apiKey = "", 
   if (providerId === "local_codex") {
     let resp;
     try {
-      resp = await fetch(`${effectiveBaseUrl}/health`, { method: "GET" });
-    } catch {
+      resp = await fetchWithRetry(`${effectiveBaseUrl}/health`, { method: "GET" }, { maxAttempts: 1, timeoutMs: 12_000 });
+    } catch (err) {
       throw new Error(
-        `无法连接到本地 Codex 桥接服务 (${effectiveBaseUrl})。请先在本机终端运行：node local-codex-bridge/codex-bridge.mjs`
+        `无法连接到本地 Codex 桥接服务 (${effectiveBaseUrl})。请先在本机终端运行：node local-codex-bridge/codex-bridge.mjs`,
+        { cause: err }
       );
     }
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data.ok) {
-      throw new Error(data.error || `本地 Codex 桥接异常 (HTTP ${resp.status})`);
+      throw createHttpError(data.error || `本地 Codex 桥接异常 (HTTP ${resp.status})`, resp.status);
     }
     return {
       ok: true,
@@ -283,12 +363,14 @@ export async function probeProviderAndRecommendModel(providerId, { apiKey = "", 
   // 3. Google Gemini（同时列出生成式免费模型并验证 Key）
   if (providerId === "gemini") {
     if (!apiKey) throw new Error("请先填写 Google AI Studio API Key");
-    const resp = await fetch(`${effectiveBaseUrl}/models?pageSize=100`, {
-      headers: { "x-goog-api-key": apiKey }
-    });
+    const resp = await fetchWithRetry(
+      `${effectiveBaseUrl}/models?pageSize=100`,
+      { headers: { "x-goog-api-key": apiKey } },
+      { maxAttempts: 2, timeoutMs: 20_000 }
+    );
     if (!resp.ok) {
       const txt = await resp.text();
-      throw new Error(`Gemini Key 验证失败 (HTTP ${resp.status}): ${txt.slice(0, 220)}`);
+      throw createHttpError(`Gemini Key 验证失败 (HTTP ${resp.status}): ${txt.slice(0, 220)}`, resp.status);
     }
     const data = await resp.json();
     const rawModels = Array.isArray(data.models) ? data.models : [];
@@ -340,10 +422,10 @@ export async function probeProviderAndRecommendModel(providerId, { apiKey = "", 
   }
 
   const modelsUrl = `${effectiveBaseUrl}/models`;
-  const resp = await fetch(modelsUrl, { method: "GET", headers });
+  const resp = await fetchWithRetry(modelsUrl, { method: "GET", headers }, { maxAttempts: 2, timeoutMs: 20_000 });
   if (!resp.ok) {
     const txt = await resp.text();
-    throw new Error(`${preset.name} 验证失败 (HTTP ${resp.status}): ${txt.slice(0, 220)}`);
+    throw createHttpError(`${preset.name} 验证失败 (HTTP ${resp.status}): ${txt.slice(0, 220)}`, resp.status);
   }
   const data = await resp.json();
   let ids = (Array.isArray(data.data) ? data.data : [])
@@ -405,7 +487,7 @@ export function extractJsonFromText(rawText) {
 
   try {
     return JSON.parse(candidate);
-  } catch {
+  } catch (err) {
     // 尝试提取最外层 [ ... ] 或 { ... }
     const firstBracket = candidate.indexOf("[");
     const firstBrace = candidate.indexOf("{");
@@ -419,9 +501,13 @@ export function extractJsonFromText(rawText) {
       end = candidate.lastIndexOf("}");
     }
     if (start !== -1 && end > start) {
-      return JSON.parse(candidate.slice(start, end + 1));
+      try {
+        return JSON.parse(candidate.slice(start, end + 1));
+      } catch (innerErr) {
+        throw new Error("无法从模型返回内容中解析出有效 JSON", { cause: innerErr });
+      }
     }
-    throw new Error("无法从模型返回内容中解析出有效 JSON");
+    throw new Error("无法从模型返回内容中解析出有效 JSON", { cause: err });
   }
 }
 
@@ -440,18 +526,21 @@ export async function callGenerativePrompt(
 
   // A. 本地 Codex CLI 桥接
   if (providerId === "local_codex") {
-    const resp = await fetch(`${effectiveBaseUrl}/v1/prompt`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        prompt,
-        model: effectiveModel === "default" ? "" : effectiveModel
-      }),
-      signal
-    });
+    const resp = await fetchWithRetry(
+      `${effectiveBaseUrl}/v1/prompt`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt,
+          model: effectiveModel === "default" ? "" : effectiveModel
+        })
+      },
+      { maxAttempts: 1, timeoutMs: 180_000, signal }
+    );
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data.ok) {
-      throw new Error(data.error || `本地 Codex 调用失败 (HTTP ${resp.status})`);
+      throw createHttpError(data.error || `本地 Codex 调用失败 (HTTP ${resp.status})`, resp.status);
     }
     return { text: data.text || "", inputTokens: 0 };
   }
@@ -481,24 +570,27 @@ export async function callGenerativePrompt(
     const endpoint = `${effectiveBaseUrl}/models/${encodeURIComponent(
       effectiveModel
     )}:generateContent`;
-    const resp = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey
+    const resp = await fetchWithRetry(
+      endpoint,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey
+        },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.15,
+            responseMimeType: "application/json"
+          }
+        })
       },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.15,
-          responseMimeType: "application/json"
-        }
-      }),
-      signal
-    });
+      { maxAttempts: 4, timeoutMs: 90_000, signal }
+    );
     const raw = await resp.text();
     if (!resp.ok) {
-      throw new Error(`Gemini (${effectiveModel}) 请求失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`);
+      throw createHttpError(`Gemini (${effectiveModel}) 请求失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`, resp.status);
     }
     const data = JSON.parse(raw);
     const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
@@ -510,8 +602,8 @@ export async function callGenerativePrompt(
   const headers = { "Content-Type": "application/json" };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   if (providerId === "openrouter") {
-    headers["HTTP-Referer"] = "https://github.com/gemini-tab-organizer";
-    headers["X-Title"] = "Gemini Decision Tab Organizer";
+    headers["HTTP-Referer"] = "https://github.com/muskioioioioioio/webss";
+    headers["X-Title"] = "webss";
   }
 
   const body = {
@@ -527,17 +619,19 @@ export async function callGenerativePrompt(
     ]
   };
 
-  // DeepSeek / Groq / SiliconFlow 支持 json_object（仅当请求要求返回对象时）
-  const resp = await fetch(`${effectiveBaseUrl}/chat/completions`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-    signal
-  });
+  const resp = await fetchWithRetry(
+    `${effectiveBaseUrl}/chat/completions`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body)
+    },
+    { maxAttempts: 4, timeoutMs: 90_000, signal }
+  );
 
   const raw = await resp.text();
   if (!resp.ok) {
-    throw new Error(`${preset.name} (${effectiveModel}) 请求失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`);
+    throw createHttpError(`${preset.name} (${effectiveModel}) 请求失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`, resp.status);
   }
   const data = JSON.parse(raw);
   const text = data?.choices?.[0]?.message?.content || "";
@@ -636,18 +730,21 @@ export async function callGenerativeChat(
       payload.systemInstruction = { parts: [{ text: systemText }] };
     }
 
-    const resp = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey
+    const resp = await fetchWithRetry(
+      endpoint,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey
+        },
+        body: JSON.stringify(payload)
       },
-      body: JSON.stringify(payload),
-      signal
-    });
+      { maxAttempts: 4, timeoutMs: 90_000, signal }
+    );
     const raw = await resp.text();
     if (!resp.ok) {
-      throw new Error(`Gemini (${effectiveModel}) 多轮对话失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`);
+      throw createHttpError(`Gemini (${effectiveModel}) 多轮对话失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`, resp.status);
     }
     const data = JSON.parse(raw);
     const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
@@ -660,7 +757,7 @@ export async function callGenerativeChat(
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   if (providerId === "openrouter") {
     headers["HTTP-Referer"] = "https://github.com/muskioioioioioio/webss";
-    headers["X-Title"] = "TabPrism";
+    headers["X-Title"] = "webss";
   }
 
   const chatMessages = [
@@ -668,20 +765,23 @@ export async function callGenerativeChat(
     ...convoMessages
   ];
 
-  const resp = await fetch(`${effectiveBaseUrl}/chat/completions`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      model: effectiveModel,
-      temperature: 0.3,
-      messages: chatMessages
-    }),
-    signal
-  });
+  const resp = await fetchWithRetry(
+    `${effectiveBaseUrl}/chat/completions`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: effectiveModel,
+        temperature: 0.3,
+        messages: chatMessages
+      })
+    },
+    { maxAttempts: 4, timeoutMs: 90_000, signal }
+  );
 
   const raw = await resp.text();
   if (!resp.ok) {
-    throw new Error(`${preset.name} (${effectiveModel}) 多轮对话失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`);
+    throw createHttpError(`${preset.name} (${effectiveModel}) 多轮对话失败 HTTP ${resp.status}: ${raw.slice(0, 260)}`, resp.status);
   }
   const data = JSON.parse(raw);
   const text = data?.choices?.[0]?.message?.content || "";
@@ -879,7 +979,7 @@ ${JSON.stringify(itemsPayload)}
 }
 
 /**
- * 构造「大分类自动裂变二级子目录」的摘要提示词（仅提取该大类下的域名与代表标题）
+ * 构造「大分类自动拆分二级子目录」的摘要提示词（仅提取该大类下的域名与代表标题）
  */
 export function buildSubcategoryTaxonomyPrompt(parentCategory, tabsInCategory) {
   const domainMap = new Map();

@@ -1,10 +1,11 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="TabPrism — Linear × macOS 极简风格 AI 标签页整理工作台与灵动岛控制中心" />
-  <title>TabPrism</title>
+  <meta name="color-scheme" content="light dark" />
+  <meta name="description" content="webss — Chrome 标签页与多浏览器书签 AI 批量分类整理工作台" />
+  <title>webss</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body class="mac-root">
@@ -50,10 +51,10 @@
 
     <!-- 灵动岛实时活动条（运行时浮现，点击左侧文案可展开调参面板） -->
     <div id="islandLiveStrip" class="island-live-strip hidden">
-      <div id="islandLiveOpenBtn" class="island-live-left" title="点击展开分类进度与速率调优">
+      <button type="button" id="islandLiveOpenBtn" class="island-live-left" title="点击展开分类进度与速率调优">
         <span class="island-live-pulse" aria-hidden="true"></span>
         <span id="islandLiveText" class="island-live-text">正在智能分类...</span>
-      </div>
+      </button>
       <div class="island-live-right">
         <div class="island-live-track">
           <div id="islandLiveFill" class="island-live-fill" style="width: 0%"></div>
@@ -68,7 +69,7 @@
       <div class="island-expanded-topbar">
         <div class="island-expanded-brand">
           <span class="island-brand-mark" aria-hidden="true"></span>
-          <span class="island-brand-name">TabPrism</span>
+          <span class="island-brand-name">webss</span>
         </div>
 
         <nav id="islandNav" class="island-nav" aria-label="灵动岛控制导航">
@@ -324,7 +325,7 @@
         <!-- 面板 4：分类目录编辑器 -->
         <section id="categoriesEditorSection" class="island-panel hidden" data-panel="categories">
           <div class="panel-row-head">
-            <span class="micro-hint">共 <strong id="catCountBadge" style="color:#FFFFFF">10</strong> 个一级分类 · <code>gemini-decision-1</code> 依据每条判断标准计算校准概率。</span>
+            <span class="micro-hint">共 <strong id="catCountBadge">10</strong> 个一级分类 · <code>gemini-decision-1</code> 依据每条判断标准计算校准概率。</span>
             <div class="btn-inline-group">
               <button type="button" id="addCategoryBtn" class="btn btn-island-ghost btn-sm">+ 新增分类</button>
               <button type="button" id="resetCategoriesBtn" class="btn btn-island-ghost btn-sm">恢复默认</button>
@@ -337,7 +338,7 @@
         <!-- 面板 5：多浏览器合并导入 -->
         <section id="importSection" class="island-panel hidden" data-panel="import">
           <div class="panel-row-head">
-            <span class="micro-hint">支持拖入多份 TabPrism JSON 或标准书签 HTML，自动跨浏览器规范化去重。</span>
+            <span class="micro-hint">支持拖入多份 webss JSON 备份或标准书签 HTML，自动跨浏览器规范化去重。</span>
             <label class="checkbox-label">
               <input type="checkbox" id="optReuseImportedDecisions" checked />
               <span>复用 JSON 中兼容的已有分类</span>
@@ -377,6 +378,10 @@
               <span>收藏 / 导出自动去重</span>
             </label>
             <label class="checkbox-label">
+              <input type="checkbox" id="optSkipTemp" />
+              <span>跳过疑似临时 / 登录 / 报错页</span>
+            </label>
+            <label class="checkbox-label">
               <input type="checkbox" id="optCollapseGroups" />
               <span>标签组创建后自动折叠</span>
             </label>
@@ -396,7 +401,7 @@
             </div>
             <div class="field-group">
               <label for="rootFolderNameInput">根文件夹名（留空自动带日期）</label>
-              <input type="text" id="rootFolderNameInput" placeholder="TabPrism 整理归档" />
+              <input type="text" id="rootFolderNameInput" placeholder="webss 标签页整理" />
             </div>
           </div>
 
@@ -423,7 +428,7 @@
     <!-- 顶部 56px 极简窗眉栏（左：引擎状态，中：灵动岛悬停区，右：静谧遥测数字） -->
     <div class="window-topbar" aria-label="状态栏">
       <div class="topbar-left">
-        <h1 class="sr-only">TabPrism 标签页整理工作台</h1>
+        <h1 class="sr-only">webss 标签页整理工作台</h1>
         <button type="button" id="workspaceEngineBadge" class="engine-status-btn" title="点击配置模型引擎">
           <span class="status-led" aria-hidden="true"></span>
           <span id="workspaceEngineLabel">gemini-decision-1</span>
@@ -462,7 +467,7 @@
 
           <div class="toolbar-right">
             <div class="view-mode-switch" role="group" aria-label="画布模式">
-              <button type="button" id="modePrismBtn" class="view-mode-btn" title="决策分拣动效视图">分拣</button>
+              <button type="button" id="modeSortBtn" class="view-mode-btn" title="决策分拣动效视图">分拣</button>
               <button type="button" id="modeListBtn" class="view-mode-btn active" title="明细审阅清单">清单</button>
             </div>
             <select id="sourceFilterSelect" class="hidden" title="按浏览器来源筛选">
@@ -495,7 +500,7 @@
 
         <div id="splitBanner" class="split-banner hidden"></div>
 
-        <div id="prismStageContainer" class="prism-stage-container hidden"></div>
+        <div id="sortingStageContainer" class="sort-stage-container hidden"></div>
 
         <div id="tabsList" class="tabs-list">
           <div class="empty-state">
@@ -517,6 +522,16 @@
       </section>
     </main>
   </div>
+
+  <!-- 原生模态确认弹窗（Top Layer · 零 window.confirm 阻塞） -->
+  <dialog id="confirmDialog" class="confirm-dialog" closedby="any" aria-labelledby="confirmDialogTitle">
+    <h2 id="confirmDialogTitle" class="confirm-dialog-title">确认操作</h2>
+    <p id="confirmDialogMessage" class="confirm-dialog-message"></p>
+    <form method="dialog" class="confirm-dialog-actions">
+      <button type="submit" value="cancel" id="confirmDialogCancelBtn" class="btn btn-subtle" autofocus>取消</button>
+      <button type="submit" value="confirm" id="confirmDialogOkBtn" class="btn btn-primary-mono">确认</button>
+    </form>
+  </dialog>
 
   <script type="module" src="js/app.js"></script>
 </body>

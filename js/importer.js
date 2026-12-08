@@ -1,10 +1,10 @@
 // 多浏览器 / 多 Chrome Profile 合并导入引擎（v2.1）
 // 支持导入：
-// 1. TabPrism 导出的 JSON 备份（v2.0 / v2.1）或通用标签页 JSON 数组
-// 2. 标准 Netscape Bookmark HTML（Chrome / Edge / Firefox / Safari / TabPrism 导出书签）
+// 1. webss 导出的 JSON 备份（v2.0+）或通用标签页 JSON 数组
+// 2. 标准 Netscape Bookmark HTML（Chrome / Edge / Firefox / Safari / webss 导出书签）
 // 并提供跨来源 URL 规范化去重、来源标签聚合与按来源移除能力。
 
-import { extractUrlParts, isSystemOrInternalUrl, normalizeUrl } from "./scanner.js";
+import { extractUrlParts, isSystemOrInternalUrl, normalizeUrl, sanitizeFavIconUrl } from "./scanner.js";
 
 let importSeq = 0;
 
@@ -44,7 +44,7 @@ export function inferSourceLabelFromFilename(filename) {
     .replace(/[_-]?20\d{2}[-_]?\d{2}[-_]?\d{2}(?:[_-]?\d{4,6})?$/i, "")
     .replace(/^chrome_tabs_backup[_-]?/i, "")
     .replace(/^chrome_bookmarks_gemini[_-]?/i, "")
-    .replace(/^tabprism[_-]?(?:backup|export)?[_-]?/i, "")
+    .replace(/^webss[_-]?(?:backup|export)?[_-]?/i, "")
     .replace(/^bookmarks[_-]?/i, "")
     .trim();
 
@@ -88,7 +88,7 @@ function createImportedTabRecord(raw, sourceLabel, idx, { reuseDecisions = true,
     cleanUrl,
     domain: parts.domain,
     path: parts.path,
-    favIconUrl: typeof raw.favIconUrl === "string" && /^https?:\/\//i.test(raw.favIconUrl) ? raw.favIconUrl : "",
+    favIconUrl: sanitizeFavIconUrl(raw.favIconUrl),
     existingGroupId: -1,
     existingGroupTitle: String(raw.existingGroupTitle || raw.folderPath || "").trim().slice(0, 120),
     existingGroupColor: "",
@@ -103,7 +103,7 @@ function createImportedTabRecord(raw, sourceLabel, idx, { reuseDecisions = true,
 }
 
 /**
- * 解析标准 Netscape Bookmark HTML（兼容 Chrome / Edge / Firefox / Safari / TabPrism 导出文件）
+ * 解析标准 Netscape Bookmark HTML（兼容 Chrome / Edge / Firefox / Safari / webss 导出文件）
  * 纯 JS 实现，不依赖 DOMParser，同时兼容浏览器与 Node.js 单测环境。
  */
 export function parseNetscapeBookmarkHtml(
@@ -192,7 +192,7 @@ export function parseNetscapeBookmarkHtml(
 }
 
 /**
- * 解析 TabPrism JSON 备份或通用书签/标签页 JSON
+ * 解析 webss JSON 备份或通用书签/标签页 JSON
  */
 export function parseImportedJson(
   jsonText,
@@ -202,7 +202,7 @@ export function parseImportedJson(
   try {
     parsed = JSON.parse(String(jsonText || ""));
   } catch (err) {
-    throw new Error(`JSON 格式解析失败：${err.message}`);
+    throw new Error(`JSON 格式解析失败：${err.message}`, { cause: err });
   }
 
   let rawItems = null;
@@ -265,7 +265,7 @@ export function parseImportedJson(
   }
 
   return {
-    format: "tabprism_json",
+    format: "webss_json",
     sourceLabel: effectiveSource,
     tabs,
     skippedCount,

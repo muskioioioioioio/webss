@@ -32,14 +32,20 @@ function isAllowedOrigin(origin) {
 
 function sendJson(res, statusCode, payload, origin = "") {
   const headers = {
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store"
+    "Cache-Control": "no-store",
+    Vary: "Origin"
   };
   if (origin && isAllowedOrigin(origin)) {
     headers["Access-Control-Allow-Origin"] = origin;
     headers["Access-Control-Allow-Headers"] = "Content-Type";
     headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
   }
+  if (statusCode === 204) {
+    res.writeHead(204, headers);
+    res.end();
+    return;
+  }
+  headers["Content-Type"] = "application/json; charset=utf-8";
   res.writeHead(statusCode, headers);
   res.end(JSON.stringify(payload));
 }
@@ -62,7 +68,7 @@ function readJsonBody(req) {
         const text = Buffer.concat(chunks).toString("utf8");
         resolve(text ? JSON.parse(text) : {});
       } catch (e) {
-        reject(new Error(`无效的 JSON 请求体: ${e.message}`));
+        reject(new Error(`无效的 JSON 请求体: ${e.message}`, { cause: e }));
       }
     });
     req.on("error", reject);
@@ -96,7 +102,7 @@ function runCodexExec(prompt, model = "") {
   return new Promise((resolve, reject) => {
     const outFile = path.join(
       os.tmpdir(),
-      `codex-tab-organizer-${crypto.randomBytes(8).toString("hex")}.txt`
+      `webss-codex-${crypto.randomBytes(8).toString("hex")}.txt`
     );
 
     const args = [
@@ -123,10 +129,16 @@ function runCodexExec(prompt, model = "") {
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let killEscalationTimer = null;
 
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill("SIGTERM");
+      killEscalationTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }, 3000);
     }, REQUEST_TIMEOUT_MS);
 
     child.stdout.on("data", (d) => (stdout += d.toString("utf8")));
@@ -134,12 +146,14 @@ function runCodexExec(prompt, model = "") {
 
     child.on("error", (e) => {
       clearTimeout(timer);
+      clearTimeout(killEscalationTimer);
       try { fs.unlinkSync(outFile); } catch {}
-      reject(new Error(`启动 codex 失败: ${e.message}`));
+      reject(new Error(`启动 codex 失败: ${e.message}`, { cause: e }));
     });
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearTimeout(killEscalationTimer);
       let fileText = "";
       try {
         if (fs.existsSync(outFile)) {
@@ -187,12 +201,14 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  const pathname = new URL(req.url || "/", `http://${HOST}:${PORT}`).pathname;
+
   if (req.method === "OPTIONS") {
-    sendJson(res, 204, {}, origin);
+    sendJson(res, 204, null, origin);
     return;
   }
 
-  if (req.method === "GET" && req.url === "/health") {
+  if (req.method === "GET" && pathname === "/health") {
     const ver = await checkCodexVersion();
     if (!ver.ok) {
       sendJson(res, 503, { ok: false, error: ver.error }, origin);
@@ -212,7 +228,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (req.method === "POST" && req.url === "/v1/prompt") {
+  if (req.method === "POST" && pathname === "/v1/prompt") {
     try {
       const body = await readJsonBody(req);
       const prompt = String(body.prompt || "").trim();
@@ -233,11 +249,20 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, async () => {
+  const addr = server.address();
+  const actualPort = typeof addr === "object" && addr ? addr.port : PORT;
   const ver = await checkCodexVersion();
   console.log("=========================================================");
-  console.log(`本地 Codex CLI 安全桥接服务已启动: http://${HOST}:${PORT}`);
+  console.log(`本地 Codex CLI 安全桥接服务已启动: http://${HOST}:${actualPort}`);
   console.log(`安全限制: 仅监听本机 127.0.0.1 | 仅允许 chrome-extension:// | read-only 沙箱`);
   console.log(ver.ok ? `✓ 已检测到 Codex CLI: ${ver.version}` : `⚠ ${ver.error}`);
   console.log("按 Ctrl+C 可随时停止服务。");
   console.log("=========================================================");
 });
+
+function shutdown() {
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

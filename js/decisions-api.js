@@ -20,8 +20,8 @@ export const VALUE_LABELS = [
 ];
 
 export class DecisionApiError extends Error {
-  constructor(message, { status = 0, code = "", retryable = false, isSafety = false } = {}) {
-    super(message);
+  constructor(message, { status = 0, code = "", retryable = false, isSafety = false, cause = undefined } = {}) {
+    super(message, cause !== undefined ? { cause } : undefined);
     this.name = "DecisionApiError";
     this.status = status;
     this.code = code;
@@ -102,11 +102,15 @@ function sleep(ms, signal) {
 }
 
 /**
- * 调用 POST /v1beta/decisions，内置 429/5xx 指数退避重试与 400 安全拦截识别
+ * 调用 POST /v1beta/decisions，内置单次超时控制、429/5xx 指数退避重试与 400 安全拦截识别
  */
-export async function callGeminiDecisions(body, apiKey, { maxAttempts = 5, signal } = {}) {
+export async function callGeminiDecisions(body, apiKey, { maxAttempts = 5, timeoutMs = 45_000, signal } = {}) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let response;
+    const attemptSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs);
+
     try {
       response = await fetch(DECISIONS_ENDPOINT, {
         method: "POST",
@@ -115,12 +119,14 @@ export async function callGeminiDecisions(body, apiKey, { maxAttempts = 5, signa
           "x-goog-api-key": apiKey
         },
         body: JSON.stringify(body),
-        signal
+        signal: attemptSignal
       });
     } catch (err) {
-      if (err.name === "AbortError") throw err;
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      if (err.name === "AbortError" && !signal) throw err;
       if (attempt === maxAttempts) {
-        throw new DecisionApiError(`网络请求失败: ${err.message}`, { retryable: true });
+        const msg = err.name === "TimeoutError" ? `请求超时（>${Math.round(timeoutMs / 1000)}s）` : `网络请求失败: ${err.message}`;
+        throw new DecisionApiError(msg, { retryable: true, cause: err });
       }
       await sleep(Math.min(1500 * 2 ** (attempt - 1), 15000), signal);
       continue;
@@ -282,7 +288,7 @@ export async function classifyTabWithDecisionModel(
 }
 
 /**
- * 为大分类二次裂变构造 Gemini Decisions API 请求体（仅评估二级子目录 choice，极速省额）
+ * 为大分类二级拆分构造 Gemini Decisions API 请求体（仅评估二级子目录 choice，极速省额）
  */
 export function buildSubcategoryDecisionRequest(tab, parentCategory, subcategories) {
   const criteriaMap = {};

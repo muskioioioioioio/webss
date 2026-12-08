@@ -191,9 +191,9 @@ test("diffCategories accurately identifies added, modified, removed, and unchang
   assert.equal(diff.unchanged.length, 1);
 });
 
-test("v2.2 manifest version and system prompt guide integrity", () => {
+test("v2.3 manifest version and system prompt guide integrity", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
-  assert.equal(manifest.version, "2.2.0");
+  assert.equal(manifest.version, "2.3.0");
 
   const snap = buildArchitectContextSnapshot([], normalizeCategories(DEFAULT_CATEGORIES));
   const sys = buildArchitectSystemPrompt(snap);

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "TabPrism — AI 标签页棱镜整理器",
-  "version": "2.2.0",
-  "description": "AI 分类架构师多轮共创目录 + Gemini Decision 1 万级精准分类，支持免费 Gemini 4 / DeepSeek / 本地 Codex、6 套高效分类法、大分类二级裂变与多浏览器合并整理。",
+  "name": "webss — Chrome 标签页 AI 批量分类整理器",
+  "version": "2.3.0",
+  "description": "只读扫描全窗口标签页与多浏览器书签，去重后通过 AI 分类并一键保存为三级书签、标签组或 HTML/Markdown/JSON，支持多轮定制目录与二级子目录拆分。",
   "permissions": [
     "tabs",
     "tabGroups",
@@ -18,12 +18,16 @@
     "http://127.0.0.1/*",
     "http://localhost/*"
   ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
   "background": {
     "service_worker": "background.js",
     "type": "module"
   },
   "action": {
-    "default_title": "打开 TabPrism 标签页智能整理器",
+    "default_title": "打开 webss 标签页整理工作台",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

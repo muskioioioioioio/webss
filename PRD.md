@@ -1,8 +1,8 @@
-# TabPrism — 产品需求文档（PRD）
+# webss — 产品需求文档（PRD）
 
-> **版本**：v2.2（已完成 P0 超大规模能力 + AI 分类架构师多轮共创工作台）  
+> **版本**：v2.3（已完成全量工程化加固 + macOS 灵动岛双模工作台 + 真实决策驱动 3D 分拣台 + 生产打包）  
 > **定位**：面向重度浏览器用户的 Chrome Manifest V3 AI 标签页整理扩展（零后端、零误删、多模型/本地 Codex 混合架构）  
-> **目标仓库**：`muskioioioioioio/webss`（项目品牌名：`TabPrism`）
+> **目标仓库**：`muskioioioioioio/webss`（项目名：`webss`）
 
 ---
 
@@ -20,14 +20,14 @@
 
 | 原则 | 具体落地要求 |
 |---|---|
-| **零数据丢失（Non-Destructive）** | 扫描只读、不唤醒休眠标签页（discarded tabs）、不关闭任何原标签页；写入书签始终新建带日期的独立根文件夹，绝不覆盖或删除原有书签。 |
-| **概率驱动 + 置信度兜底** | 基于 `gemini-decision-1` 的校准概率输出，低于阈值（默认 `0.70`）或命中兜底类 `other` 的页面自动进入「⚠️ 待人工确认」，杜绝静默错分。 |
-| **免费优先 + 多引擎混搭** | 支持「阶段一多轮对话定制目录」与「阶段二全量分类」使用不同引擎（例如：免费 Gemini 4 / 本地 Codex / DeepSeek 多轮打磨目录 + `gemini-decision-1` 免费跑全量分类）。 |
-| **开箱即用（Zero-Build MV3）** | 纯原生 ES Modules + 严格遵守 MV3 CSP（无内联脚本/事件、无外部 CDN），解压后 `chrome://extensions/` 加载即用。 |
+| **零数据丢失（Non-Destructive）** | 扫描只读、不唤醒休眠标签页（discarded tabs）、不关闭任何原标签页；写入书签始终新建带日期的独立根文件夹；分类目录变动后旧 key 通过 `resolveEffectiveCategoryKey` 安全回退 `other`，不静默丢数据；关闭重复页实时查询存活状态并保护固定页与最后 1 个存活主页面。 |
+| **零模拟 · 真实概率驱动** | 所有列表统计与 3D Bento 分拣台严格使用真实 AI 决策与校准置信度，绝不使用哈希伪造概率分布或截断目录；低于阈值（默认 `0.70`）或命中 `other` 自动进入「待人工确认」。 |
+| **免费优先 + 多引擎混搭** | 支持「阶段一多轮对话定制目录」与「阶段二全量分类」使用不同引擎；统一使用 45s 超时 + `Retry-After` 指数退避重试 + `401/403` 快速失败；非本机自定义 OpenAI 域名通过 `optional_host_permissions` 按需授权。 |
+| **开箱即用（Zero-Build MV3）** | 纯原生 ES Modules + 严格遵守 MV3 CSP（无内联脚本/事件、无外部 CDN、无 `innerHTML` 动态拼装），提供 `scripts/package.mjs` 一键全检并构建纯净安装包。 |
 
 ---
 
-## 3. 核心业务流程（三步漏斗 + 多轮共创 + 二级裂变架构）
+## 3. 核心业务流程（三步漏斗 + 多轮协同设计 + 二级拆分架构）
 
 ```text
 [当前 Chrome 全窗口标签页 + 多浏览器 JSON / 书签 HTML 合并输入]
@@ -43,78 +43,61 @@
    ├─ score:  0~3 留存价值等级（核心资产 / 值得收藏 / 短期参考 / 临时页）
    └─ noul:   是否实质内容（筛出空白页 / 登录页 / 404 / 跳转页）
         │
-        ├─ confidence >= 阈值 ──▶ 自动归入对应一级分类（按价值降序排列）
-        │      └─ 单类 > 50 条（可手动触发）──▶ ✨ 一键裂变 4~8 个二级子目录并定向重跑
+        ├─ confidence >= 阈值 ──▶ 自动归入对应一级分类（Bento 卡片真实飞入 & 按价值降序排列）
+        │      └─ 单类 > 50 条（可手动触发）──▶ ✨ 一键拆分 4~8 个二级子目录并定向重跑
         └─ confidence < 阈值或 other ──▶ 进入「待人工确认」+ Top-2 快捷建议芯片
                └─ 可一键把低置信度样本送回「AI 分类架构师」反哺优化 Criteria！
         │
         ▼ (4. 交互式复核 + 一键输出)
+   ├─ 可选「跳过低价值/临时页」（optSkipTemp）过滤临时网页
    ├─ Chrome 书签树（自动支持 根目录 → 一级目录 → 二级子目录 三层结构）
-   ├─ Chrome 彩色标签页分组（Tab Groups，自动跳过外部导入项）
+   ├─ Chrome 彩色标签页分组（Tab Groups，自动跳过外部导入项与固定标签页）
    ├─ Netscape 标准书签 HTML（三层嵌套）/ Markdown 报告 / JSON 备份（含来源元数据）
-   └─ （可选，需二次确认）仅关闭当前浏览器中的重复副本标签页
+   └─ （可选，原生 <dialog> 二次确认）安全关闭当前浏览器中存活的重复副本标签页
 ```
 
 ---
 
-## 4. 已实现功能清单（v2.2 基线）
+## 4. 已实现功能清单（v2.3 基线）
 
 ### 4.1 扫描与去重引擎 (`js/scanner.js`)
-- 全窗口采集：`chrome.tabs.query({})` + `chrome.tabGroups.query({})`，保留窗口编号、休眠状态、固定状态、原有分组名与当前浏览器来源标签。
-- URL 规范化：剥离 `utm_*`、`fbclid`、`gclid`、`spm`、`vd_source` 等跟踪参数与末尾斜杠，精准识别重复副本。
+- 全窗口采集：`chrome.tabs.query({})` + `chrome.tabGroups.query({})`，保留窗口编号、休眠状态、固定状态、原有分组名与当前浏览器来源标签；使用 `sanitizeFavIconUrl` 过滤内部/非安全图标 URL。
+- URL 规范化：剥离 `utm_*`、`fbclid`、`fb_action_ids`、`gclid`、`msclkid`、`yclid`、`igshid`、`mc_cid`、`mc_eid`、`spm`、`vd_source`、`_hsenc`、`_hsmi` 等跟踪参数与末尾斜杠。
 - 重复页复用策略：仅对唯一主页面调用模型，副本自动继承分类结果，零重复 Token 消耗。
 
 ### 4.2 判别式决策引擎 (`js/decisions-api.js`)
 - 接口：`POST https://generativelanguage.googleapis.com/v1beta/decisions`，模型：`gemini-decision-1`。
-- 单次请求共享 `input`（只计 1 次输入 token，输出恒为 0 token），并行评估 `category (choice)`、`keep_value (score)`、`is_useful (noul)`；二级裂变阶段采用轻量单问 `subcategory (choice)` 极速定向细分。
-- 工程健壮性：
-  - 严格校验返回概率分布与 `confidence`；
-  - `429 / 5xx` 遵循 `Retry-After` 指数退避重试；
-  - `400` 安全过滤拦截优雅降级归入「待人工确认 / 其他」，绝不中断整批任务。
+- 单次请求共享 `input`（只计 1 次输入 token，输出恒为 0 token），并行评估 `category (choice)`、`keep_value (score)`、`is_useful (noul)`；二级拆分阶段采用轻量单问 `subcategory (choice)`。
+- 工程健壮性：使用 `AbortSignal.any([signal, AbortSignal.timeout(45_000)])` 区分用户主动取消与可重试超时；`429 / 5xx` 遵循 `Retry-After` 指数退避重试；`400` 安全过滤拦截优雅降级归入「待人工确认 / 其他」。
 
-### 4.3 多模型引擎与自动推荐 (`js/llm-providers.js`)
+### 4.3 多模型引擎、弹性重试与按需域名权限 (`js/llm-providers.js`, `manifest.json`)
 - **API Key 前缀自动识别**：`AIza` → Google Gemini；`sk-or-v1-` → OpenRouter；`gsk_` → Groq；`sk-` → DeepSeek（可切换硅基流动/自定义）。
-- **实时 `/models` 探测与多轮对话底层 (`callGenerativeChat`)**：
-  - Google Gemini：`gemini-decision-1`（10,000 RPD 免费）+ 免费生成模型（`gemini-4-hydrogen` / `gemini-3.8-flash` / `gemini-3.5-flash-lite`）
-  - DeepSeek 官方 API：`deepseek-flash`（V4.1）/ `deepseek-v4-pro`（每批 25 页打包）
-  - Groq / OpenRouter (`:free`) / 硅基流动 SiliconFlow / 自定义 OpenAI 兼容（含本地 Ollama）
-  - Chrome 官方内置端侧 AI：`LanguageModel.create()` (Gemini Nano，100% 离线免费)
-  - 网页版 Gemini / Chrome 右上角「Ask Gemini」零风控剪贴板协作（复制完整带上下文提示词 → 粘贴回 JSON）
+- **统一重试与超时 (`fetchWithRetry`)**：模型探测、对话与批量分类请求均具备 45s 超时、遵循 `Retry-After` 的 `429/5xx` 退避重试，以及 `401/403` 快速失败保护。
+- **按需权限 (`optional_host_permissions`)**：使用非本机 `custom_openai` 地址时，在用户手势同步触发阶段按需请求对应 Origin 访问权限，避免上架过度索权。
 
 ### 4.4 本地 Codex CLI 只读安全桥接 (`local-codex-bridge/`)
-- 零依赖 Node.js HTTP 服务，仅监听 `127.0.0.1:18765`。
-- 严格校验 `Origin`，仅放行 `chrome-extension://` 来源，拦截一切外部网页请求（HTTP 403）。
-- 通过 `stdin` 传入提示词并强制以 `codex exec --skip-git-repo-check --sandbox read-only -o <tmpfile> -` 只读执行，串行队列调度防止进程争抢。
+- 零依赖 Node.js HTTP 服务，仅监听 `127.0.0.1:18765`，严格放行 `chrome-extension://` Origin 拒绝外部跨域（403），`OPTIONS` 204 返回空响应体并携带 `Vary: Origin`，支持 3s `SIGKILL` 兜底回收与 `SIGINT/SIGTERM` 优雅关闭。
 
-### 4.5 交互工作台与一键回写 (`dashboard.html`, `js/app.js`, `js/organizer.js`)
-- 点击图标打开独立全屏工作台标签页（解决 Chrome Popup 失焦关闭问题）。
-- 每 5 条自动保存断点至 `chrome.storage.local`，支持暂停/续跑、分页渲染（支持千级列表无卡顿）、实时拖动置信度滑块重算一级与二级路由。
-- 支持一键保存到 Chrome 书签、一键创建 Chrome 标签组、导出 Netscape Bookmark HTML / Markdown / JSON，以及带确认弹窗的「仅关闭重复副本页」。
+### 4.5 灵动岛双模工作台与真实 Bento 智能分拣台 (`dashboard.html`, `styles.css`, `js/app.js`, `js/sorting-stage.js`)
+- 顶部 macOS 风格灵动岛控制台收纳所有核心面板，支持 `⌘/Ctrl+K`、`1-7`、`Esc`、`/` 快捷键；遵循系统深浅色偏好并与 `<meta name="color-scheme">` 联动；采用原生模态 `<dialog id="confirmDialog">` 替代阻塞式原生 `confirm`。
+- 列表与 3D Bento 分拣双视图共享状态与来源筛选：智能分拣台严格消费真实 AI 决策（`ingestRealDecision` 实时飞入、已归类集合回放、任意坞站检视器重分配与阈值联动），绝不截断分类或伪造模拟数据。
+- 目录编辑器草稿隔离保存，批量操作防抖落盘并于 `pagehide` 自动刷新保存；严格使用 DOM API 与 `replaceChildren`，全量消除 `innerHTML` 与开发期遗留文件。
 
-### 4.6 大分类一键自动裂变二级子目录（v2.1 · `js/categories.js`, `js/decisions-api.js`, `js/organizer.js`）
-- **自动提示与阈值检测**：当某一级分类下唯一网页数超过 `50` 条时，左侧导航显示「可拆分」徽标，右侧展示高亮引导横幅与「✨ 自动拆分二级子目录」按钮（≥ 6 条亦可按需手动触发）。
-- **定向摘要 + 定向细分**：仅提取该大类下的域名/标题样本调用生成式模型产出 4–8 个互斥二级子目录（含显式 `other` 兜底），再用 `gemini-decision-1` 或当前批量模型仅重跑该大类（支持暂停、断点续跑与撤销拆分）。
-- **三级交互与三层书签输出**：左侧分类树嵌套展示二级子目录、列表支持候选芯片一键细分及下拉框 `一级 ↳ 二级` 精确调整；Chrome 书签、Netscape HTML 与 Markdown 报告自动升级为 `根目录 → 一级目录 → 二级子目录` 三层树。
+### 4.6 大分类二级拆分、多源导入与安全回写 (`js/categories.js`, `js/importer.js`, `js/organizer.js`)
+- `resolveEffectiveCategoryKey` 保障历史/已删分类数据零静默丢失；`optSkipTemp` 可选过滤低价值临时页面；`closeDuplicateTabs` 基于实时标签页状态跳过后置固定页并绝不关闭任何 URL 的最后一个存活主页面。
 
-### 4.7 多浏览器 / 多 Chrome Profile 合并导入（v2.1 · `js/importer.js`）
-- **多格式批量导入**：支持一次性选择或拖拽多份 TabPrism JSON 备份与标准 Netscape Bookmark HTML（Chrome / Edge / Firefox / Safari），自动识别文件格式并保留原书签目录路径作为上下文提示。
-- **跨来源去重与来源聚合**：统一 URL 规范化去重（同 URL 优先以本机实时标签页为主记录），自动聚合来源标签（如 `[Chrome-当前 · Edge-个人]`），支持自定义本机来源名、按来源筛选、单来源一键移除，以及可选复用兼容的已有分类结果。
-- **安全回写隔离**：创建 Chrome Tab Groups 与「仅关闭重复页」自动跳过外部导入条目；保存到书签 / 导出 HTML / Markdown 时支持可选附加来源标签前缀，导出 JSON 附带 `version` 与 `sourceLabel` 便于跨 Profile 往返合并。
-
-### 4.8 AI 分类架构师多轮对话 & 决策模型实战指南（v2.2 新增 · `js/taxonomy-architect.js`）
-- **内置决策模型实战指南（`DECISION_MODEL_GUIDE`）**：在工作台内直观呈现 `gemini-decision-1` 的 4 大高频适用场景（`choice` / `score` / `noul` / 并行多问零输出 Token）、5 条 Criteria 黄金法则（不看 key 只看 description、MECE 互斥、标题/域名锚点与排除边界、`other` 兜底、低置信度反哺迭代）以及 4 步标准整理流程。
-- **6 套高效分类法 + 4 种命名规范预设**：内置综合全景法、PARA 行动导向法、GTD 极简行动队列、研发/极客知识库、内容创作/自媒体素材库、学术研究/系统学习法，以及「序号 + Emoji」「极简中文」「行动前缀」「中英双语」命名风格，支持一键直接套用或结合当前扫描网页发给 AI 定制。
-- **上下文感知的多轮对话迭代**：自动注入当前域名分布、标题样本、现行目录与「待人工确认」中置信度最低的 15 个样本；内置 6 枚预制场景提示词胶囊（MECE 重叠审查、PARA 重构、序号+Emoji 命名、诊断待确认反哺 Criteria、拆大合小、补全标题与域名锚点），支持自由多轮追问。
-- **双通道结构化预览 + 一键撤回 + 零 Key 剪贴板**：每轮回复同时展示中文解释、决策调优提示与「目录变更 Diff 预览卡片（`+新增 / ~调整 / -移除`）」，绝不静默覆盖，点击「✓ 应用此版目录」后支持「↶ 撤回上次应用」；无 API Key 时亦可一键复制带完整上下文的提示词去网页版 Gemini 讨论。
+### 4.7 多格式测试与零依赖发布打包 (`tests/`, `scripts/package.mjs`)
+- `node scripts/package.mjs` 运行全量测试，校验 MV3 清单、版本号、描述长度、PNG 图标像素尺寸、CSP 合规及零 `dev/` 残留后，输出仅包含运行时必需文件的 `dist/webss-v2.3.0.zip`。
 
 ---
 
-## 5. 后续扩展优化路线图（供后续会话直接迭代）
+## 5. 后续扩展优化路线图
 
-### P0（已完成 ✅ — v2.1 / v2.2）
-- [x] **大分类一键自动裂变二级子目录（Hierarchical Split）**
+### P0（已完成 ✅ — v2.1 – v2.3）
+- [x] **大分类一键自动拆分二级子目录（Hierarchical Split）**
 - [x] **多浏览器 / 多 Chrome Profile 合并导入**
 - [x] **AI 分类架构师多轮对话调整目录 + 决策模型使用场景/分类法指南**
+- [x] **v2.3 生产级重构与真实端到端全流程验证（移除全部开发残留与模拟数据、灵动岛 + 真实 Bento 分拣台、统一超时重试、安全关闭重复页、纯净 ZIP 发布脚本）**
 
 ### P1（分类准确率增强）
 1. **模糊标题正文摘要抓取（可选权限）**
@@ -128,7 +111,7 @@
 4. **增量定期整理（Incremental Sync）**
    - 记录历史已归档 URL 指纹，后续每次打开仅扫描并分类「新增未归档标签页」，并追加到指定书签夹。
 5. **GitHub Actions CI & Release 自动打包**
-   - 增加自动化测试工作流（基于已有 `tests/*.test.mjs` 校验 MV3 manifest、CSP 合规、核心模块单测）并在打 tag 时自动发布 `tabprism.zip` Release。
+   - 增加自动化测试工作流（基于已有 `tests/*.test.mjs` 与 `scripts/package.mjs` 校验）并在打 tag 时自动发布 `webss-v<version>.zip` Release。
 
 ---
 
