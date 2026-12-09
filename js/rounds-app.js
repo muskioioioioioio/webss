@@ -193,7 +193,7 @@ function renderList() {
         const a = ctx.rs.assignments[k];
         const rej = ctx.rs.rejections[k]?.map((id) => R.getNode(ctx.rs, id)?.label).filter(Boolean) || [];
         const tags = [];
-        if (a) tags.push(`<span class="tag ${a.source}">${{ human: "人工确认", ai: "AI归类", verified: "验证通过" }[a.source]}${a.source === "ai" ? ` ${Math.round(a.confidence * 100)}%` : ""}</span>`);
+        if (a) tags.push(`<span class="tag ${a.source}">${{ human: "人工确认", ai: "AI归类", verified: "验证通过" }[a.source]}${a.source === "ai" && a.confidence > 0 ? ` ${Math.round(a.confidence * 100)}%` : ""}</span>`);
         if (ctx.rs.known[k]?.isNew && !a) tags.push('<span class="tag new">新增</span>');
         if (rej.length) tags.push(`<span class="tag rej" title="曾被退回自：${esc(rej.join("、"))}">退回自 ${esc(rej.join("、"))}</span>`);
         return `<div class="rb-row"><input type="checkbox" data-k="${esc(k)}" ${ctx.checked.has(k) ? "checked" : ""} /><div class="t"><a href="${esc(t.url)}" target="_blank" rel="noopener noreferrer" title="${esc(t.title)}">${esc(t.title || t.url)}</a><small>${esc(t.domain)}${esc((t.path || "").slice(0, 60))}</small></div>${tags.join("")}</div>`;
@@ -400,14 +400,17 @@ function progressDialog(title) {
   };
 }
 
-async function ensureEngine(needChat = false) {
+async function ensureEngine(needText = false) {
   const eng = engine();
-  if (!eng.decisionOk && !eng.chatOk) {
-    toast("尚未配置模型：请先回工作台「2 引擎」填写 API Key", "error", 5000);
-    return null;
+  if (needText) {
+    if (!eng.textOk) {
+      toast("聚类提议/生成标准需要聊天模型：请先在工作台「2 引擎」配置当前服务商的 API Key（与分类用的决策模型无关）", "error", 6000);
+      return null;
+    }
+    return eng;
   }
-  if (needChat && !eng.chatOk) {
-    toast("该功能需要聊天模型：请先在工作台「2 引擎」配置当前服务商的 API Key", "error", 5000);
+  if (eng.error) {
+    toast(eng.error, "error", 6000);
     return null;
   }
   return eng;
@@ -469,7 +472,8 @@ async function runFocus(node, scope) {
   const eng = await ensureEngine();
   if (!eng) return;
   if (!node.include && !node.exclude) {
-    if (eng.chatOk) await genCriteria(node, { silent: true });
+    toast("这个目录还没有判断标准：请先点「AI 生成标准」确认，或手动「编辑标准」后再运行", "error", 5000);
+    return;
   }
   const fresh = R.getNode(ctx.rs, node.id);
   const candidates = R.getRoundCandidates(ctx.rs, ctx.tabs, node.id, scope);
@@ -580,7 +584,7 @@ async function runCluster(pool, parentId, hint, eng) {
               exclude: box.querySelector('[data-f="exclude"]').value.trim()
             });
             const free = c.tabKeys.filter((k) => !ctx.rs.assignments[k]);
-            tabsN += R.assignTabs(ctx.rs, free, node.id, { source: R.SOURCE_AI, confidence: 0.8 });
+            tabsN += R.assignTabs(ctx.rs, free, node.id, { source: R.SOURCE_AI, confidence: 0 });
             n += 1;
           });
           save();

@@ -247,7 +247,7 @@ test("状态序列化往返稳定", () => {
 
 import { classifyChoices, resolveEngine } from "../js/rounds-engine.js";
 
-test("引擎：Decision 优先；连续失败回退聊天；无 Key 报空", async () => {
+test("引擎：严格按所选引擎，不静默回退", async () => {
   const opts = [{ id: "n1", desc: "x" }, { id: R.NONE_KEY, desc: "y" }];
   const t = tabs.slice(0, 5);
   const eng = { decisionOk: true, geminiKey: "k", chatOk: true, chatConfig: { providerId: "gemini" } };
@@ -256,17 +256,23 @@ test("引擎：Decision 优先；连续失败回退聊天；无 Key 报空", asy
     deps: { callDecisions: async () => ({ answers: { choice: { choice: "n1", confidence: 0.9 } } }) }
   });
   assert.ok(r.every((x) => x.choice === "n1"));
-  // decision 全失败 → 聊天回退
-  r = await classifyChoices(t, opts, "j", eng, {
-    concurrency: 1,
-    deps: {
-      callDecisions: async () => {
-        throw new Error("403");
-      },
-      callChat: async () => ({ text: JSON.stringify({ results: t.map((_, i) => ({ i, choice: "n1", confidence: 0.8 })) }) })
-    }
-  });
-  assert.ok(r.every((x) => x.choice === "n1"));
+  // decision 全失败 → 直接报错，不静默换模型
+  let chatCalled = false;
+  await assert.rejects(
+    classifyChoices(t, opts, "j", eng, {
+      deps: {
+        callDecisions: async () => {
+          throw new Error("403");
+        },
+        callChat: async () => {
+          chatCalled = true;
+          return { text: "{}" };
+        }
+      }
+    }),
+    /决策模型全部请求失败/
+  );
+  assert.equal(chatCalled, false);
   // 仅聊天，批量
   let calls = 0;
   r = await classifyChoices(t, opts, "j", { decisionOk: false, chatOk: true, chatConfig: {} }, {
@@ -286,4 +292,18 @@ test("引擎：Decision 优先；连续失败回退聊天；无 Key 报空", asy
   assert.ok(r.every((x) => x.choice === null));
   assert.equal(resolveEngine({ providerId: "gemini", providerConfigs: { gemini: { apiKey: "AIza" } } }).decisionOk, true);
   assert.equal(resolveEngine({}).decisionOk, false);
+});
+
+test("引擎解析：严格跟随所选引擎，缺 Key 给出错误而不是换模型", () => {
+  const withBoth = { providerId: "deepseek", providerConfigs: { gemini: { apiKey: "AIza" }, deepseek: { apiKey: "sk-x" } } };
+  let e = resolveEngine({ ...withBoth, classifyEngine: "gemini_decision" });
+  assert.equal(e.mode, "decision");
+  assert.equal(e.decisionOk && !e.chatOk, true);
+  e = resolveEngine({ ...withBoth, classifyEngine: "active_provider_batch" });
+  assert.equal(e.mode, "chat");
+  assert.equal(e.chatOk && !e.decisionOk, true);
+  e = resolveEngine({ providerId: "deepseek", providerConfigs: { deepseek: { apiKey: "sk-x" } }, classifyEngine: "gemini_decision" });
+  assert.equal(e.decisionOk || e.chatOk, false);
+  assert.match(e.error, /决策模型/);
+  assert.equal(e.textOk, true); // 文本生成与分类引擎无关
 });
