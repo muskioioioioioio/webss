@@ -59,6 +59,7 @@ import {
   downloadTextFile,
   saveToChromeBookmarks
 } from "./organizer.js";
+import { createRoundsWorkspace } from "./rounds-view.js";
 
 const STORAGE_KEYS = {
   SETTINGS: "webss_settings_v2",
@@ -417,19 +418,25 @@ const el = {
   modeSortBtn: document.getElementById("modeSortBtn"),
   modeListBtn: document.getElementById("modeListBtn"),
   modeChatBtn: document.getElementById("modeChatBtn"),
+  modeRoundsBtn: document.getElementById("modeRoundsBtn"),
+  openRoundsBtn: document.getElementById("openRoundsBtn"),
   chatToolbarTitle: document.getElementById("chatToolbarTitle"),
+  roundsToolbarTitle: document.getElementById("roundsToolbarTitle"),
   sortingStageContainer: document.getElementById("sortingStageContainer"),
   acceptAllSuggestionsBtn: document.getElementById("acceptAllSuggestionsBtn"),
   tabsList: document.getElementById("tabsList"),
+  roundsSection: document.getElementById("roundsSection"),
 
   confirmDialog: document.getElementById("confirmDialog"),
   confirmDialogTitle: document.getElementById("confirmDialogTitle"),
   confirmDialogMessage: document.getElementById("confirmDialogMessage"),
   confirmDialogCancelBtn: document.getElementById("confirmDialogCancelBtn"),
-  confirmDialogOkBtn: document.getElementById("confirmDialogOkBtn")
+  confirmDialogOkBtn: document.getElementById("confirmDialogOkBtn"),
+  roundsDialog: document.getElementById("roundsDialog")
 };
 
 let sortingStage = null;
+let roundsWorkspace = null;
 
 async function openTabInBrowser(tab) {
   if (!tab?.url) return;
@@ -685,25 +692,120 @@ function ensureSortingStage() {
   return sortingStage;
 }
 
+function ensureRoundsWorkspace() {
+  if (!roundsWorkspace && el.roundsSection) {
+    roundsWorkspace = createRoundsWorkspace({
+      rootEl: el.roundsSection,
+      dialogEl: el.roundsDialog,
+      getAppContext: () => ({
+        tabs: state.tabs,
+        categories: state.categories,
+        settings: {
+          providerId: state.providerId,
+          providerConfigs: state.providerConfigs,
+          classifyEngine: state.classifyEngine,
+          confidenceThreshold: state.confidenceThreshold,
+          concurrency: state.concurrency
+        }
+      }),
+      onToast: (msg, type, ms) => showToast(msg, type, ms),
+      requestCustomOriginPermission: (baseUrl) => requestCustomOriginPermissionIfNeeded("custom_openai", baseUrl),
+      onSyncToMain: async ({ categories, assignmentsByKey }) => {
+        state.categories = normalizeCategories(categories);
+        state.editorDraftCategories = structuredClone(state.categories);
+        const currentFp = computeCategoriesFingerprint(state.categories);
+        let updatedCount = 0;
+
+        for (const tab of getUniqueTabs()) {
+          const k = tab.cleanUrl || tab.url || "";
+          const mapped = assignmentsByKey?.[k];
+          if (!mapped) continue;
+          const conf = Number(mapped.confidence) || 0;
+          const isManual = Boolean(mapped.manualOverride);
+          const nextDec = {
+            ...(tab.decision || {
+              topCandidates: [],
+              valueScore: 2,
+              valueLevel: 2,
+              usefulProb: 0.9,
+              usefulConfidence: 0.9,
+              likelyTemporary: false,
+              inputTokens: 0
+            }),
+            predictedCategory: mapped.finalCategory,
+            finalCategory: mapped.finalCategory,
+            categoryConfidence: conf || (isManual ? 1 : 0),
+            needsReview: false,
+            status: "done",
+            errorMessage: "",
+            manualOverride: isManual,
+            categoriesFingerprint: currentFp
+          };
+          if (mapped.finalSubcategory) {
+            nextDec.predictedSubcategory = mapped.finalSubcategory;
+            nextDec.finalSubcategory = mapped.finalSubcategory;
+            nextDec.subcategoryConfidence = conf || (isManual ? 1 : 0);
+            nextDec.subTopCandidates = [];
+            nextDec.subNeedsReview = false;
+            nextDec.subManualOverride = isManual;
+          } else {
+            delete nextDec.predictedSubcategory;
+            delete nextDec.finalSubcategory;
+            delete nextDec.subcategoryConfidence;
+            delete nextDec.subTopCandidates;
+            delete nextDec.subNeedsReview;
+            delete nextDec.subManualOverride;
+          }
+          tab.decision = nextDec;
+          updatedCount += 1;
+        }
+
+        syncDuplicateDecisions();
+        state.lastClassifiedFingerprint = currentFp;
+        validateActiveFilter();
+        await saveSettings();
+        await saveSession();
+        renderCategoriesEditor();
+        renderStatsAndProgress();
+        renderCategoryNav();
+        renderTabsList();
+        syncSortingStage({ resetState: true });
+        showToast(
+          `已同步回主工作台：${state.categories.length} 个目录、${updatedCount} 条已分类网页`,
+          "success",
+          5000
+        );
+      }
+    });
+  }
+  return roundsWorkspace;
+}
+
 function setWorkspaceMode(mode) {
-  const next = mode === "sorting" || mode === "chat" ? mode : "list";
+  const next = mode === "sorting" || mode === "chat" || mode === "rounds" ? mode : "list";
   state.viewMode = next;
   el.modeSortBtn?.classList.toggle("active", next === "sorting");
   el.modeListBtn?.classList.toggle("active", next === "list");
   el.modeChatBtn?.classList.toggle("active", next === "chat");
+  el.modeRoundsBtn?.classList.toggle("active", next === "rounds");
   el.modeSortBtn?.setAttribute("aria-pressed", next === "sorting" ? "true" : "false");
   el.modeListBtn?.setAttribute("aria-pressed", next === "list" ? "true" : "false");
   el.modeChatBtn?.setAttribute("aria-pressed", next === "chat" ? "true" : "false");
+  el.modeRoundsBtn?.setAttribute("aria-pressed", next === "rounds" ? "true" : "false");
   el.toggleArchitectBtn?.classList.toggle("active", next === "chat" && !state.activeIslandPanel);
+  el.openRoundsBtn?.classList.toggle("active", next === "rounds" && !state.activeIslandPanel);
 
   el.sortingStageContainer?.classList.toggle("hidden", next !== "sorting");
   el.tabsList?.classList.toggle("hidden", next !== "list");
   el.architectSection?.classList.toggle("hidden", next !== "chat");
+  el.roundsSection?.classList.toggle("hidden", next !== "rounds");
   el.chatToolbarTitle?.classList.toggle("hidden", next !== "chat");
+  el.roundsToolbarTitle?.classList.toggle("hidden", next !== "rounds");
 
   const resultsPane = document.querySelector(".results-pane");
   resultsPane?.classList.toggle("is-sorting-mode", next === "sorting");
   resultsPane?.classList.toggle("is-chat-mode", next === "chat");
+  resultsPane?.classList.toggle("is-rounds-mode", next === "rounds");
 
   if (next === "sorting") {
     const stage = ensureSortingStage();
@@ -724,6 +826,8 @@ function setWorkspaceMode(mode) {
       renderArchitectControls();
       renderArchitectChat();
       syncArchitectEngineBadge();
+    } else if (next === "rounds") {
+      ensureRoundsWorkspace()?.activate();
     }
   }
   renderWorkflowGuideBar();
@@ -1065,6 +1169,7 @@ function openIslandPanel(panelId, { focusEl = null } = {}) {
       tabBtn?.classList.toggle("active", id === panelId);
     }
     el.toggleArchitectBtn?.classList.remove("active");
+    el.openRoundsBtn?.classList.remove("active");
 
     el.islandDrawerTitle.textContent = meta.title;
     el.islandDrawerSubtitle.textContent = meta.subtitle;
@@ -1112,6 +1217,7 @@ function closeIsland() {
       tabBtn?.classList.remove("active");
     }
     el.toggleArchitectBtn?.classList.toggle("active", state.viewMode === "chat");
+    el.openRoundsBtn?.classList.toggle("active", state.viewMode === "rounds");
 
     el.dynamicIsland.dataset.expanded = "false";
     el.dynamicIsland.dataset.wide = "false";
@@ -1254,6 +1360,7 @@ async function saveSession() {
   if (!ok) {
     showToast("保存工作台会话缓存失败（可能已超出存储配额）", "error");
   }
+  roundsWorkspace?.syncFromApp();
 }
 
 function scheduleSaveSettings() {
@@ -1277,6 +1384,7 @@ function flushPendingSaves() {
   if (sessionSaveTimer) {
     saveSession();
   }
+  roundsWorkspace?.flushSave();
 }
 
 async function saveArchitectState() {
@@ -1633,7 +1741,7 @@ function renderSourcesUi() {
 function renderWorkflowGuideBar() {
   if (!el.workflowGuideBar) return;
   const total = state.tabs.length;
-  if (total === 0 || state.isRunning) {
+  if (total === 0 || state.isRunning || state.viewMode === "rounds") {
     el.workflowGuideBar.classList.add("hidden");
     el.workflowGuideBar.replaceChildren();
     return;
@@ -1733,7 +1841,7 @@ function renderWorkflowGuideBar() {
       } else {
         state.activeFilter = "__review__";
         state.page = 1;
-        if (state.viewMode === "chat") setWorkspaceMode("list");
+        if (state.viewMode !== "list") setWorkspaceMode("list");
         renderCategoryNav();
         renderTabsList();
       }
@@ -5819,6 +5927,14 @@ function bindEvents() {
   el.modeSortBtn?.addEventListener("click", () => setWorkspaceMode("sorting"));
   el.modeListBtn?.addEventListener("click", () => setWorkspaceMode("list"));
   el.modeChatBtn?.addEventListener("click", () => openArchitectWorkspace());
+  el.modeRoundsBtn?.addEventListener("click", () => {
+    closeIsland();
+    setWorkspaceMode("rounds");
+  });
+  el.openRoundsBtn?.addEventListener("click", () => {
+    closeIsland();
+    setWorkspaceMode("rounds");
+  });
 
   el.optDedup?.addEventListener("change", () => renderStepFootersAndOutputPreview());
   el.optSkipTemp?.addEventListener("change", () => renderStepFootersAndOutputPreview());
@@ -5936,7 +6052,7 @@ function bindEvents() {
       .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "_")
       .slice(0, 24);
     const extVersion =
-      (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.().version) || "2.7.1";
+      (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.().version) || "2.8.2";
     const payload = {
       version: extVersion,
       exportedAt: new Date().toISOString(),

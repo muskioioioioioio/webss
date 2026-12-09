@@ -84,7 +84,7 @@
           <span class="island-nav-sep" aria-hidden="true"></span>
           <button type="button" id="islandTabViews" class="island-tab" data-island-panel="views">视图</button>
           <button type="button" id="toggleCatsEditorBtn" class="island-tab" data-island-panel="categories">目录</button>
-          <a href="rounds.html" target="_blank" rel="noopener" id="openRoundsLink" class="island-tab" title="逐轮分类：未分类池、多级目录、验证与增量新增">逐轮分类</a>
+          <button type="button" id="openRoundsBtn" class="island-tab" title="逐轮分类：未分类池、多级目录树与全量验证">逐轮分类</button>
         </nav>
 
         <div class="island-drawer-meta">
@@ -493,6 +493,10 @@
               <span class="color-dot dot-purple" aria-hidden="true"></span>
               <strong>AI 信息架构师 · 多轮对话</strong>
             </div>
+            <div id="roundsToolbarTitle" class="chat-toolbar-title hidden">
+              <span class="color-dot dot-blue" aria-hidden="true"></span>
+              <strong>逐轮分类 · 未分类池与多级目录树</strong>
+            </div>
             <button type="button" id="toolbarViewTriggerBtn" class="toolbar-view-trigger" title="切换筛选队列与分类目录">
               <span id="toolbarViewDot" class="color-dot dot-grey" aria-hidden="true"></span>
               <h2 id="currentFilterTitle">全部标签页</h2>
@@ -514,6 +518,7 @@
               <button type="button" id="modeSortBtn" class="view-mode-btn active" title="3D 实时分拣动效视图">分拣</button>
               <button type="button" id="modeListBtn" class="view-mode-btn" title="标签明细清单视图">清单</button>
               <button type="button" id="modeChatBtn" class="view-mode-btn" title="全屏多轮 AI 信息架构师对话">AI 对话</button>
+              <button type="button" id="modeRoundsBtn" class="view-mode-btn" title="逐轮聚焦分类：未分类池、多级目录树与全量验证">逐轮分类</button>
             </div>
             <select id="sourceFilterSelect" class="hidden" title="按浏览器来源筛选">
               <option value="__all__">全部来源</option>
@@ -677,6 +682,9 @@
             </div>
           </div>
         </section>
+
+        <!-- 逐轮分类工作台（未分类池 · 无限级目录树 · 聚焦轮 · 全量验证 · 双向同步） -->
+        <section id="roundsSection" class="rounds-workspace hidden" aria-label="逐轮分类工作台"></section>
       </section>
     </main>
   </div>
@@ -690,6 +698,9 @@
       <button type="submit" value="confirm" id="confirmDialogOkBtn" class="btn btn-primary-mono">确认</button>
     </form>
   </dialog>
+
+  <!-- 逐轮分类操作弹窗（新建/聚类/迁移/验证/备份恢复） -->
+  <dialog id="roundsDialog" class="rounds-dialog" aria-modal="true"></dialog>
 
   <script type="module" src="js/app.js"></script>
 </body>
