@@ -339,3 +339,56 @@ test("v2.8.2 安全网址校验与视图层静态防呆完整性检查", () => {
   // 验证与迁移弹窗均不默认打勾
   assert.ok(viewSrc.includes('type: "checkbox", checked: false'), "migration/audit checkboxes must start unchecked");
 });
+
+test("v2.8.2 决策 Key 与对话 Key 严格物理隔离（绝不互相读取或串用）", () => {
+  // 1. 仅配了 Gemini 对话 Key、未配决策专用 Key 时，decision 模式必须拒绝运行且不读取 chat Key
+  const onlyChat = resolveEngine({
+    providerId: "gemini",
+    classifyEngine: "gemini_decision",
+    decisionApiKey: "",
+    providerConfigs: {
+      gemini: { apiKey: "AIzaCHAT_ONLY_1234567890", model: "gemini-4-hydrogen" }
+    }
+  });
+  assert.equal(onlyChat.mode, "decision");
+  assert.equal(onlyChat.decisionOk, false);
+  assert.equal(onlyChat.geminiKey, "");
+  assert.equal(onlyChat.textOk, true);
+  assert.match(onlyChat.error, /决策模型专用 API Key/);
+
+  // 2. 仅配了决策专用 Key、未配对话 Key 时，decisionOk=true 而 textOk=false 且 chatConfig.apiKey 为空
+  const onlyDecision = resolveEngine({
+    providerId: "gemini",
+    classifyEngine: "gemini_decision",
+    decisionApiKey: "AIzaDECISION_ONLY_9876543210",
+    providerConfigs: {
+      gemini: { apiKey: "", model: "gemini-4-hydrogen" }
+    }
+  });
+  assert.equal(onlyDecision.decisionOk, true);
+  assert.equal(onlyDecision.geminiKey, "AIzaDECISION_ONLY_9876543210");
+  assert.equal(onlyDecision.textOk, false);
+  assert.equal(onlyDecision.chatConfig.apiKey, "");
+
+  // 3. 静态 DOM 与 app.js 隔离校验
+  const html = fs.readFileSync(path.join(ROOT, "dashboard.html"), "utf8");
+  assert.match(html, /<div class="field-group" id="separateGeminiKeyBox">/);
+  assert.doesNotMatch(html, /id="separateGeminiKeyBox"[^>]*\bhidden\b/);
+  for (const id of ["toggleDecisionKeyBtn", "testDecisionKeyBtn", "decisionKeyTestStatus"]) {
+    assert.ok(html.includes(`id="${id}"`), `dashboard.html missing #${id}`);
+  }
+
+  const appSrc = fs.readFileSync(path.join(ROOT, "js/app.js"), "utf8");
+  assert.equal(/allowBatchFallback/.test(appSrc), false, "app.js must never silently fall back from decision to chat");
+  assert.equal(
+    /testDecisionApiKey\s*\(\s*cfg\.apiKey\s*\)/.test(appSrc),
+    false,
+    "app.js handleProbeAndTest must never test decision endpoint with chat key"
+  );
+  assert.equal(
+    /geminiDecisionKeyInput[\s\S]{0,400}providerConfigs\.gemini\.apiKey/.test(appSrc),
+    false,
+    "geminiDecisionKeyInput must never read or write providerConfigs.gemini.apiKey"
+  );
+});
+

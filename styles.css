@@ -1341,6 +1341,16 @@ code {
   color: var(--island-ink-2);
 }
 
+.engine-block {
+  background: var(--island-surface);
+  border: 0.5px solid var(--island-border);
+  border-radius: var(--mac-radius-card);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
 .panel-disclosure {
   background: var(--island-surface);
   border: 0.5px solid var(--island-hairline);

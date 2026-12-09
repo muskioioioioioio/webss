@@ -40,9 +40,8 @@ function isRateLimitError(err) {
 
 export function resolveEngine(settings = {}) {
   const configs = settings.providerConfigs || {};
-  const geminiCfg = configs.gemini || {};
-  const geminiKey = String(geminiCfg.apiKey || "").trim();
-  const vertex = String(geminiCfg.baseUrl || "").includes("aiplatform.googleapis.com");
+  // 决策模型专用 Key 严格只从 settings.decisionApiKey 读取，绝不读取或串用对话模型的 Key
+  const geminiKey = String(settings.decisionApiKey || "").trim();
   const providerId = PROVIDER_PRESETS[settings.providerId] ? settings.providerId : "gemini";
   const preset = PROVIDER_PRESETS[providerId] || PROVIDER_PRESETS.gemini;
   const pcfg = {
@@ -66,20 +65,18 @@ export function resolveEngine(settings = {}) {
 
   let error = "";
   if (wantsDecision && !geminiKey) {
-    error = "当前引擎是决策模型，但还没填写 Google AI Studio API Key（请在工作台「2 引擎」填写）";
-  } else if (wantsDecision && vertex) {
-    error = "决策模型不支持 Vertex 接口地址，请在工作台「2 引擎」改用 AI Studio Key，或切换为「当前服务商批量模式」";
+    error = "当前分类引擎是决策模型，但还没填写「决策模型专用 API Key」（请在「2 引擎」填写，与对话 Key 独立隔离）";
   } else if (!wantsDecision && customUrlInvalid) {
     error = "当前引擎是自定义接口，请先在工作台「2 引擎」填写合法的 http/https 接口地址";
   } else if (!wantsDecision && !chatHasKey) {
-    error = `当前引擎是「${preset.name}」批量模式，但还没填写该服务商的 API Key`;
+    error = `当前引擎是「${preset.name}」批量模式，但还没填写对话模型专用 API Key`;
   }
 
   let textError = "";
   if (customUrlInvalid) {
     textError = "聚类提议与标准生成需要可用的聊天模型：请先在工作台「2 引擎」填写合法的自定义接口地址";
   } else if (!chatHasKey) {
-    textError = `聚类提议与标准生成需要聊天模型（${preset.name}）：请先在工作台「2 引擎」配置该服务商的 API Key（与分类用的决策模型无关）`;
+    textError = `聚类提议与标准生成需要聊天模型（${preset.name}）：请先在工作台「2 引擎」配置对话模型专用 API Key（与决策 Key 独立隔离）`;
   }
 
   const chatBatchSize = preset.batchSize || 18;
