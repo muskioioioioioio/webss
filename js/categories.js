@@ -166,9 +166,14 @@ export const SUBCATEGORY_SPLIT_RECOMMENDED_THRESHOLD = 50;
 export const SUBCATEGORY_SPLIT_MIN_TABS = 6;
 
 /**
- * 清洗并校验某个一级分类下的二级子目录列表，保证 key 合法唯一且包含 other 兜底项
+ * 清洗并校验某一级分类下的任意层级子目录列表（递归支持 N 级目录树，防止恶意超深嵌套限制 16 层）
+ * 第一层默认补齐 other 兜底项以保持 AI 二级拆分兼容性；更深层级仅保留显式子目录。
  */
-export function normalizeSubcategories(subcategories, parentLabel = "") {
+export function normalizeSubcategories(
+  subcategories,
+  parentLabel = "",
+  { ensureFallback = true, depth = 1 } = {}
+) {
   const seen = new Set();
   const result = [];
 
@@ -196,19 +201,37 @@ export function normalizeSubcategories(subcategories, parentLabel = "") {
     }
     seen.add(uniqueKey);
 
-    result.push({
+    const children =
+      uniqueKey !== "other" &&
+      depth < 16 &&
+      Array.isArray(raw.children) &&
+      raw.children.length > 0
+        ? normalizeSubcategories(raw.children, label, {
+            ensureFallback: false,
+            depth: depth + 1
+          })
+        : [];
+
+    const item = {
       key: uniqueKey,
       label,
-      description: description || `${parentLabel ? `${parentLabel}下的` : ""}${label}相关网页。`
-    });
+      description: description || `${parentLabel ? `${parentLabel}下的` : ""}${label}相关网页。`,
+      children
+    };
+    if (raw.color && TAB_GROUP_COLORS.includes(raw.color)) {
+      item.color = raw.color;
+    }
+
+    result.push(item);
   }
 
-  // 确保二级子目录也存在显式 other 兜底项
-  if (!seen.has("other")) {
+  // 第一级子目录兜底 other（兼容 Gemini Decisions 二级拆分），更深子目录不强制追加 other 避免冗余杂项
+  if (ensureFallback && depth === 1 && !seen.has("other")) {
     result.push({
       key: "other",
       label: "其他",
-      description: `属于${parentLabel || "该大类"}但无法明确归入以上细分方向的网页。`
+      description: `属于${parentLabel || "该大类"}但无法明确归入以上细分方向的网页。`,
+      children: []
     });
   }
 
@@ -216,7 +239,7 @@ export function normalizeSubcategories(subcategories, parentLabel = "") {
 }
 
 /**
- * 清洗并校验分类列表，保证 key 合法唯一、包含 other 兜底项，并保留合法的二级子目录 children
+ * 清洗并校验分类列表，保证 key 合法唯一、包含 other 兜底项，并递归保留任意多级子目录 children
  */
 export function normalizeCategories(categories) {
   const seen = new Set();
@@ -252,7 +275,7 @@ export function normalizeCategories(categories) {
 
     const children =
       uniqueKey !== "other" && Array.isArray(raw.children) && raw.children.length > 0
-        ? normalizeSubcategories(raw.children, label)
+        ? normalizeSubcategories(raw.children, label, { ensureFallback: true, depth: 1 })
         : [];
 
     result.push({
@@ -278,22 +301,117 @@ export function normalizeCategories(categories) {
   return result;
 }
 
+function canonicalizeCategoryNode(node) {
+  return {
+    key: node.key,
+    label: node.label,
+    description: node.description,
+    children: (node.children || []).map(canonicalizeCategoryNode)
+  };
+}
+
 /**
- * 计算分类目录的结构指纹（key + label + description + children）：
+ * 递归遍历分类目录树，返回每一节点的完整路径、深度与同级数组信息
+ */
+export function walkCategoryTree(
+  categories,
+  visitor,
+  { includeFallbackChildren = false } = {}
+) {
+  const roots = Array.isArray(categories) ? categories : [];
+  const visitList = (nodes, parent, parentKeys, parentLabels, depth) => {
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (!node || typeof node !== "object") continue;
+      if (depth > 0 && !includeFallbackChildren && node.key === "other") continue;
+      const pathKeys = [...parentKeys, node.key];
+      const pathLabels = [...parentLabels, node.label];
+      visitor?.({
+        node,
+        parent,
+        pathKeys,
+        pathLabels,
+        depth,
+        siblings: nodes,
+        index: i
+      });
+      if (Array.isArray(node.children) && node.children.length > 0) {
+        visitList(node.children, node, pathKeys, pathLabels, depth + 1);
+      }
+    }
+  };
+  visitList(roots, null, [], [], 0);
+}
+
+/**
+ * 按 key 路径（如 ["ai_llm", "agent_fw", "mcp_tools"]）精确查找目录树节点
+ */
+export function findCategoryNodeByPath(categories, pathKeys) {
+  if (!Array.isArray(pathKeys) || pathKeys.length === 0) return null;
+  let list = Array.isArray(categories) ? categories : [];
+  let current = null;
+  for (let i = 0; i < pathKeys.length; i++) {
+    const seg = pathKeys[i];
+    current = list.find((item) => item && item.key === seg) || null;
+    if (!current) return null;
+    list = Array.isArray(current.children) ? current.children : [];
+  }
+  return current;
+}
+
+/**
+ * 将 key 路径格式化为人类可读路径（如 "AI 大模型 / Agent 框架 / MCP 协议"）
+ */
+export function formatCategoryPath(categories, pathKeys) {
+  if (!Array.isArray(pathKeys) || pathKeys.length === 0) return "";
+  let list = Array.isArray(categories) ? categories : [];
+  const labels = [];
+  for (const seg of pathKeys) {
+    const hit = list.find((item) => item && item.key === seg);
+    if (!hit) break;
+    labels.push(hit.label || hit.key);
+    list = Array.isArray(hit.children) ? hit.children : [];
+  }
+  return labels.join(" / ");
+}
+
+/**
+ * 统计目录树总节点数（含子目录；默认不含冗余 other 子兜底，root other 计入）
+ */
+export function countCategoryTreeNodes(categories, { includeFallbackChildren = false } = {}) {
+  let count = 0;
+  walkCategoryTree(
+    categories,
+    () => {
+      count += 1;
+    },
+    { includeFallbackChildren }
+  );
+  return count;
+}
+
+/**
+ * 计算目录树当前最大层级深度（空数组返回 0，仅顶级返回 1）
+ */
+export function getCategoryTreeMaxDepth(categories, { includeFallbackChildren = false } = {}) {
+  let maxDepth = 0;
+  walkCategoryTree(
+    categories,
+    ({ depth }) => {
+      if (depth + 1 > maxDepth) maxDepth = depth + 1;
+    },
+    { includeFallbackChildren }
+  );
+  return maxDepth;
+}
+
+/**
+ * 计算分类目录树的结构指纹（递归覆盖任意层级）：
  * 当用户新增、删除、改名或修改判断标准时指纹必然变化，用于提醒用户可按新目录重验分拣。
  */
 export function computeCategoriesFingerprint(categories) {
   const normalized = normalizeCategories(Array.isArray(categories) ? categories : []);
-  const canonical = normalized.map((c) => ({
-    key: c.key,
-    label: c.label,
-    description: c.description,
-    children: (c.children || []).map((s) => ({
-      key: s.key,
-      label: s.label,
-      description: s.description
-    }))
-  }));
+  const canonical = normalized.map(canonicalizeCategoryNode);
   const raw = JSON.stringify(canonical);
   let hash = 2166136261;
   for (let i = 0; i < raw.length; i++) {

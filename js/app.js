@@ -6,9 +6,14 @@ import {
   TAB_GROUP_COLORS,
   TAB_GROUP_COLOR_META,
   computeCategoriesFingerprint,
+  countCategoryTreeNodes,
+  findCategoryNodeByPath,
+  formatCategoryPath,
+  getCategoryTreeMaxDepth,
   normalizeCategories,
   normalizeSubcategories,
-  resolveEffectiveCategoryKey
+  resolveEffectiveCategoryKey,
+  walkCategoryTree
 } from "./categories.js";
 import {
   DECISION_BATCH_SIZE,
@@ -239,7 +244,10 @@ const state = {
   page: 1,
   catEditorSearch: "",
   catMergeOpen: false,
-  editingSubcatTarget: null,
+  catEditorMode: "create",
+  catEditorSelectedPath: null,
+  catEditorParentPath: [],
+  catEditorCollapsed: new Set(),
   pendingCatMerges: []
 };
 
@@ -391,14 +399,21 @@ const el = {
   classifyNextStepBtn: document.getElementById("classifyNextStepBtn"),
 
   categoriesEditorSection: document.getElementById("categoriesEditorSection"),
+  catSubCountHint: document.getElementById("catSubCountHint"),
   newCategoryForm: document.getElementById("newCategoryForm"),
+  catFormModeTitle: document.getElementById("catFormModeTitle"),
+  catFormPathHint: document.getElementById("catFormPathHint"),
+  catNewChildQuickBtn: document.getElementById("catNewChildQuickBtn"),
   newCatPreviewPill: document.getElementById("newCatPreviewPill"),
+  catFormNameWarn: document.getElementById("catFormNameWarn"),
   newCatSwatches: document.getElementById("newCatSwatches"),
   newCatLabelInput: document.getElementById("newCatLabelInput"),
+  catParentSelect: document.getElementById("catParentSelect"),
   newCatDescInput: document.getElementById("newCatDescInput"),
   catQuickTagChips: document.getElementById("catQuickTagChips"),
   catEditorSearchInput: document.getElementById("catEditorSearchInput"),
   toggleCatMergeBtn: document.getElementById("toggleCatMergeBtn"),
+  catNewRootBtn: document.getElementById("catNewRootBtn"),
   catMergeBar: document.getElementById("catMergeBar"),
   catMergeSourceSelect: document.getElementById("catMergeSourceSelect"),
   catMergeTargetSelect: document.getElementById("catMergeTargetSelect"),
@@ -426,6 +441,7 @@ const el = {
   categoryNav: document.getElementById("categoryNav"),
   currentFilterTitle: document.getElementById("currentFilterTitle"),
   currentFilterCount: document.getElementById("currentFilterCount"),
+  listSubbar: document.getElementById("listSubbar"),
   splitCategoryBtn: document.getElementById("splitCategoryBtn"),
   clearSubcategoriesBtn: document.getElementById("clearSubcategoriesBtn"),
   workflowGuideBar: document.getElementById("workflowGuideBar"),
@@ -595,9 +611,15 @@ function validateActiveFilter() {
     state.activeFilter = "__all__";
     return;
   }
-  if (parsed.type === "subcategory") {
-    const hasSub = Array.isArray(cat.children) && cat.children.some((s) => s.key === parsed.subcategoryKey);
-    if (!hasSub) {
+  if (parsed.type === "path" && parsed.pathKeys.length > 1) {
+    if (!findCategoryNodeByPath(state.categories, parsed.pathKeys)) {
+      for (let len = parsed.pathKeys.length - 1; len >= 1; len--) {
+        const prefix = parsed.pathKeys.slice(0, len);
+        if (findCategoryNodeByPath(state.categories, prefix)) {
+          state.activeFilter = len === 1 ? prefix[0] : `path::${prefix.join("::")}`;
+          return;
+        }
+      }
       state.activeFilter = cat.key;
     }
   }
@@ -797,6 +819,11 @@ function ensureRoundsWorkspace() {
             delete nextDec.subNeedsReview;
             delete nextDec.subManualOverride;
           }
+          if (Array.isArray(mapped.finalCategoryPath) && mapped.finalCategoryPath.length > 0) {
+            nextDec.finalCategoryPath = [...mapped.finalCategoryPath];
+          } else {
+            delete nextDec.finalCategoryPath;
+          }
           tab.decision = nextDec;
           updatedCount += 1;
         }
@@ -843,6 +870,7 @@ function setWorkspaceMode(mode) {
   el.islandTabBookmarks?.classList.toggle("active", next === "bookmarks" && !state.activeIslandPanel);
 
   el.sortingStageContainer?.classList.toggle("hidden", next !== "sorting");
+  el.listSubbar?.classList.toggle("hidden", next !== "list");
   el.tabsList?.classList.toggle("hidden", next !== "list");
   el.architectSection?.classList.toggle("hidden", next !== "chat");
   el.roundsSection?.classList.toggle("hidden", next !== "rounds");
@@ -853,6 +881,7 @@ function setWorkspaceMode(mode) {
 
   const resultsPane = document.querySelector(".results-pane");
   resultsPane?.classList.toggle("is-sorting-mode", next === "sorting");
+  resultsPane?.classList.toggle("is-list-mode", next === "list");
   resultsPane?.classList.toggle("is-chat-mode", next === "chat");
   resultsPane?.classList.toggle("is-rounds-mode", next === "rounds");
   resultsPane?.classList.toggle("is-bookmarks-mode", next === "bookmarks");
@@ -1248,9 +1277,14 @@ function openIslandPanel(panelId, { focusEl = null } = {}) {
       state.editorDraftCategories = structuredClone(state.categories);
       state.catEditorSearch = "";
       state.catMergeOpen = false;
-      state.editingSubcatTarget = null;
+      state.catEditorMode = "create";
+      state.catEditorSelectedPath = null;
+      state.catEditorParentPath = [];
+      state.catEditorCollapsed = new Set();
       state.pendingCatMerges = [];
       if (el.catEditorSearchInput) el.catEditorSearchInput.value = "";
+      if (el.newCatLabelInput) el.newCatLabelInput.value = "";
+      if (el.newCatDescInput) el.newCatDescInput.value = "";
       renderCategoriesEditor();
     } else if (panelId === "import") {
       renderSourcesUi();
@@ -1270,15 +1304,34 @@ function openIslandPanel(panelId, { focusEl = null } = {}) {
   }
 }
 
-function closeIsland() {
+function closeIsland({ discardDraft = false } = {}) {
   if (!state.activeIslandPanel) return;
+  const closingPanel = state.activeIslandPanel;
+  const shouldAutoSaveCats =
+    closingPanel === "categories" &&
+    discardDraft !== true &&
+    !state.isRunning &&
+    hasUnsavedCategoryChanges();
+  let autoSaveNextCats = null;
+  let autoSavePrevTabs = null;
+  if (shouldAutoSaveCats) {
+    autoSaveNextCats = readCategoriesFromEditor();
+    if (state.pendingCatMerges.length > 0) {
+      autoSavePrevTabs = structuredClone(state.tabs);
+      applyPendingCategoryMergesToTabs(state.pendingCatMerges);
+    }
+  }
+
   const panels = getIslandPanelsMap();
   const tabs = getIslandTabsMap();
   state.activeIslandPanel = null;
   state.editorDraftCategories = null;
   state.catEditorSearch = "";
   state.catMergeOpen = false;
-  state.editingSubcatTarget = null;
+  state.catEditorMode = "create";
+  state.catEditorSelectedPath = null;
+  state.catEditorParentPath = [];
+  state.catEditorCollapsed = new Set();
   state.pendingCatMerges = [];
 
   el.islandNavGlider?.classList.remove("is-ready");
@@ -1300,6 +1353,18 @@ function closeIsland() {
   });
 
   el.islandBackdrop.classList.remove("is-open");
+
+  if (autoSaveNextCats) {
+    applyCategoriesDraft(
+      autoSaveNextCats,
+      `已自动保存目录修改（共 ${countCategoryTreeNodes(autoSaveNextCats)} 个目录）`,
+      {
+        preserveMissingChildren: false,
+        enableUndo: true,
+        undoTabsSnapshot: autoSavePrevTabs
+      }
+    );
+  }
 }
 
 function toggleIslandPanel(panelId) {
@@ -1384,14 +1449,28 @@ function getCurrentProviderConfig() {
 }
 
 function parseActiveFilter(filter) {
+  if (typeof filter === "string" && filter.startsWith("path::")) {
+    const pathKeys = filter.slice(6).split("::").filter(Boolean);
+    if (pathKeys.length > 0) {
+      return {
+        type: "path",
+        pathKeys,
+        categoryKey: pathKeys[0],
+        subcategoryKey: pathKeys[1] || ""
+      };
+    }
+  }
   if (typeof filter === "string" && filter.startsWith("sub::")) {
     const rest = filter.slice(5);
     const sep = rest.indexOf("::");
     if (sep > 0) {
+      const catKey = rest.slice(0, sep);
+      const subKey = rest.slice(sep + 2);
       return {
-        type: "subcategory",
-        categoryKey: rest.slice(0, sep),
-        subcategoryKey: rest.slice(sep + 2)
+        type: "path",
+        pathKeys: [catKey, subKey],
+        categoryKey: catKey,
+        subcategoryKey: subKey
       };
     }
   }
@@ -1406,7 +1485,35 @@ function parseActiveFilter(filter) {
   if (specials.has(filter)) {
     return { type: "special", key: filter };
   }
-  return { type: "category", categoryKey: filter };
+  return { type: "category", categoryKey: filter, pathKeys: [filter] };
+}
+
+function getTabEffectivePath(tab, catMap = getCategoryMap()) {
+  const effRoot = resolveEffectiveCategoryKey(tab?.decision, catMap);
+  if (!effRoot || effRoot === "__unclassified__" || effRoot === "__review__") {
+    return [];
+  }
+  const decPath = Array.isArray(tab?.decision?.finalCategoryPath)
+    ? tab.decision.finalCategoryPath.filter(Boolean)
+    : null;
+  if (decPath && decPath.length > 0 && decPath[0] === effRoot) {
+    const valid = [];
+    let list = state.categories;
+    for (const seg of decPath) {
+      const hit = Array.isArray(list) ? list.find((item) => item && item.key === seg) : null;
+      if (!hit) break;
+      valid.push(hit.key);
+      list = hit.children || [];
+    }
+    if (valid.length > 0) return valid;
+  }
+  if (tab?.decision?.finalSubcategory) {
+    const twoLevel = [effRoot, tab.decision.finalSubcategory];
+    if (findCategoryNodeByPath(state.categories, twoLevel)) {
+      return twoLevel;
+    }
+  }
+  return [effRoot];
 }
 
 function tabMatchesSourceFilter(tab, sourceFilter = state.activeSourceFilter) {
@@ -2314,17 +2421,11 @@ function renderCategoryNav() {
     __unclassified__: 0
   };
   const uniqueCountsByCat = {};
-  const subCounts = {};
+  const pathCounts = new Map();
 
   for (const c of state.categories) {
     counts[c.key] = 0;
     uniqueCountsByCat[c.key] = 0;
-    if (Array.isArray(c.children) && c.children.length > 0) {
-      subCounts[c.key] = {};
-      for (const sub of c.children) {
-        subCounts[c.key][sub.key] = 0;
-      }
-    }
   }
 
   for (const t of visibleTabs) {
@@ -2340,13 +2441,10 @@ function renderCategoryNav() {
       counts[fc] += 1;
       if (!t.isDuplicate) uniqueCountsByCat[fc] += 1;
 
-      if (subCounts[fc] && t.decision.finalSubcategory) {
-        const sk = subCounts[fc][t.decision.finalSubcategory] !== undefined
-          ? t.decision.finalSubcategory
-          : "other";
-        if (subCounts[fc][sk] !== undefined) {
-          subCounts[fc][sk] += 1;
-        }
+      const effPath = getTabEffectivePath(t, catMap);
+      for (let d = 1; d <= effPath.length; d++) {
+        const prefixKey = effPath.slice(0, d).join("::");
+        pathCounts.set(prefixKey, (pathCounts.get(prefixKey) || 0) + 1);
       }
     }
 
@@ -2370,19 +2468,19 @@ function renderCategoryNav() {
     specialViews.push({ key: "__unclassified__", label: "尚未分类", count: counts.__unclassified__, color: "grey" });
   }
 
+  const parsedActive = parseActiveFilter(state.activeFilter);
   const matchedSpecial = specialViews.find((v) => v.key === state.activeFilter);
   if (matchedSpecial) {
     activeLabel = matchedSpecial.label;
     activeCount = matchedSpecial.count;
     activeDotColor = matchedSpecial.color;
-  } else if (state.activeFilter.startsWith("sub::")) {
-    const [, catKey, subKey] = state.activeFilter.split("::");
-    const parentCat = state.categories.find((c) => c.key === catKey);
-    const subCat = parentCat?.children?.find((s) => s.key === subKey);
-    if (parentCat && subCat) {
-      activeLabel = `${parentCat.label} / ${subCat.label}`;
-      activeCount = subCounts[catKey]?.[subKey] || 0;
-      activeDotColor = parentCat.color || "blue";
+  } else if (parsedActive.type === "path" && parsedActive.pathKeys.length > 0) {
+    const node = findCategoryNodeByPath(state.categories, parsedActive.pathKeys);
+    const rootCat = state.categories.find((c) => c.key === parsedActive.pathKeys[0]);
+    if (node && rootCat) {
+      activeLabel = formatCategoryPath(state.categories, parsedActive.pathKeys);
+      activeCount = pathCounts.get(parsedActive.pathKeys.join("::")) || 0;
+      activeDotColor = node.color || rootCat.color || "blue";
     }
   } else {
     const matchedCat = state.categories.find((c) => c.key === state.activeFilter);
@@ -2438,7 +2536,7 @@ function renderCategoryNav() {
       const splitTag = document.createElement("span");
       splitTag.className = "nav-split-tag";
       splitTag.textContent = "可拆分";
-      splitTag.title = `该分类唯一网页数超过 ${SUBCATEGORY_SPLIT_RECOMMENDED_THRESHOLD}，建议拆分为二级子目录`;
+      splitTag.title = `该分类唯一网页数超过 ${SUBCATEGORY_SPLIT_RECOMMENDED_THRESHOLD}，建议拆分为多级子目录`;
       left.appendChild(splitTag);
     }
 
@@ -2479,9 +2577,63 @@ function renderCategoryNav() {
     appendNavButton(smartCol.list, v.key, v.label, v.count, v.color);
   }
 
-  const catCol = createColumn("分类目录树", `${state.categories.length} 组`);
+  const totalTreeNodes = countCategoryTreeNodes(state.categories);
+  const catCol = createColumn(
+    "分类目录树",
+    totalTreeNodes > state.categories.length
+      ? `${state.categories.length} 组 · ${totalTreeNodes} 节点`
+      : `${state.categories.length} 组`
+  );
+
+  const appendSubTree = (subListEl, nodes, parentKeys, depth) => {
+    for (const sub of Array.isArray(nodes) ? nodes : []) {
+      const subPath = [...parentKeys, sub.key];
+      const joined = subPath.join("::");
+      const subCount = pathCounts.get(joined) || 0;
+      if (sub.key === "other" && subCount === 0) continue;
+
+      const subFilterKey = `path::${joined}`;
+      const isSelected =
+        state.activeFilter === subFilterKey ||
+        (subPath.length === 2 && state.activeFilter === `sub::${joined}`);
+
+      const subBtn = document.createElement("button");
+      subBtn.type = "button";
+      subBtn.className = `nav-sub-item ${isSelected ? "active" : ""}`;
+      subBtn.style.setProperty("--nav-depth", String(depth));
+      subBtn.dataset.filter = subFilterKey;
+
+      const subLabel = document.createElement("span");
+      subLabel.className = "nav-item-label";
+      subLabel.textContent = sub.label;
+
+      const subBadge = document.createElement("span");
+      subBadge.className = "count-badge";
+      subBadge.textContent = String(subCount);
+
+      subBtn.appendChild(subLabel);
+      subBtn.appendChild(subBadge);
+      subBtn.addEventListener("click", () => {
+        state.activeFilter = subFilterKey;
+        state.page = 1;
+        if (state.activeIslandPanel) closeIsland();
+        if (state.viewMode !== "list") setWorkspaceMode("list");
+        renderCategoryNav();
+        renderTabsList();
+      });
+      subListEl.appendChild(subBtn);
+
+      if (Array.isArray(sub.children) && sub.children.length > 0) {
+        appendSubTree(subListEl, sub.children, subPath, depth + 1);
+      }
+    }
+  };
+
   for (const c of state.categories) {
-    const hasChildren = Array.isArray(c.children) && c.children.length > 0;
+    const visibleChildren = (c.children || []).filter(
+      (s) => s.key !== "other" || (pathCounts.get(`${c.key}::${s.key}`) || 0) > 0
+    );
+    const hasChildren = visibleChildren.length > 0;
     const recommendSplit =
       c.key !== "other" &&
       !hasChildren &&
@@ -2492,34 +2644,10 @@ function renderCategoryNav() {
     if (hasChildren) {
       const subList = document.createElement("div");
       subList.className = "nav-sub-list";
-      for (const sub of c.children) {
-        const subFilterKey = `sub::${c.key}::${sub.key}`;
-        const subBtn = document.createElement("button");
-        subBtn.type = "button";
-        subBtn.className = `nav-sub-item ${state.activeFilter === subFilterKey ? "active" : ""}`;
-        subBtn.dataset.filter = subFilterKey;
-
-        const subLabel = document.createElement("span");
-        subLabel.className = "nav-item-label";
-        subLabel.textContent = sub.label;
-
-        const subBadge = document.createElement("span");
-        subBadge.className = "count-badge";
-        subBadge.textContent = String(subCounts[c.key]?.[sub.key] || 0);
-
-        subBtn.appendChild(subLabel);
-        subBtn.appendChild(subBadge);
-        subBtn.addEventListener("click", () => {
-          state.activeFilter = subFilterKey;
-          state.page = 1;
-          if (state.activeIslandPanel) closeIsland();
-          if (state.viewMode !== "list") setWorkspaceMode("list");
-          renderCategoryNav();
-          renderTabsList();
-        });
-        subList.appendChild(subBtn);
+      appendSubTree(subList, c.children, [c.key], 1);
+      if (subList.childElementCount > 0) {
+        catCol.list.appendChild(subList);
       }
-      catCol.list.appendChild(subList);
     }
   }
 
@@ -2551,9 +2679,13 @@ function getFilteredTabs() {
       }
     } else if (parsedFilter.type === "category") {
       if (effectiveCat !== parsedFilter.categoryKey) return false;
-    } else if (parsedFilter.type === "subcategory") {
-      if (effectiveCat !== parsedFilter.categoryKey) return false;
-      if (t.decision?.finalSubcategory !== parsedFilter.subcategoryKey) return false;
+    } else if (parsedFilter.type === "path") {
+      const effPath = getTabEffectivePath(t, catMap);
+      const target = parsedFilter.pathKeys;
+      if (effPath.length < target.length) return false;
+      for (let i = 0; i < target.length; i++) {
+        if (effPath[i] !== target[i]) return false;
+      }
     }
 
     if (q) {
@@ -2593,12 +2725,10 @@ function getFilterLabel(key) {
   if (specials[key]) return specials[key];
 
   const parsed = parseActiveFilter(key);
-  const catMap = getCategoryMap();
-  if (parsed.type === "subcategory") {
-    const parent = catMap.get(parsed.categoryKey);
-    const sub = parent?.children?.find((s) => s.key === parsed.subcategoryKey);
-    return `${parent?.label || parsed.categoryKey} / ${sub?.label || parsed.subcategoryKey}`;
+  if (parsed.type === "path") {
+    return formatCategoryPath(state.categories, parsed.pathKeys) || key;
   }
+  const catMap = getCategoryMap();
   const cat = catMap.get(parsed.categoryKey);
   return cat ? cat.label : key;
 }
@@ -2606,7 +2736,8 @@ function getFilterLabel(key) {
 function renderSplitControls() {
   const catMap = getCategoryMap();
   const parsed = parseActiveFilter(state.activeFilter);
-  const catKey = parsed.type === "category" || parsed.type === "subcategory" ? parsed.categoryKey : null;
+  const catKey =
+    parsed.type === "category" || parsed.type === "path" ? parsed.categoryKey : null;
   const cat = catKey && catKey !== "other" ? catMap.get(catKey) : null;
 
   if (!cat) {
@@ -2623,7 +2754,8 @@ function renderSplitControls() {
   const totalInCat = state.tabs.filter(
     (t) => tabMatchesSourceFilter(t) && resolveEffectiveCategoryKey(t.decision, catMap) === cat.key
   );
-  const hasChildren = Array.isArray(cat.children) && cat.children.length > 0;
+  const customRootChildren = (cat.children || []).filter((s) => s.key !== "other");
+  const hasChildren = customRootChildren.length > 0;
   const validSubKeys = new Set((cat.children || []).map((s) => s.key));
   const unsplitCount = hasChildren
     ? uniqueInCat.filter((t) => !t.decision?.finalSubcategory || !validSubKeys.has(t.decision.finalSubcategory)).length
@@ -2657,7 +2789,31 @@ function renderSplitControls() {
   el.clearSubcategoriesBtn.disabled = state.isRunning;
   el.clearSubcategoriesBtn.dataset.categoryKey = cat.key;
 
-  // 横幅：大分类超过阈值时给出明显引导，或已拆分时展示二级子目录快速切换 Chips
+  const currentPath = parsed.type === "path" ? parsed.pathKeys : [cat.key];
+  const currentNode = findCategoryNodeByPath(state.categories, currentPath) || cat;
+  const drillNode =
+    Array.isArray(currentNode.children) && currentNode.children.some((c) => c.key !== "other")
+      ? currentNode
+      : findCategoryNodeByPath(state.categories, currentPath.slice(0, -1)) || cat;
+  const drillBasePath =
+    drillNode === currentNode
+      ? currentPath
+      : currentPath.length > 1
+        ? currentPath.slice(0, -1)
+        : [cat.key];
+  const drillCustomChildren = (drillNode.children || []).filter((c) => c.key !== "other");
+
+  const matchPathPrefix = (tabsList, prefix) =>
+    tabsList.filter((t) => {
+      const p = getTabEffectivePath(t, catMap);
+      if (p.length < prefix.length) return false;
+      for (let i = 0; i < prefix.length; i++) {
+        if (p[i] !== prefix[i]) return false;
+      }
+      return true;
+    });
+
+  // 横幅：大分类超过阈值时给出明显引导，或已拆分时展示子目录快速切换 Chips
   if (!hasChildren && isOverThreshold) {
     el.splitBanner.classList.remove("hidden");
 
@@ -2668,7 +2824,7 @@ function renderSplitControls() {
     title.textContent = `「${cat.label}」已有 ${uniqueInCat.length} 个唯一网页（超过 ${SUBCATEGORY_SPLIT_RECOMMENDED_THRESHOLD} 条阈值）`;
     const sub = document.createElement("div");
     sub.className = "micro-hint";
-    sub.textContent = "一键生成 4–8 个二级子目录并定向细分；保存书签与导出 HTML 自动升级为三级目录树。";
+    sub.textContent = "一键生成 4–8 个子目录并定向细分；保存书签与导出 HTML 自动支持多级目录树。";
     info.appendChild(title);
     info.appendChild(sub);
 
@@ -2680,7 +2836,7 @@ function renderSplitControls() {
     quickBtn.addEventListener("click", () => runSubcategorySplit(cat.key, { forceRegenerate: false }));
 
     el.splitBanner.replaceChildren(info, quickBtn);
-  } else if (hasChildren) {
+  } else if (hasChildren || drillCustomChildren.length > 0) {
     el.splitBanner.classList.remove("hidden");
 
     const info = document.createElement("div");
@@ -2688,32 +2844,56 @@ function renderSplitControls() {
 
     const title = document.createElement("div");
     title.className = "split-banner-title";
-    title.textContent = `「${cat.label}」二级子目录 (${cat.children.length})`;
+    const baseLabel = formatCategoryPath(state.categories, drillBasePath) || cat.label;
+    title.textContent = `「${baseLabel}」子目录 (${drillCustomChildren.length})`;
     info.appendChild(title);
 
     const chips = document.createElement("div");
     chips.className = "split-banner-chips";
 
+    if (drillBasePath.length > 1) {
+      const parentPath = drillBasePath.slice(0, -1);
+      const backKey = parentPath.length === 1 ? parentPath[0] : `path::${parentPath.join("::")}`;
+      const backBtn = document.createElement("button");
+      backBtn.type = "button";
+      backBtn.className = "sub-chip";
+      backBtn.textContent = "← 上一级";
+      backBtn.addEventListener("click", () => {
+        state.activeFilter = backKey;
+        state.page = 1;
+        renderCategoryNav();
+        renderTabsList();
+      });
+      chips.appendChild(backBtn);
+    }
+
+    const baseFilterKey = drillBasePath.length === 1 ? drillBasePath[0] : `path::${drillBasePath.join("::")}`;
     const allChip = document.createElement("button");
     allChip.type = "button";
-    allChip.className = `sub-chip ${state.activeFilter === cat.key ? "active" : ""}`;
-    allChip.textContent = `全部 (${totalInCat.length})`;
+    allChip.className = `sub-chip ${state.activeFilter === baseFilterKey ? "active" : ""}`;
+    const baseTotalCount = matchPathPrefix(totalInCat, drillBasePath).length;
+    allChip.textContent = `全部 (${baseTotalCount})`;
     allChip.addEventListener("click", () => {
-      state.activeFilter = cat.key;
+      state.activeFilter = baseFilterKey;
       state.page = 1;
       renderCategoryNav();
       renderTabsList();
     });
     chips.appendChild(allChip);
 
-    for (const subCat of cat.children) {
-      const subFilterKey = `sub::${cat.key}::${subCat.key}`;
-      const subCount = totalInCat.filter((t) => t.decision?.finalSubcategory === subCat.key).length;
+    for (const subCat of drillNode.children || []) {
+      const childPath = [...drillBasePath, subCat.key];
+      const childCount = matchPathPrefix(totalInCat, childPath).length;
+      if (subCat.key === "other" && childCount === 0) continue;
+      const subFilterKey = `path::${childPath.join("::")}`;
+      const isAct =
+        state.activeFilter === subFilterKey ||
+        (childPath.length === 2 && state.activeFilter === `sub::${childPath.join("::")}`);
       const chip = document.createElement("button");
       chip.type = "button";
-      chip.className = `sub-chip ${state.activeFilter === subFilterKey ? "active" : ""}`;
+      chip.className = `sub-chip ${isAct ? "active" : ""}`;
       chip.title = subCat.description || "";
-      chip.textContent = `${subCat.label} (${subCount})`;
+      chip.textContent = `${subCat.label} (${childCount})`;
       chip.addEventListener("click", () => {
         state.activeFilter = subFilterKey;
         state.page = 1;
@@ -2748,7 +2928,7 @@ function renderTabsList() {
     const card = document.createElement("div");
     card.className = "onboarding-card";
 
-    const title = document.createElement("h3");
+    const title = document.createElement("h2");
     title.className = "onboarding-title";
     title.textContent = "5 步完成浏览器标签页整理";
 
@@ -2886,12 +3066,12 @@ function renderTabsList() {
     svg.append(circle, pathEl);
     iconWrap.appendChild(svg);
 
-    const h3 = document.createElement("h3");
-    h3.textContent = "当前筛选下没有标签页";
+    const emptyHeading = document.createElement("h2");
+    emptyHeading.textContent = "当前筛选下没有标签页";
     const p = document.createElement("p");
     p.textContent = "切换顶部灵动岛分类视图、来源筛选或清空搜索关键词试试。";
 
-    empty.append(iconWrap, h3, p);
+    empty.append(iconWrap, emptyHeading, p);
     if (hasActiveQuery) {
       const actions = document.createElement("div");
       actions.className = "empty-actions";
@@ -2982,13 +3162,14 @@ function renderTabsList() {
       confPill.textContent = tab.decision.manualOverride ? "手动" : `${confPct}%`;
       titleLine.appendChild(confPill);
 
-      const parentCat = catMap.get(effectiveCat);
-      if (parentCat?.children?.length > 0 && tab.decision.finalSubcategory) {
-        const subObj = parentCat.children.find((s) => s.key === tab.decision.finalSubcategory);
-        if (subObj) {
+      const effPath = getTabEffectivePath(tab, catMap);
+      if (effPath.length > 1) {
+        const parentCat = catMap.get(effPath[0]);
+        const subPathText = parentCat ? formatCategoryPath(parentCat.children, effPath.slice(1)) : "";
+        if (subPathText) {
           const subPill = document.createElement("span");
           subPill.className = "mac-pill is-blue";
-          subPill.textContent = subObj.label;
+          subPill.textContent = subPathText;
           titleLine.appendChild(subPill);
         }
       }
@@ -3114,7 +3295,8 @@ function renderTabsList() {
 
     const select = document.createElement("select");
     select.className = "tab-cat-select";
-    select.title = "手动调整归属分类 / 二级子目录";
+    select.title = "手动调整归属目录 / 多级子目录";
+    select.setAttribute("aria-label", `调整「${tab.title || tab.url}」的归属目录`);
 
     const optUn = document.createElement("option");
     optUn.value = "__unclassified__";
@@ -3126,29 +3308,32 @@ function renderTabsList() {
     optRev.textContent = "待人工确认";
     select.appendChild(optRev);
 
-    for (const c of state.categories) {
-      const opt = document.createElement("option");
-      opt.value = c.key;
-      opt.textContent = c.label;
-      select.appendChild(opt);
+    const rowEffPath = getTabEffectivePath(tab, catMap);
+    const currentSelectVal = rowEffPath.length > 0 ? rowEffPath.join("::") : effectiveCat;
 
-      if (Array.isArray(c.children) && c.children.length > 0) {
-        for (const sub of c.children) {
-          const subOpt = document.createElement("option");
-          subOpt.value = `${c.key}::${sub.key}`;
-          subOpt.textContent = `  ↳ ${sub.label}`;
-          select.appendChild(subOpt);
-        }
-      }
+    walkCategoryTree(
+      state.categories,
+      ({ node, pathKeys, depth }) => {
+        const opt = document.createElement("option");
+        opt.value = pathKeys.join("::");
+        opt.textContent = depth === 0 ? node.label : `${"  ".repeat(depth)}↳ ${node.label}`;
+        select.appendChild(opt);
+      },
+      { includeFallbackChildren: false }
+    );
+
+    if (
+      rowEffPath.length >= 2 &&
+      rowEffPath[rowEffPath.length - 1] === "other" &&
+      !Array.from(select.options).some((o) => o.value === currentSelectVal)
+    ) {
+      const fbNode = findCategoryNodeByPath(state.categories, rowEffPath);
+      const fbOpt = document.createElement("option");
+      fbOpt.value = currentSelectVal;
+      fbOpt.textContent = `${"  ".repeat(rowEffPath.length - 1)}↳ ${fbNode?.label || "其他"}`;
+      select.appendChild(fbOpt);
     }
 
-    let currentSelectVal = effectiveCat;
-    if (effectiveCat !== "__unclassified__" && effectiveCat !== "__review__" && tab.decision?.finalSubcategory) {
-      const pCat = catMap.get(effectiveCat);
-      if (pCat?.children?.some((s) => s.key === tab.decision.finalSubcategory)) {
-        currentSelectVal = `${effectiveCat}::${tab.decision.finalSubcategory}`;
-      }
-    }
     select.value = currentSelectVal;
     select.addEventListener("change", () => {
       manuallyAssignCategory(tab, select.value);
@@ -3200,13 +3385,13 @@ function renderTabsList() {
 }
 
 async function manuallyAssignCategory(tab, newValue, { skipSortingSync = false } = {}) {
-  let newCategoryKey = newValue;
-  let newSubcategoryKey = null;
-  if (typeof newValue === "string" && newValue.includes("::")) {
-    const sep = newValue.indexOf("::");
-    newCategoryKey = newValue.slice(0, sep);
-    newSubcategoryKey = newValue.slice(sep + 2);
-  }
+  const pathKeys =
+    typeof newValue === "string" && newValue.includes("::")
+      ? newValue.split("::").filter(Boolean)
+      : [newValue];
+  const newCategoryKey = pathKeys[0] || "__unclassified__";
+  const newSubcategoryKey = pathKeys.length >= 2 ? pathKeys[1] : null;
+  const isSpecial = newCategoryKey === "__unclassified__" || newCategoryKey === "__review__";
 
   if (newCategoryKey === "__unclassified__") {
     tab.decision = null;
@@ -3226,6 +3411,7 @@ async function manuallyAssignCategory(tab, newValue, { skipSortingSync = false }
       status: "done",
       errorMessage: "",
       manualOverride: true,
+      ...(isSpecial ? {} : { finalCategoryPath: pathKeys }),
       ...(newSubcategoryKey
         ? {
             predictedSubcategory: newSubcategoryKey,
@@ -3243,13 +3429,19 @@ async function manuallyAssignCategory(tab, newValue, { skipSortingSync = false }
     tab.decision.needsReview = newCategoryKey === "__review__";
     tab.decision.manualOverride = true;
 
+    if (isSpecial) {
+      delete tab.decision.finalCategoryPath;
+    } else {
+      tab.decision.finalCategoryPath = pathKeys;
+    }
+
     if (newSubcategoryKey) {
       tab.decision.predictedSubcategory = newSubcategoryKey;
       tab.decision.finalSubcategory = newSubcategoryKey;
       tab.decision.subcategoryConfidence = 1;
       tab.decision.subNeedsReview = false;
       tab.decision.subManualOverride = true;
-    } else if (categoryChanged) {
+    } else if (categoryChanged || pathKeys.length <= 1) {
       delete tab.decision.predictedSubcategory;
       delete tab.decision.finalSubcategory;
       delete tab.decision.subcategoryConfidence;
@@ -3322,6 +3514,98 @@ function isIslandDarkPill() {
   return state.theme === "dark" || state.theme === "obsidian";
 }
 
+function catPathKey(pathKeys) {
+  return Array.isArray(pathKeys) ? pathKeys.filter(Boolean).join("::") : "";
+}
+
+function sameCatPath(a, b) {
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function isCatPathPrefix(prefix, pathKeys) {
+  if (!Array.isArray(prefix) || !Array.isArray(pathKeys) || prefix.length > pathKeys.length) {
+    return false;
+  }
+  for (let i = 0; i < prefix.length; i++) {
+    if (prefix[i] !== pathKeys[i]) return false;
+  }
+  return true;
+}
+
+function getCatEditorDraft() {
+  if (!Array.isArray(state.editorDraftCategories)) {
+    state.editorDraftCategories = structuredClone(state.categories);
+  }
+  return state.editorDraftCategories;
+}
+
+function getDraftNodeInfo(draft, pathKeys) {
+  if (!Array.isArray(draft) || !Array.isArray(pathKeys) || pathKeys.length === 0) return null;
+  let siblings = draft;
+  let parent = null;
+  for (let i = 0; i < pathKeys.length; i++) {
+    const seg = pathKeys[i];
+    const idx = Array.isArray(siblings) ? siblings.findIndex((item) => item && item.key === seg) : -1;
+    if (idx < 0) return null;
+    const node = siblings[idx];
+    if (i === pathKeys.length - 1) {
+      return {
+        node,
+        parent,
+        siblings,
+        index: idx,
+        parentPath: pathKeys.slice(0, -1)
+      };
+    }
+    parent = node;
+    if (!Array.isArray(node.children)) node.children = [];
+    siblings = node.children;
+  }
+  return null;
+}
+
+function getSiblingsAtParentPath(draft, parentPath) {
+  if (!Array.isArray(parentPath) || parentPath.length === 0) return draft;
+  const pInfo = getDraftNodeInfo(draft, parentPath);
+  if (!pInfo) return null;
+  if (!Array.isArray(pInfo.node.children)) pInfo.node.children = [];
+  return pInfo.node.children;
+}
+
+function getRootAccentColorForPath(draft, pathKeys, fallback = "blue") {
+  if (!Array.isArray(pathKeys) || pathKeys.length === 0) return fallback;
+  let list = draft;
+  let resolved = fallback;
+  for (const seg of pathKeys) {
+    const hit = Array.isArray(list) ? list.find((item) => item && item.key === seg) : null;
+    if (!hit) break;
+    if (hit.color && TAB_GROUP_COLOR_META[hit.color]) {
+      resolved = hit.color;
+    }
+    list = hit.children || [];
+  }
+  return resolved;
+}
+
+function buildUniqueNodeKey(preferredKey, label, siblings, ignoreKey = "") {
+  const used = new Set(
+    (Array.isArray(siblings) ? siblings : [])
+      .map((s) => s?.key)
+      .filter((k) => k && k !== ignoreKey)
+  );
+  used.add("other");
+  const cleanPref = String(preferredKey || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 48);
+  if (cleanPref && !used.has(cleanPref)) {
+    return cleanPref;
+  }
+  return buildAsciiKeyFromLabel(label, [...used].map((k) => ({ key: k })));
+}
+
 function renderNewCategoryPreview() {
   if (!el.newCatPreviewPill) return;
   const labelText = el.newCatLabelInput?.value?.trim() || "标签预览";
@@ -3331,34 +3615,64 @@ function renderNewCategoryPreview() {
   Object.assign(el.newCatPreviewPill.style, colors);
 }
 
+function syncCatFormNameWarning() {
+  if (!el.catFormNameWarn) return;
+  const draft = getCatEditorDraft();
+  const rawVal = el.newCatLabelInput?.value || "";
+  const norm = rawVal.trim().toLowerCase();
+
+  let siblings = draft;
+  let selfKey = "";
+  if (state.catEditorMode === "edit" && Array.isArray(state.catEditorSelectedPath)) {
+    const info = getDraftNodeInfo(draft, state.catEditorSelectedPath);
+    if (info) {
+      siblings = info.siblings;
+      selfKey = info.node.key;
+    }
+  } else {
+    siblings = getSiblingsAtParentPath(draft, state.catEditorParentPath) || draft;
+  }
+
+  const isDup =
+    Boolean(norm) &&
+    siblings.some(
+      (s) => s && s.key !== selfKey && String(s.label || "").trim().toLowerCase() === norm
+    );
+  const tooLong = rawVal.trim().length > 10;
+
+  if (isDup) {
+    el.catFormNameWarn.textContent = "同级重名";
+    el.catFormNameWarn.title = "当前同级已有同名目录，建议改名或合并";
+    el.catFormNameWarn.classList.remove("hidden");
+  } else if (tooLong) {
+    el.catFormNameWarn.textContent = "建议≤10字";
+    el.catFormNameWarn.title = "精简短名有助于列表与分拣台清晰展示，详细规则可写在下方 AI 判断标准中";
+    el.catFormNameWarn.classList.remove("hidden");
+  } else {
+    el.catFormNameWarn.classList.add("hidden");
+  }
+}
+
+function serializeCategoryBranchCanonical(nodes, depth = 0) {
+  return (Array.isArray(nodes) ? nodes : [])
+    .filter((n) => n && !(depth > 0 && n.key === "other"))
+    .map((n) => [
+      String(n.key || ""),
+      String(n.label || "").trim(),
+      String(n.color || "blue"),
+      String(n.description || "").trim(),
+      serializeCategoryBranchCanonical(n.children, depth + 1)
+    ]);
+}
+
 function hasUnsavedCategoryChanges() {
   if (Array.isArray(state.pendingCatMerges) && state.pendingCatMerges.length > 0) return true;
   const draft = Array.isArray(state.editorDraftCategories) ? state.editorDraftCategories : null;
   if (!draft) return false;
-  if (draft.length !== state.categories.length) return true;
-  for (let i = 0; i < draft.length; i++) {
-    const a = draft[i];
-    const b = state.categories[i];
-    if (!b) return true;
-    const subSig = (arr) =>
-      JSON.stringify(
-        (Array.isArray(arr) ? arr : []).map((s) => [
-          String(s.key || ""),
-          String(s.label || "").trim(),
-          String(s.description || "").trim()
-        ])
-      );
-    if (
-      String(a.label || "").trim() !== String(b.label || "").trim() ||
-      String(a.description || "").trim() !== String(b.description || "").trim() ||
-      (a.color || "blue") !== (b.color || "blue") ||
-      (a.key || "") !== (b.key || "") ||
-      subSig(a.children) !== subSig(b.children)
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return (
+    JSON.stringify(serializeCategoryBranchCanonical(draft, 0)) !==
+    JSON.stringify(serializeCategoryBranchCanonical(state.categories, 0))
+  );
 }
 
 function syncCategoriesEditorMeta() {
@@ -3367,6 +3681,13 @@ function syncCategoriesEditorMeta() {
     : state.categories;
   if (el.catCountBadge) {
     el.catCountBadge.textContent = String(draft.length);
+  }
+  if (el.catSubCountHint) {
+    const totalNodes = countCategoryTreeNodes(draft);
+    const subCount = Math.max(0, totalNodes - draft.length);
+    const maxDepth = getCategoryTreeMaxDepth(draft);
+    el.catSubCountHint.textContent =
+      subCount > 0 ? ` · ${subCount} 个子目录（${maxDepth} 级）` : "";
   }
   if (el.catUnsavedBadge) {
     el.catUnsavedBadge.classList.toggle("hidden", !hasUnsavedCategoryChanges());
@@ -3379,19 +3700,198 @@ function syncCategoriesEditorMeta() {
 }
 
 function syncDraftFromEditorInputs() {
-  if (!Array.isArray(state.editorDraftCategories)) {
-    state.editorDraftCategories = structuredClone(state.categories);
+  const draft = getCatEditorDraft();
+  if (state.catEditorMode === "edit" && Array.isArray(state.catEditorSelectedPath)) {
+    const info = getDraftNodeInfo(draft, state.catEditorSelectedPath);
+    if (info) {
+      if (el.newCatLabelInput && el.newCatLabelInput.value.trim()) {
+        info.node.label = el.newCatLabelInput.value;
+      }
+      if (el.newCatDescInput) {
+        info.node.description = el.newCatDescInput.value;
+      }
+    }
   }
-  const cards = el.categoriesList.querySelectorAll(".cat-edit-item");
-  cards.forEach((card) => {
-    const idx = Number(card.dataset.draftIdx);
-    if (!Number.isInteger(idx) || idx < 0) return;
-    const target = state.editorDraftCategories[idx];
-    if (!target) return;
-    target.label = card.querySelector('[data-field="label"]')?.value ?? target.label;
-    target.color = card.dataset.color || target.color || "blue";
-    target.description = card.querySelector('[data-field="description"]')?.value ?? target.description;
-  });
+}
+
+function populateParentSelectOptions(selectEl, draft, { excludeSubtreePath = null, selectedParentPath = [] } = {}) {
+  if (!selectEl) return;
+  const frag = document.createDocumentFragment();
+  const rootOpt = document.createElement("option");
+  rootOpt.value = "";
+  rootOpt.textContent = "顶级目录（第 1 级）";
+  frag.appendChild(rootOpt);
+
+  walkCategoryTree(
+    draft,
+    ({ node, pathKeys, pathLabels, depth }) => {
+      if (depth === 0 && node.key === "other") return;
+      if (excludeSubtreePath && isCatPathPrefix(excludeSubtreePath, pathKeys)) return;
+      const opt = document.createElement("option");
+      opt.value = catPathKey(pathKeys);
+      const indent = depth > 0 ? `${"  ".repeat(depth)}↳ ` : "";
+      opt.textContent = `${indent}${pathLabels.join(" / ")}（第 ${depth + 1} 级）`;
+      frag.appendChild(opt);
+    },
+    { includeFallbackChildren: false }
+  );
+
+  selectEl.replaceChildren(frag);
+  selectEl.value = catPathKey(selectedParentPath);
+}
+
+function renderCatInspector({ syncInputs = false } = {}) {
+  const draft = getCatEditorDraft();
+  let selInfo =
+    state.catEditorMode === "edit" && Array.isArray(state.catEditorSelectedPath)
+      ? getDraftNodeInfo(draft, state.catEditorSelectedPath)
+      : null;
+
+  if (state.catEditorMode === "edit" && !selInfo) {
+    state.catEditorMode = "create";
+    state.catEditorSelectedPath = null;
+    state.catEditorParentPath = [];
+  }
+
+  if (state.catEditorMode === "edit" && selInfo) {
+    const selNode = selInfo.node;
+    const isSelRootOther = selNode.key === "other" && selInfo.parentPath.length === 0;
+    const effColor = getRootAccentColorForPath(
+      draft,
+      state.catEditorSelectedPath,
+      selNode.color || "blue"
+    );
+    state.newCatColor = TAB_GROUP_COLORS.includes(effColor) ? effColor : "blue";
+
+    if (el.catFormModeTitle) {
+      el.catFormModeTitle.textContent = `编辑目录 · ${selNode.label || selNode.key}`;
+    }
+    if (el.catFormPathHint) {
+      const pathText = formatCategoryPath(draft, state.catEditorSelectedPath) || selNode.label;
+      el.catFormPathHint.textContent = `${pathText}（第 ${state.catEditorSelectedPath.length} 级）`;
+    }
+    if (el.catNewChildQuickBtn) {
+      el.catNewChildQuickBtn.textContent = "+ 在此建子目录";
+      el.catNewChildQuickBtn.classList.toggle("hidden", isSelRootOther);
+    }
+    if (syncInputs) {
+      if (el.newCatLabelInput) {
+        el.newCatLabelInput.value = selNode.label || "";
+        el.newCatLabelInput.disabled = false;
+      }
+      if (el.newCatDescInput) {
+        el.newCatDescInput.value = selNode.description || "";
+        el.newCatDescInput.disabled = false;
+      }
+    }
+    if (el.catParentSelect) {
+      populateParentSelectOptions(el.catParentSelect, draft, {
+        excludeSubtreePath: state.catEditorSelectedPath,
+        selectedParentPath: selInfo.parentPath
+      });
+      el.catParentSelect.disabled = isSelRootOther;
+    }
+    if (el.addCategoryBtn) {
+      el.addCategoryBtn.textContent = "保存当前目录";
+      el.addCategoryBtn.disabled = state.isRunning;
+    }
+  } else {
+    state.catEditorMode = "create";
+    state.catEditorSelectedPath = null;
+    if (
+      Array.isArray(state.catEditorParentPath) &&
+      state.catEditorParentPath.length > 0 &&
+      !getDraftNodeInfo(draft, state.catEditorParentPath)
+    ) {
+      state.catEditorParentPath = [];
+    }
+    const depth = (state.catEditorParentPath || []).length + 1;
+
+    if (el.catFormModeTitle) {
+      el.catFormModeTitle.textContent = depth > 1 ? "新建子目录" : "新建目录";
+    }
+    if (el.catFormPathHint) {
+      el.catFormPathHint.textContent =
+        depth > 1
+          ? `添加到：${formatCategoryPath(draft, state.catEditorParentPath)}（第 ${depth} 级）`
+          : "将添加到顶级目录（第 1 级）";
+    }
+    if (el.catNewChildQuickBtn) {
+      el.catNewChildQuickBtn.textContent = "改为顶级目录";
+      el.catNewChildQuickBtn.classList.toggle("hidden", depth <= 1);
+    }
+    if (syncInputs) {
+      if (el.newCatLabelInput) {
+        el.newCatLabelInput.value = "";
+        el.newCatLabelInput.disabled = false;
+      }
+      if (el.newCatDescInput) {
+        el.newCatDescInput.value = "";
+        el.newCatDescInput.disabled = false;
+      }
+    }
+    if (el.catParentSelect) {
+      populateParentSelectOptions(el.catParentSelect, draft, {
+        excludeSubtreePath: null,
+        selectedParentPath: state.catEditorParentPath || []
+      });
+      el.catParentSelect.disabled = false;
+    }
+    if (el.addCategoryBtn) {
+      el.addCategoryBtn.textContent = depth > 1 ? "+ 添加子目录" : "+ 添加目录";
+      el.addCategoryBtn.disabled = false;
+    }
+  }
+
+  renderNewCategoryPreview();
+  syncCatFormNameWarning();
+  renderNewCategoryComposer();
+}
+
+function enterCatEditMode(pathKeys, { focusInput = false } = {}) {
+  const draft = getCatEditorDraft();
+  const info = getDraftNodeInfo(draft, pathKeys);
+  if (!info) return;
+  state.catEditorMode = "edit";
+  state.catEditorSelectedPath = [...pathKeys];
+  state.catEditorParentPath = [...info.parentPath];
+  renderCategoriesEditor({ syncInputs: true });
+  if (focusInput && el.newCatLabelInput) {
+    el.newCatLabelInput.focus();
+    el.newCatLabelInput.select();
+  }
+}
+
+function enterCatCreateMode(parentPath = [], { focusInput = false } = {}) {
+  const draft = getCatEditorDraft();
+  const validParent =
+    Array.isArray(parentPath) &&
+    parentPath.length > 0 &&
+    getDraftNodeInfo(draft, parentPath) &&
+    !(parentPath.length === 1 && parentPath[0] === "other")
+      ? [...parentPath]
+      : [];
+
+  if (validParent.length > 0) {
+    for (let d = 1; d <= validParent.length; d++) {
+      state.catEditorCollapsed.delete(catPathKey(validParent.slice(0, d)));
+    }
+    const pInfo = getDraftNodeInfo(draft, validParent);
+    const parentColor = getRootAccentColorForPath(draft, validParent, state.newCatColor || "blue");
+    if (TAB_GROUP_COLORS.includes(parentColor)) {
+      state.newCatColor = parentColor;
+    } else if (pInfo?.node?.color && TAB_GROUP_COLORS.includes(pInfo.node.color)) {
+      state.newCatColor = pInfo.node.color;
+    }
+  }
+
+  state.catEditorMode = "create";
+  state.catEditorSelectedPath = null;
+  state.catEditorParentPath = validParent;
+  renderCategoriesEditor({ syncInputs: true });
+  if (focusInput && el.newCatLabelInput) {
+    el.newCatLabelInput.focus();
+  }
 }
 
 function addCustomCategoryToDraft({
@@ -3399,135 +3899,329 @@ function addCustomCategoryToDraft({
   label,
   color = state.newCatColor || "blue",
   description = "",
-  scrollToCard = true
+  parentPath = state.catEditorParentPath || [],
+  scrollToRow = true
 }) {
   const cleanLabel = String(label || "").trim();
   if (!cleanLabel) return false;
-  syncDraftFromEditorInputs();
-  const draft = state.editorDraftCategories;
+  const draft = getCatEditorDraft();
+  const targetParent = Array.isArray(parentPath) ? parentPath : [];
+  const siblings = getSiblingsAtParentPath(draft, targetParent);
+  if (!siblings) {
+    showToast("指定的上级目录已不存在，已切换为顶级目录", "warning");
+    state.catEditorParentPath = [];
+    renderCatInspector({ syncInputs: false });
+    return false;
+  }
 
-  if (draft.some((c) => String(c.label || "").trim().toLowerCase() === cleanLabel.toLowerCase())) {
-    showToast(`目录中已有「${cleanLabel}」，可直接修改该卡片描述或配色`, "warning");
+  if (
+    siblings.some(
+      (c) => c && c.key !== "other" && String(c.label || "").trim().toLowerCase() === cleanLabel.toLowerCase()
+    )
+  ) {
+    showToast(`该层级下已有「${cleanLabel}」，可直接点击左侧树节点修改`, "warning");
     return false;
   }
 
   const assignedColor = TAB_GROUP_COLORS.includes(color) ? color : "blue";
-  const resolvedKey = key && !draft.some((c) => c.key === key)
-    ? key
-    : buildAsciiKeyFromLabel(cleanLabel, draft);
+  const resolvedKey = buildUniqueNodeKey(key, cleanLabel, siblings);
+  const fallbackDesc =
+    targetParent.length > 0
+      ? `${formatCategoryPath(draft, targetParent)}下的「${cleanLabel}」相关网页、工具或资料。`
+      : `${cleanLabel}相关的核心网页、工具或文章资料。`;
 
-  const otherIdx = draft.findIndex((c) => c.key === "other");
   const newItem = {
     key: resolvedKey,
     label: cleanLabel,
     color: assignedColor,
-    description:
-      String(description || "").trim() ||
-      `${cleanLabel}相关的核心网页、工具或文章资料。`,
+    description: String(description || "").trim() || fallbackDesc,
     children: []
   };
 
-  const insertIdx = otherIdx >= 0 ? otherIdx : draft.length;
-  draft.splice(insertIdx, 0, newItem);
+  if (targetParent.length === 0) {
+    const otherIdx = siblings.findIndex((c) => c.key === "other");
+    const insertIdx = otherIdx >= 0 ? otherIdx : siblings.length;
+    siblings.splice(insertIdx, 0, newItem);
+  } else {
+    const otherIdx = siblings.findIndex((c) => c.key === "other");
+    const insertIdx = otherIdx >= 0 ? otherIdx : siblings.length;
+    siblings.splice(insertIdx, 0, newItem);
+    for (let d = 1; d <= targetParent.length; d++) {
+      state.catEditorCollapsed.delete(catPathKey(targetParent.slice(0, d)));
+    }
+  }
 
-  const colorIdx = TAB_GROUP_COLORS.indexOf(state.newCatColor);
-  state.newCatColor = TAB_GROUP_COLORS[(colorIdx + 1) % TAB_GROUP_COLORS.length];
+  if (targetParent.length === 0) {
+    const colorIdx = TAB_GROUP_COLORS.indexOf(state.newCatColor);
+    state.newCatColor = TAB_GROUP_COLORS[(colorIdx + 1) % TAB_GROUP_COLORS.length];
+  }
   if (state.catEditorSearch) {
     state.catEditorSearch = "";
     if (el.catEditorSearchInput) el.catEditorSearchInput.value = "";
   }
 
-  renderCategoriesEditor();
-  if (scrollToCard) {
-    const newCard = el.categoriesList.querySelector(`.cat-edit-item[data-draft-idx="${insertIdx}"]`);
-    newCard?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  const createdPath = [...targetParent, resolvedKey];
+  renderCategoriesEditor({ syncInputs: false });
+  if (scrollToRow) {
+    const rowEl = [...el.categoriesList.querySelectorAll(".cat-tree-row")].find(
+      (n) => n.dataset.path === catPathKey(createdPath)
+    );
+    rowEl?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
+  return true;
+}
+
+function moveCategoryNodeInDraft(sourcePath, targetParentPath) {
+  const draft = getCatEditorDraft();
+  if (!Array.isArray(sourcePath) || sourcePath.length === 0) return false;
+  if (sourcePath.length === 1 && sourcePath[0] === "other") {
+    showToast("兜底目录「其他」必须保留在顶级", "warning");
+    return false;
+  }
+  if (targetParentPath.length > 0 && targetParentPath[0] === "other") {
+    showToast("不能将目录移动到兜底目录「其他」之下", "warning");
+    return false;
+  }
+  if (isCatPathPrefix(sourcePath, targetParentPath)) {
+    showToast("不能将目录移动到自身或子目录之下", "warning");
+    return false;
+  }
+  if (sameCatPath(sourcePath.slice(0, -1), targetParentPath)) {
+    return false;
+  }
+
+  const srcInfo = getDraftNodeInfo(draft, sourcePath);
+  const dstSiblings = getSiblingsAtParentPath(draft, targetParentPath);
+  if (!srcInfo || !dstSiblings) return false;
+
+  const prevDraft = structuredClone(draft);
+  const prevSel = state.catEditorSelectedPath ? [...state.catEditorSelectedPath] : null;
+  const prevParent = [...(state.catEditorParentPath || [])];
+
+  const [movedNode] = srcInfo.siblings.splice(srcInfo.index, 1);
+  if (
+    srcInfo.parentPath.length > 0 &&
+    srcInfo.siblings.filter((c) => c.key !== "other").length === 0
+  ) {
+    srcInfo.siblings.length = 0;
+  }
+
+  const nextKey = buildUniqueNodeKey(movedNode.key, movedNode.label, dstSiblings);
+  movedNode.key = nextKey;
+
+  const labelNorm = String(movedNode.label || "").trim().toLowerCase();
+  if (
+    dstSiblings.some(
+      (c) => c.key !== "other" && String(c.label || "").trim().toLowerCase() === labelNorm
+    )
+  ) {
+    movedNode.label = `${movedNode.label}（移入）`.slice(0, 32);
+  }
+
+  const otherIdx = dstSiblings.findIndex((c) => c.key === "other");
+  dstSiblings.splice(otherIdx >= 0 ? otherIdx : dstSiblings.length, 0, movedNode);
+
+  for (let d = 1; d <= targetParentPath.length; d++) {
+    state.catEditorCollapsed.delete(catPathKey(targetParentPath.slice(0, d)));
+  }
+
+  const nextPath = [...targetParentPath, nextKey];
+  if (state.catEditorMode === "edit" && sameCatPath(state.catEditorSelectedPath, sourcePath)) {
+    state.catEditorSelectedPath = nextPath;
+    state.catEditorParentPath = [...targetParentPath];
+  } else if (state.catEditorMode === "create" && sameCatPath(state.catEditorParentPath, sourcePath)) {
+    state.catEditorParentPath = nextPath;
+  }
+
+  renderCategoriesEditor({ syncInputs: state.catEditorMode === "edit" });
+  const dstText =
+    targetParentPath.length > 0
+      ? formatCategoryPath(draft, targetParentPath)
+      : "顶级目录（第 1 级）";
+  showToast(`已将「${movedNode.label}」移动至「${dstText}」`, "info", 5000, {
+    label: "撤回",
+    onUndo: () => {
+      state.editorDraftCategories = prevDraft;
+      state.catEditorSelectedPath = prevSel;
+      state.catEditorParentPath = prevParent;
+      renderCategoriesEditor({ syncInputs: state.catEditorMode === "edit" });
+      showToast("已撤回目录移动", "info", 2200);
+    }
+  });
   return true;
 }
 
 function renderCatMergeBar() {
   if (!el.catMergeBar || !el.toggleCatMergeBtn) return;
-  const draft = Array.isArray(state.editorDraftCategories) ? state.editorDraftCategories : state.categories;
-  const sources = draft.filter((c) => c.key !== "other");
-  const canMerge = sources.length >= 1 && draft.length >= 2;
+  const draft = getCatEditorDraft();
+  const nonOtherNodes = [];
+  walkCategoryTree(
+    draft,
+    ({ node, pathKeys, pathLabels, depth }) => {
+      if (depth === 0 && node.key === "other") return;
+      nonOtherNodes.push({
+        value: catPathKey(pathKeys),
+        pathKeys,
+        label: pathLabels.join(" / ")
+      });
+    },
+    { includeFallbackChildren: false }
+  );
+  const allTargets = [...nonOtherNodes];
+  const otherRoot = draft.find((c) => c.key === "other");
+  if (otherRoot) {
+    allTargets.push({
+      value: "other",
+      pathKeys: ["other"],
+      label: otherRoot.label || "其他"
+    });
+  }
+
+  const canMerge = nonOtherNodes.length >= 1 && allTargets.length >= 2;
   el.toggleCatMergeBtn.disabled = !canMerge;
   if (!canMerge && state.catMergeOpen) {
     state.catMergeOpen = false;
   }
-  el.toggleCatMergeBtn.textContent = state.catMergeOpen ? "收起合并" : "合并目录";
+  el.toggleCatMergeBtn.textContent = state.catMergeOpen ? "收起" : "合并";
   el.toggleCatMergeBtn.classList.toggle("active", state.catMergeOpen);
   el.catMergeBar.classList.toggle("hidden", !state.catMergeOpen || !canMerge);
   if (!state.catMergeOpen || !canMerge) return;
 
   const prevSrc = el.catMergeSourceSelect?.value;
-  const selectedSrcKey = sources.some((s) => s.key === prevSrc) ? prevSrc : sources[0].key;
+  const selectedSrcVal = nonOtherNodes.some((s) => s.value === prevSrc)
+    ? prevSrc
+    : nonOtherNodes[0].value;
+  const srcPath = selectedSrcVal.split("::").filter(Boolean);
+
   if (el.catMergeSourceSelect) {
-    const srcOpts = sources.map((c) => {
+    const srcOpts = nonOtherNodes.map((item) => {
       const opt = document.createElement("option");
-      opt.value = c.key;
-      opt.textContent = c.label || c.key;
-      opt.selected = c.key === selectedSrcKey;
+      opt.value = item.value;
+      opt.textContent = item.label;
+      opt.selected = item.value === selectedSrcVal;
       return opt;
     });
     el.catMergeSourceSelect.replaceChildren(...srcOpts);
   }
 
-  const targets = draft.filter((c) => c.key !== selectedSrcKey);
+  const validTargets = allTargets.filter(
+    (t) => !sameCatPath(t.pathKeys, srcPath) && !isCatPathPrefix(srcPath, t.pathKeys)
+  );
   const prevDst = el.catMergeTargetSelect?.value;
-  const selectedDstKey = targets.some((t) => t.key === prevDst) ? prevDst : targets[0]?.key || "";
+  const selectedDstVal = validTargets.some((t) => t.value === prevDst)
+    ? prevDst
+    : validTargets[0]?.value || "";
   if (el.catMergeTargetSelect) {
-    const dstOpts = targets.map((c) => {
+    const dstOpts = validTargets.map((item) => {
       const opt = document.createElement("option");
-      opt.value = c.key;
-      opt.textContent = c.label || c.key;
-      opt.selected = c.key === selectedDstKey;
+      opt.value = item.value;
+      opt.textContent = item.label;
+      opt.selected = item.value === selectedDstVal;
       return opt;
     });
     el.catMergeTargetSelect.replaceChildren(...dstOpts);
   }
 }
 
-function performDraftCategoryMerge(sourceKey, targetKey) {
+function mergeChildrenDisambiguated(targetNode, incomingChildren) {
+  if (!Array.isArray(incomingChildren) || incomingChildren.length === 0) return;
+  if (!Array.isArray(targetNode.children)) targetNode.children = [];
+  for (const child of incomingChildren) {
+    if (!child || child.key === "other") continue;
+    const copy = structuredClone(child);
+    copy.key = buildUniqueNodeKey(copy.key, copy.label, targetNode.children);
+    const labelNorm = String(copy.label || "").trim().toLowerCase();
+    if (
+      targetNode.children.some(
+        (existing) =>
+          existing.key !== "other" &&
+          String(existing.label || "").trim().toLowerCase() === labelNorm
+      )
+    ) {
+      copy.label = `${copy.label}（合并）`.slice(0, 32);
+    }
+    const otherIdx = targetNode.children.findIndex((c) => c.key === "other");
+    targetNode.children.splice(otherIdx >= 0 ? otherIdx : targetNode.children.length, 0, copy);
+  }
+}
+
+function performDraftCategoryMerge(sourceVal, targetVal) {
   syncDraftFromEditorInputs();
-  const draft = state.editorDraftCategories;
-  const srcIdx = draft.findIndex((c) => c.key === sourceKey);
-  const dstIdx = draft.findIndex((c) => c.key === targetKey);
-  if (srcIdx < 0 || dstIdx < 0 || srcIdx === dstIdx) {
+  const draft = getCatEditorDraft();
+  const srcPath = String(sourceVal || "").split("::").filter(Boolean);
+  const dstPath = String(targetVal || "").split("::").filter(Boolean);
+  if (srcPath.length === 0 || dstPath.length === 0 || sameCatPath(srcPath, dstPath)) {
     showToast("请选择两个不同的分类目录", "warning");
     return false;
   }
-  if (draft[srcIdx].key === "other") {
+  if (srcPath.length === 1 && srcPath[0] === "other") {
     showToast("兜底分类「其他」不能被合并移除", "warning");
+    return false;
+  }
+  if (isCatPathPrefix(srcPath, dstPath)) {
+    showToast("不能将上级目录合并进自己的子目录", "warning");
+    return false;
+  }
+
+  const srcInfo = getDraftNodeInfo(draft, srcPath);
+  const dstInfo = getDraftNodeInfo(draft, dstPath);
+  if (!srcInfo || !dstInfo) {
+    showToast("待合并的目录已不存在", "warning");
     return false;
   }
 
   const prevDraft = structuredClone(draft);
   const prevMerges = structuredClone(state.pendingCatMerges);
-  const src = draft[srcIdx];
-  const dst = draft[dstIdx];
+  const prevMode = state.catEditorMode;
+  const prevSel = state.catEditorSelectedPath ? [...state.catEditorSelectedPath] : null;
+  const prevParent = [...(state.catEditorParentPath || [])];
 
-  if (dst.key !== "other") {
+  const src = srcInfo.node;
+  const dst = dstInfo.node;
+  const dstIsRootOther = dst.key === "other" && dstInfo.parentPath.length === 0;
+
+  if (!dstIsRootOther) {
     const srcCustomSubs = (src.children || []).filter((s) => s.key !== "other");
-    if (srcCustomSubs.length > 0) {
-      const combined = [...(dst.children || []), ...srcCustomSubs];
-      dst.children = normalizeSubcategories(combined, dst.label);
-    }
+    mergeChildrenDisambiguated(dst, srcCustomSubs);
     if (src.description && dst.description && !dst.description.includes(src.label)) {
       dst.description = `${dst.description.replace(/[。.]$/, "")}；兼容原「${src.label}」：${src.description}`.slice(0, 320);
     }
   }
 
-  draft.splice(srcIdx, 1);
-  state.pendingCatMerges.push({ fromKey: src.key, toKey: dst.key });
-  state.catMergeOpen = false;
-  renderCategoriesEditor();
+  srcInfo.siblings.splice(srcInfo.index, 1);
+  if (
+    srcInfo.parentPath.length > 0 &&
+    srcInfo.siblings.filter((c) => c.key !== "other").length === 0
+  ) {
+    srcInfo.siblings.length = 0;
+  }
 
-  showToast(`已将「${src.label}」合并进「${dst.label}」（点「保存目录」后生效）`, "success", 5000, {
+  state.pendingCatMerges.push({
+    fromPath: srcPath,
+    toPath: dstPath,
+    fromKey: src.key,
+    toKey: dst.key
+  });
+  state.catMergeOpen = false;
+  if (state.catEditorSelectedPath && isCatPathPrefix(srcPath, state.catEditorSelectedPath)) {
+    state.catEditorMode = "create";
+    state.catEditorSelectedPath = null;
+  }
+  if (isCatPathPrefix(srcPath, state.catEditorParentPath)) {
+    state.catEditorParentPath = [...dstPath];
+  }
+
+  renderCategoriesEditor({ syncInputs: state.catEditorMode === "edit" });
+
+  showToast(`已将「${src.label}」合并进「${dst.label}」（关闭或保存后自动生效）`, "success", 5000, {
     label: "撤回",
     onUndo: () => {
       state.editorDraftCategories = prevDraft;
       state.pendingCatMerges = prevMerges;
-      renderCategoriesEditor();
+      state.catEditorMode = prevMode;
+      state.catEditorSelectedPath = prevSel;
+      state.catEditorParentPath = prevParent;
+      renderCategoriesEditor({ syncInputs: state.catEditorMode === "edit" });
       showToast("已撤回合并", "info", 2200);
     }
   });
@@ -3536,30 +4230,59 @@ function performDraftCategoryMerge(sourceKey, targetKey) {
 
 function applyPendingCategoryMergesToTabs(merges = []) {
   if (!Array.isArray(merges) || merges.length === 0) return 0;
-  const resolveFinalKey = (startKey) => {
-    let cur = startKey;
-    const visited = new Set();
-    while (cur && !visited.has(cur)) {
-      visited.add(cur);
-      const hit = merges.find((m) => m.fromKey === cur);
-      if (!hit) break;
-      cur = hit.toKey;
+  const resolveMergedPath = (initialPath) => {
+    let cur = Array.isArray(initialPath) ? initialPath.filter(Boolean) : [];
+    if (cur.length === 0) return cur;
+    for (let step = 0; step < 32; step++) {
+      let changed = false;
+      for (const m of merges) {
+        const fromPath = Array.isArray(m.fromPath) && m.fromPath.length > 0 ? m.fromPath : [m.fromKey];
+        const toPath = Array.isArray(m.toPath) && m.toPath.length > 0 ? m.toPath : [m.toKey];
+        if (!fromPath[0] || !toPath[0]) continue;
+        if (isCatPathPrefix(fromPath, cur)) {
+          if (toPath.length === 1 && toPath[0] === "other") {
+            cur = ["other"];
+          } else {
+            cur = [...toPath, ...cur.slice(fromPath.length)];
+          }
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) break;
     }
     return cur;
   };
+
   let remapped = 0;
   for (const tab of state.tabs) {
     if (!tab?.decision) continue;
-    const nextFinal = resolveFinalKey(tab.decision.finalCategory);
-    const nextPred = resolveFinalKey(tab.decision.predictedCategory);
-    if (nextFinal !== tab.decision.finalCategory || nextPred !== tab.decision.predictedCategory) {
+    const dec = tab.decision;
+    if (!dec.finalCategory || dec.finalCategory === "__review__" || dec.finalCategory === "__unclassified__") {
+      continue;
+    }
+    const origPath =
+      Array.isArray(dec.finalCategoryPath) && dec.finalCategoryPath.length > 0
+        ? dec.finalCategoryPath
+        : dec.finalSubcategory
+          ? [dec.finalCategory, dec.finalSubcategory]
+          : [dec.finalCategory];
+    const nextPath = resolveMergedPath(origPath);
+    if (!sameCatPath(origPath, nextPath) && nextPath.length > 0) {
       tab.decision = {
-        ...tab.decision,
-        finalCategory: nextFinal,
-        predictedCategory: nextPred
+        ...dec,
+        finalCategory: nextPath[0],
+        predictedCategory: nextPath[0],
+        finalCategoryPath: nextPath
       };
-      delete tab.decision.finalSubcategory;
-      delete tab.decision.subcategoryConfidence;
+      if (nextPath.length >= 2) {
+        tab.decision.finalSubcategory = nextPath[1];
+        tab.decision.predictedSubcategory = nextPath[1];
+      } else {
+        delete tab.decision.finalSubcategory;
+        delete tab.decision.predictedSubcategory;
+        delete tab.decision.subcategoryConfidence;
+      }
       remapped += 1;
     }
   }
@@ -3568,13 +4291,29 @@ function applyPendingCategoryMergesToTabs(merges = []) {
 
 function renderNewCategoryComposer() {
   renderNewCategoryPreview();
+  const draft = getCatEditorDraft();
+  const selInfo =
+    state.catEditorMode === "edit" && Array.isArray(state.catEditorSelectedPath)
+      ? getDraftNodeInfo(draft, state.catEditorSelectedPath)
+      : null;
+
   if (el.newCatSwatches) {
     const swatchRow = createColorSwatchRow({
       selectedColor: state.newCatColor,
       compact: false,
-      ariaLabel: "新标签颜色",
+      ariaLabel: "目录颜色",
       onSelect: (color) => {
         state.newCatColor = color;
+        if (state.catEditorMode === "edit" && selInfo) {
+          selInfo.node.color = color;
+          const hex = (TAB_GROUP_COLOR_META[color] || TAB_GROUP_COLOR_META.blue).hex;
+          const selectedRow = [...(el.categoriesList?.querySelectorAll(".cat-tree-row") || [])].find(
+            (r) => r.dataset.path === catPathKey(state.catEditorSelectedPath)
+          );
+          const dot = selectedRow?.querySelector(".cat-tree-dot");
+          if (dot) dot.style.setProperty("--cat-color", hex);
+          syncCategoriesEditorMeta();
+        }
         renderNewCategoryComposer();
       }
     });
@@ -3582,11 +4321,15 @@ function renderNewCategoryComposer() {
   }
 
   if (el.catQuickTagChips) {
-    const draft = Array.isArray(state.editorDraftCategories)
-      ? state.editorDraftCategories
-      : state.categories;
-    const existingKeys = new Set(draft.map((c) => c.key));
-    const existingLabels = new Set(draft.map((c) => String(c.label || "").trim().toLowerCase()));
+    const targetParent =
+      state.catEditorMode === "create" && Array.isArray(state.catEditorParentPath)
+        ? state.catEditorParentPath
+        : [];
+    const targetSiblings = getSiblingsAtParentPath(draft, targetParent) || draft;
+    const existingKeys = new Set(targetSiblings.map((c) => c.key));
+    const existingLabels = new Set(
+      targetSiblings.map((c) => String(c.label || "").trim().toLowerCase())
+    );
 
     const available = CUSTOM_TAG_PRESETS.filter(
       (p) => !existingKeys.has(p.key) && !existingLabels.has(p.label.toLowerCase())
@@ -3596,7 +4339,7 @@ function renderNewCategoryComposer() {
     if (available.length === 0) {
       const doneHint = document.createElement("span");
       doneHint.className = "micro-hint";
-      doneHint.textContent = "已全部添加，可直接在上方输入任意自定义标签";
+      doneHint.textContent = "已全部添加，可直接在上方输入任意目录名称";
       frag.appendChild(doneHint);
     } else {
       for (const preset of available) {
@@ -3615,9 +4358,10 @@ function renderNewCategoryComposer() {
           addCustomCategoryToDraft({
             key: preset.key,
             label: preset.label,
-            color: preset.color,
+            color: targetParent.length > 0 ? state.newCatColor || preset.color : preset.color,
             description: preset.description,
-            scrollToCard: true
+            parentPath: targetParent,
+            scrollToRow: true
           });
         });
         frag.appendChild(chip);
@@ -3627,474 +4371,296 @@ function renderNewCategoryComposer() {
   }
 }
 
-let draggingCatDraftIdx = -1;
+let draggingCatPath = null;
 
-function renderCategoriesEditor() {
-  if (!Array.isArray(state.editorDraftCategories)) {
-    state.editorDraftCategories = structuredClone(state.categories);
-  }
-  const draft = state.editorDraftCategories;
+function renderCategoriesEditor({ syncInputs = false } = {}) {
+  const draft = getCatEditorDraft();
   const catMap = getCategoryMap();
   const uniqueTabs = getUniqueTabs();
-  const countsByKey = new Map();
+  const countsByPath = new Map();
   for (const t of uniqueTabs) {
     if (!t.decision) continue;
-    const eff = resolveEffectiveCategoryKey(t.decision, catMap);
-    countsByKey.set(eff, (countsByKey.get(eff) || 0) + 1);
-  }
-
-  const lastNormalIdx = draft.reduce(
-    (last, item, i) => (item.key !== "other" ? i : last),
-    -1
-  );
-
-  const labelCounts = new Map();
-  for (const c of draft) {
-    const norm = String(c.label || "").trim().toLowerCase();
-    if (norm) labelCounts.set(norm, (labelCounts.get(norm) || 0) + 1);
+    const effPath = getTabEffectivePath(t, catMap);
+    for (let d = 1; d <= effPath.length; d++) {
+      const pk = catPathKey(effPath.slice(0, d));
+      countsByPath.set(pk, (countsByPath.get(pk) || 0) + 1);
+    }
   }
 
   const q = String(state.catEditorSearch || "").trim().toLowerCase();
-  const visibleEntries = [];
-  draft.forEach((cat, idx) => {
-    if (q) {
-      const subMatch = (cat.children || []).some((s) =>
-        String(s.label || "").toLowerCase().includes(q)
-      );
-      const hit =
-        String(cat.label || "").toLowerCase().includes(q) ||
-        String(cat.description || "").toLowerCase().includes(q) ||
-        subMatch;
-      if (!hit) return;
-    }
-    visibleEntries.push({ cat, idx });
-  });
+  const nodeMatchesSearch = (node) => {
+    if (!q) return true;
+    const labelHit = String(node.label || "").toLowerCase().includes(q);
+    const descHit = String(node.description || "").toLowerCase().includes(q);
+    if (labelHit || descHit) return true;
+    return (Array.isArray(node.children) ? node.children : []).some(
+      (c) => c.key !== "other" && nodeMatchesSearch(c)
+    );
+  };
 
   const frag = document.createDocumentFragment();
-  if (visibleEntries.length === 0) {
+  let renderedCount = 0;
+
+  const appendTreeNodes = (nodes, parentPath, depth) => {
+    const visibleSiblings = (Array.isArray(nodes) ? nodes : []).filter((n) => {
+      if (!n || typeof n !== "object") return false;
+      if (depth > 0 && n.key === "other") return false;
+      return nodeMatchesSearch(n);
+    });
+    const lastNormalIdx = nodes.reduce(
+      (last, item, idx) => (!(depth === 0 && item.key === "other") ? idx : last),
+      -1
+    );
+
+    const siblingLabelCounts = new Map();
+    for (const n of nodes) {
+      if (!n || (depth > 0 && n.key === "other")) continue;
+      const norm = String(n.label || "").trim().toLowerCase();
+      if (norm) siblingLabelCounts.set(norm, (siblingLabelCounts.get(norm) || 0) + 1);
+    }
+
+    for (const node of visibleSiblings) {
+      renderedCount += 1;
+      const realIdx = nodes.indexOf(node);
+      const pathKeys = [...parentPath, node.key];
+      const joinedPath = catPathKey(pathKeys);
+      const isOtherRoot = depth === 0 && node.key === "other";
+      const customChildren = (Array.isArray(node.children) ? node.children : []).filter(
+        (c) => c && c.key !== "other"
+      );
+      const hasChildren = customChildren.length > 0;
+      const isCollapsed = !q && state.catEditorCollapsed.has(joinedPath);
+      const isSelected =
+        state.catEditorMode === "edit" && sameCatPath(state.catEditorSelectedPath, pathKeys);
+
+      const effColor = getRootAccentColorForPath(draft, pathKeys, node.color || "blue");
+      const colorMeta = TAB_GROUP_COLOR_META[effColor] || TAB_GROUP_COLOR_META.blue;
+
+      const row = document.createElement("div");
+      row.className = `cat-tree-row${isSelected ? " is-selected" : ""}${isOtherRoot ? " is-other" : ""}`;
+      row.setAttribute("role", "listitem");
+      row.dataset.path = joinedPath;
+      row.style.setProperty("--cat-depth", String(depth));
+
+      if (!isOtherRoot && !q) {
+        row.draggable = true;
+        row.addEventListener("dragstart", (e) => {
+          draggingCatPath = pathKeys;
+          row.classList.add("is-dragging");
+          e.dataTransfer?.setData("text/plain", joinedPath);
+        });
+        row.addEventListener("dragend", () => {
+          draggingCatPath = null;
+          row.classList.remove("is-dragging");
+          el.categoriesList
+            .querySelectorAll(".is-drop-ready")
+            .forEach((n) => n.classList.remove("is-drop-ready"));
+        });
+        row.addEventListener("dragover", (e) => {
+          if (
+            !draggingCatPath ||
+            sameCatPath(draggingCatPath, pathKeys) ||
+            isCatPathPrefix(draggingCatPath, pathKeys)
+          ) {
+            return;
+          }
+          e.preventDefault();
+          row.classList.add("is-drop-ready");
+        });
+        row.addEventListener("dragleave", () => {
+          row.classList.remove("is-drop-ready");
+        });
+        row.addEventListener("drop", (e) => {
+          e.preventDefault();
+          row.classList.remove("is-drop-ready");
+          const fromPath = draggingCatPath;
+          draggingCatPath = null;
+          if (fromPath) {
+            moveCategoryNodeInDraft(fromPath, pathKeys);
+          }
+        });
+      }
+
+      const chevron = document.createElement("button");
+      chevron.type = "button";
+      chevron.className = `cat-tree-chevron${hasChildren ? "" : " is-leaf"}`;
+      if (hasChildren) {
+        chevron.textContent = isCollapsed ? "▸" : "▾";
+        chevron.title = isCollapsed ? "展开子目录" : "收起子目录";
+        chevron.setAttribute("aria-expanded", isCollapsed ? "false" : "true");
+        chevron.setAttribute(
+          "aria-label",
+          `${isCollapsed ? "展开" : "收起"} ${node.label} 的子目录`
+        );
+        chevron.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (state.catEditorCollapsed.has(joinedPath)) {
+            state.catEditorCollapsed.delete(joinedPath);
+          } else {
+            state.catEditorCollapsed.add(joinedPath);
+          }
+          renderCategoriesEditor({ syncInputs: false });
+        });
+      } else {
+        chevron.disabled = true;
+        chevron.tabIndex = -1;
+        chevron.setAttribute("aria-hidden", "true");
+        chevron.textContent = "·";
+      }
+
+      const mainBtn = document.createElement("button");
+      mainBtn.type = "button";
+      mainBtn.className = "cat-tree-main";
+      mainBtn.title = `点击编辑「${node.label}」（第 ${depth + 1} 级）`;
+      if (isSelected) {
+        mainBtn.setAttribute("aria-current", "true");
+      }
+
+      const dot = document.createElement("span");
+      dot.className = "cat-tree-dot";
+      dot.style.setProperty("--cat-color", colorMeta.hex);
+      dot.setAttribute("aria-hidden", "true");
+
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "cat-tree-name";
+      nameSpan.textContent = node.label || "未命名目录";
+
+      mainBtn.append(dot, nameSpan);
+
+      const normName = String(node.label || "").trim().toLowerCase();
+      if (normName && (siblingLabelCounts.get(normName) || 0) > 1) {
+        const dupTag = document.createElement("span");
+        dupTag.className = "cat-edit-len-warn";
+        dupTag.textContent = "重名";
+        mainBtn.appendChild(dupTag);
+      }
+
+      const countBadge = document.createElement("span");
+      countBadge.className = "cat-tree-count";
+      countBadge.textContent = String(countsByPath.get(joinedPath) || 0);
+      countBadge.title = "归入该目录及子目录的唯一网页数";
+      mainBtn.appendChild(countBadge);
+
+      mainBtn.addEventListener("click", () => {
+        enterCatEditMode(pathKeys, { focusInput: true });
+      });
+
+      const ops = document.createElement("div");
+      ops.className = "cat-tree-ops";
+
+      if (!isOtherRoot) {
+        const addChildBtn = document.createElement("button");
+        addChildBtn.type = "button";
+        addChildBtn.className = "cat-tree-op-btn";
+        addChildBtn.dataset.catAction = "add-child";
+        addChildBtn.textContent = "+";
+        addChildBtn.title = `在「${node.label}」下新建第 ${depth + 2} 级子目录`;
+        addChildBtn.setAttribute("aria-label", `在 ${node.label} 下新建子目录`);
+        addChildBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          enterCatCreateMode(pathKeys, { focusInput: true });
+        });
+        ops.appendChild(addChildBtn);
+      }
+
+      const upBtn = document.createElement("button");
+      upBtn.type = "button";
+      upBtn.className = "cat-tree-op-btn";
+      upBtn.dataset.catAction = "up";
+      upBtn.textContent = "↑";
+      upBtn.title = "同级上移";
+      upBtn.setAttribute("aria-label", `上移 ${node.label}`);
+      upBtn.disabled = isOtherRoot || realIdx <= 0;
+      upBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (realIdx <= 0) return;
+        [nodes[realIdx - 1], nodes[realIdx]] = [nodes[realIdx], nodes[realIdx - 1]];
+        renderCategoriesEditor({ syncInputs: false });
+      });
+
+      const downBtn = document.createElement("button");
+      downBtn.type = "button";
+      downBtn.className = "cat-tree-op-btn";
+      downBtn.dataset.catAction = "down";
+      downBtn.textContent = "↓";
+      downBtn.title = "同级下移";
+      downBtn.setAttribute("aria-label", `下移 ${node.label}`);
+      downBtn.disabled = isOtherRoot || realIdx >= lastNormalIdx;
+      downBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (realIdx >= lastNormalIdx) return;
+        [nodes[realIdx], nodes[realIdx + 1]] = [nodes[realIdx + 1], nodes[realIdx]];
+        renderCategoriesEditor({ syncInputs: false });
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "cat-tree-op-btn";
+      delBtn.dataset.catAction = "delete";
+      delBtn.textContent = "×";
+      delBtn.title = isOtherRoot ? "兜底目录不可删除" : "删除该目录及其子目录";
+      delBtn.setAttribute("aria-label", isOtherRoot ? "兜底目录不可删除" : `删除 ${node.label}`);
+      delBtn.disabled = isOtherRoot;
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const prevDraft = structuredClone(draft);
+        const prevMerges = structuredClone(state.pendingCatMerges);
+        const prevMode = state.catEditorMode;
+        const prevSel = state.catEditorSelectedPath ? [...state.catEditorSelectedPath] : null;
+        const prevParent = [...(state.catEditorParentPath || [])];
+        const removedLabel = node.label;
+
+        nodes.splice(realIdx, 1);
+        if (
+          depth > 0 &&
+          nodes.filter((c) => c && c.key !== "other").length === 0
+        ) {
+          nodes.length = 0;
+        }
+        if (state.catEditorSelectedPath && isCatPathPrefix(pathKeys, state.catEditorSelectedPath)) {
+          state.catEditorMode = "create";
+          state.catEditorSelectedPath = null;
+        }
+        if (isCatPathPrefix(pathKeys, state.catEditorParentPath)) {
+          state.catEditorParentPath = [...parentPath];
+        }
+
+        renderCategoriesEditor({ syncInputs: state.catEditorMode === "edit" });
+        showToast(`已移除「${removedLabel}」`, "info", 5000, {
+          label: "撤回",
+          onUndo: () => {
+            state.editorDraftCategories = prevDraft;
+            state.pendingCatMerges = prevMerges;
+            state.catEditorMode = prevMode;
+            state.catEditorSelectedPath = prevSel;
+            state.catEditorParentPath = prevParent;
+            renderCategoriesEditor({ syncInputs: state.catEditorMode === "edit" });
+            showToast(`已撤回删除「${removedLabel}」`, "info", 2200);
+          }
+        });
+      });
+
+      ops.append(upBtn, downBtn, delBtn);
+      row.append(chevron, mainBtn, ops);
+      frag.appendChild(row);
+
+      if (hasChildren && !isCollapsed) {
+        appendTreeNodes(node.children, pathKeys, depth + 1);
+      }
+    }
+  };
+
+  appendTreeNodes(draft, [], 0);
+
+  if (renderedCount === 0) {
     const emptyBox = document.createElement("div");
     emptyBox.className = "cat-editor-empty";
     emptyBox.textContent = "没有匹配的分类目录，请换个关键词或清空筛选条件。";
     frag.appendChild(emptyBox);
   }
 
-  visibleEntries.forEach(({ cat, idx }) => {
-    const colorMeta = TAB_GROUP_COLOR_META[cat.color] || TAB_GROUP_COLOR_META.blue;
-    const isOther = cat.key === "other";
-    const item = document.createElement("div");
-    item.className = "cat-edit-item";
-    item.dataset.index = String(idx);
-    item.dataset.draftIdx = String(idx);
-    item.dataset.color = cat.color || "blue";
-
-    if (!isOther && !q) {
-      item.addEventListener("dragover", (e) => {
-        if (draggingCatDraftIdx < 0 || draggingCatDraftIdx === idx) return;
-        e.preventDefault();
-        item.classList.add("is-drop-ready");
-      });
-      item.addEventListener("dragleave", () => {
-        item.classList.remove("is-drop-ready");
-      });
-      item.addEventListener("drop", (e) => {
-        e.preventDefault();
-        item.classList.remove("is-drop-ready");
-        const fromIdx = draggingCatDraftIdx;
-        draggingCatDraftIdx = -1;
-        if (fromIdx < 0 || fromIdx === idx || fromIdx >= draft.length || draft[idx]?.key === "other") return;
-        syncDraftFromEditorInputs();
-        const [moved] = draft.splice(fromIdx, 1);
-        const targetIdx = fromIdx < idx ? idx - 1 : idx;
-        draft.splice(targetIdx, 0, moved);
-        renderCategoriesEditor();
-      });
-    }
-
-    const top = document.createElement("div");
-    top.className = "cat-edit-top";
-
-    if (!isOther && !q) {
-      const dragHandle = document.createElement("button");
-      dragHandle.type = "button";
-      dragHandle.className = "cat-drag-handle";
-      dragHandle.draggable = true;
-      dragHandle.textContent = "⋮⋮";
-      dragHandle.title = "拖动调整目录排序";
-      dragHandle.setAttribute("aria-label", `拖动调整 ${cat.label} 排序`);
-      dragHandle.addEventListener("dragstart", (e) => {
-        draggingCatDraftIdx = idx;
-        item.classList.add("is-dragging");
-        e.dataTransfer?.setData("text/plain", String(idx));
-      });
-      dragHandle.addEventListener("dragend", () => {
-        draggingCatDraftIdx = -1;
-        item.classList.remove("is-dragging");
-        el.categoriesList.querySelectorAll(".is-drop-ready").forEach((n) => n.classList.remove("is-drop-ready"));
-      });
-      top.appendChild(dragHandle);
-    }
-
-    const dot = document.createElement("span");
-    dot.className = "cat-edit-dot";
-    dot.style.setProperty("--cat-color", colorMeta.hex);
-    dot.setAttribute("aria-hidden", "true");
-
-    const labelInput = document.createElement("input");
-    labelInput.type = "text";
-    labelInput.id = `catEditLabel_${idx}`;
-    labelInput.name = `catEditLabel_${idx}`;
-    labelInput.value = cat.label;
-    labelInput.placeholder = "精简标签名（如 AI Agent）";
-    labelInput.maxLength = 32;
-    labelInput.dataset.field = "label";
-    labelInput.setAttribute("aria-label", `目录名称：${cat.label}`);
-
-    const countPill = document.createElement("span");
-    countPill.className = "cat-edit-count";
-    countPill.textContent = `${countsByKey.get(cat.key) || 0} 页`;
-    countPill.title = "当前已归入该标签的唯一网页数";
-
-    const normLabel = String(cat.label || "").trim().toLowerCase();
-    const isDupName = normLabel && (labelCounts.get(normLabel) || 0) > 1;
-    const lenWarn = document.createElement("span");
-    lenWarn.className = "cat-edit-len-warn";
-    lenWarn.textContent = isDupName ? "重名" : "建议≤6字";
-    lenWarn.title = isDupName
-      ? "与另一个目录重名，建议改名或使用「合并目录」"
-      : "精简短名有助于列表与分拣台更清晰，详情规则建议写进下方判断标准框";
-    lenWarn.classList.toggle("hidden", !isDupName && String(cat.label || "").trim().length <= 8);
-
-    const actions = document.createElement("div");
-    actions.className = "cat-card-actions";
-
-    const upBtn = document.createElement("button");
-    upBtn.type = "button";
-    upBtn.className = "cat-icon-btn";
-    upBtn.dataset.catAction = "up";
-    upBtn.textContent = "↑";
-    upBtn.title = "上移顺序";
-    upBtn.setAttribute("aria-label", `上移 ${cat.label}`);
-    upBtn.disabled = isOther || idx === 0;
-    upBtn.addEventListener("click", () => {
-      syncDraftFromEditorInputs();
-      const targetIdx = idx - 1;
-      if (targetIdx < 0) return;
-      [state.editorDraftCategories[targetIdx], state.editorDraftCategories[idx]] = [
-        state.editorDraftCategories[idx],
-        state.editorDraftCategories[targetIdx]
-      ];
-      renderCategoriesEditor();
-    });
-
-    const downBtn = document.createElement("button");
-    downBtn.type = "button";
-    downBtn.className = "cat-icon-btn";
-    downBtn.dataset.catAction = "down";
-    downBtn.textContent = "↓";
-    downBtn.title = "下移顺序";
-    downBtn.setAttribute("aria-label", `下移 ${cat.label}`);
-    downBtn.disabled = isOther || idx >= lastNormalIdx;
-    downBtn.addEventListener("click", () => {
-      syncDraftFromEditorInputs();
-      const targetIdx = idx + 1;
-      if (targetIdx > lastNormalIdx) return;
-      [state.editorDraftCategories[idx], state.editorDraftCategories[targetIdx]] = [
-        state.editorDraftCategories[targetIdx],
-        state.editorDraftCategories[idx]
-      ];
-      renderCategoriesEditor();
-    });
-
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "cat-icon-btn";
-    delBtn.dataset.catAction = "delete";
-    delBtn.textContent = "×";
-    delBtn.title = isOther ? "兜底分类不可删除" : "删除该标签分类";
-    delBtn.setAttribute("aria-label", isOther ? "兜底分类不可删除" : `删除 ${cat.label}`);
-    delBtn.disabled = isOther;
-    delBtn.addEventListener("click", () => {
-      syncDraftFromEditorInputs();
-      const prevDraft = structuredClone(state.editorDraftCategories);
-      const prevMerges = structuredClone(state.pendingCatMerges);
-      const removedLabel = cat.label;
-      state.editorDraftCategories.splice(idx, 1);
-      renderCategoriesEditor();
-      showToast(`已移除「${removedLabel}」（点「保存目录」后生效）`, "info", 5000, {
-        label: "撤回",
-        onUndo: () => {
-          state.editorDraftCategories = prevDraft;
-          state.pendingCatMerges = prevMerges;
-          renderCategoriesEditor();
-          showToast(`已撤回删除「${removedLabel}」`, "info", 2200);
-        }
-      });
-    });
-
-    actions.append(upBtn, downBtn, delBtn);
-    top.append(dot, labelInput, countPill, lenWarn, actions);
-
-    const swatchRow = createColorSwatchRow({
-      selectedColor: cat.color || "blue",
-      compact: true,
-      ariaLabel: `${cat.label} 标签颜色`,
-      onSelect: (nextColor, rowEl) => {
-        const meta = TAB_GROUP_COLOR_META[nextColor] || TAB_GROUP_COLOR_META.blue;
-        cat.color = nextColor;
-        item.dataset.color = nextColor;
-        dot.style.setProperty("--cat-color", meta.hex);
-        for (const sw of rowEl.querySelectorAll(".cat-swatch-btn")) {
-          const isAct = sw.dataset.swatchColor === nextColor;
-          sw.classList.toggle("active", isAct);
-          sw.setAttribute("aria-checked", isAct ? "true" : "false");
-        }
-        syncCategoriesEditorMeta();
-      }
-    });
-
-    const descInput = document.createElement("textarea");
-    descInput.id = `catEditDesc_${idx}`;
-    descInput.name = `catEditDesc_${idx}`;
-    descInput.value = cat.description;
-    descInput.placeholder = "判断标准描述（写明典型域名/关键词与排除边界，决策模型主要依据此段判断）";
-    descInput.dataset.field = "description";
-    descInput.setAttribute("aria-label", `${cat.label} 判断标准描述`);
-
-    labelInput.addEventListener("input", () => {
-      cat.label = labelInput.value;
-      const curNorm = labelInput.value.trim().toLowerCase();
-      const dupNow = curNorm && draft.filter((c) => String(c.label || "").trim().toLowerCase() === curNorm).length > 1;
-      lenWarn.textContent = dupNow ? "重名" : "建议≤6字";
-      lenWarn.classList.toggle("hidden", !dupNow && labelInput.value.trim().length <= 8);
-      syncCategoriesEditorMeta();
-    });
-    descInput.addEventListener("input", () => {
-      cat.description = descInput.value;
-      syncCategoriesEditorMeta();
-    });
-
-    item.append(top, swatchRow, descInput);
-
-    // 非「其他」目录支持内联增删改二级子目录
-    if (!isOther) {
-      const subList = Array.isArray(cat.children) ? cat.children : [];
-      const customSubs = subList.filter((s) => s.key !== "other");
-
-      const subSec = document.createElement("div");
-      subSec.className = "cat-sub-section";
-
-      const subHead = document.createElement("div");
-      subHead.className = "cat-sub-head";
-      const subTitle = document.createElement("span");
-      subTitle.className = "cat-sub-title";
-      subTitle.textContent = customSubs.length
-        ? `二级子目录 (${customSubs.length}，含兜底「其他」)`
-        : "二级子目录（暂无，可直接添加）";
-      subHead.appendChild(subTitle);
-      subSec.appendChild(subHead);
-
-      if (subList.length > 0) {
-        const chipWrap = document.createElement("div");
-        chipWrap.className = "cat-sub-chips";
-
-        for (const sub of subList) {
-          const isSubOther = sub.key === "other";
-          const isEditingThis =
-            state.editingSubcatTarget?.catKey === cat.key &&
-            state.editingSubcatTarget?.subKey === sub.key;
-
-          const chip = document.createElement("span");
-          chip.className = `cat-sub-chip ${isSubOther ? "is-fallback" : ""} ${isEditingThis ? "is-editing" : ""}`;
-
-          const chipBtn = document.createElement("button");
-          chipBtn.type = "button";
-          chipBtn.className = "cat-sub-chip-btn";
-          chipBtn.textContent = sub.label;
-          chipBtn.title = isSubOther ? "自动兜底子目录：无法归入细分方向时进入此项" : `点击编辑「${sub.label}」名称与判断标准`;
-          chipBtn.addEventListener("click", () => {
-            syncDraftFromEditorInputs();
-            state.editingSubcatTarget = isEditingThis
-              ? null
-              : { catKey: cat.key, subKey: sub.key };
-            renderCategoriesEditor();
-          });
-          chip.appendChild(chipBtn);
-
-          if (!isSubOther) {
-            const subDel = document.createElement("button");
-            subDel.type = "button";
-            subDel.className = "cat-sub-chip-del";
-            subDel.textContent = "×";
-            subDel.title = `删除子目录「${sub.label}」`;
-            subDel.setAttribute("aria-label", `删除子目录 ${sub.label}`);
-            subDel.addEventListener("click", (e) => {
-              e.stopPropagation();
-              syncDraftFromEditorInputs();
-              const prevChildren = structuredClone(cat.children || []);
-              const remaining = (cat.children || []).filter((s) => s.key !== sub.key);
-              const customRemaining = remaining.filter((s) => s.key !== "other");
-              cat.children = customRemaining.length > 0 ? remaining : [];
-              if (
-                state.editingSubcatTarget?.catKey === cat.key &&
-                state.editingSubcatTarget?.subKey === sub.key
-              ) {
-                state.editingSubcatTarget = null;
-              }
-              renderCategoriesEditor();
-              showToast(`已移除子目录「${sub.label}」`, "info", 5000, {
-                label: "撤回",
-                onUndo: () => {
-                  cat.children = prevChildren;
-                  renderCategoriesEditor();
-                  showToast(`已恢复子目录「${sub.label}」`, "info", 2200);
-                }
-              });
-            });
-            chip.appendChild(subDel);
-          }
-
-          chipWrap.appendChild(chip);
-        }
-        subSec.appendChild(chipWrap);
-
-        // 正在内联编辑某个子目录
-        if (state.editingSubcatTarget?.catKey === cat.key) {
-          const targetSub = subList.find((s) => s.key === state.editingSubcatTarget.subKey);
-          if (targetSub) {
-            const editBox = document.createElement("div");
-            editBox.className = "cat-sub-inline-edit";
-
-            const subNameInp = document.createElement("input");
-            subNameInp.type = "text";
-            subNameInp.id = `catSubEditName_${idx}`;
-            subNameInp.name = `catSubEditName_${idx}`;
-            subNameInp.className = "cat-sub-edit-name";
-            subNameInp.maxLength = 24;
-            subNameInp.value = targetSub.label;
-            subNameInp.placeholder = "子目录名称";
-            subNameInp.setAttribute("aria-label", `子目录名称：${targetSub.label}`);
-
-            const subDescInp = document.createElement("input");
-            subDescInp.type = "text";
-            subDescInp.id = `catSubEditDesc_${idx}`;
-            subDescInp.name = `catSubEditDesc_${idx}`;
-            subDescInp.className = "cat-sub-edit-desc";
-            subDescInp.value = targetSub.description || "";
-            subDescInp.placeholder = "判断标准描述（决定 AI 如何拆分入该子目录）";
-            subDescInp.setAttribute("aria-label", `子目录标准：${targetSub.label}`);
-
-            const commitSubEdit = () => {
-              const nextName = subNameInp.value.trim();
-              if (!nextName) {
-                showToast("子目录名称不能为空", "warning");
-                subNameInp.focus();
-                return;
-              }
-              const dup = subList.some(
-                (s) => s.key !== targetSub.key && s.label.trim().toLowerCase() === nextName.toLowerCase()
-              );
-              if (dup) {
-                showToast(`该目录下已存在子目录「${nextName}」`, "warning");
-                subNameInp.focus();
-                return;
-              }
-              targetSub.label = nextName;
-              targetSub.description =
-                subDescInp.value.trim() || `${cat.label}下的${nextName}相关网页。`;
-              state.editingSubcatTarget = null;
-              renderCategoriesEditor();
-            };
-
-            for (const inpEl of [subNameInp, subDescInp]) {
-              inpEl.addEventListener("keydown", (e) => {
-                if (e.isComposing || e.keyCode === 229) return;
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  commitSubEdit();
-                } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  state.editingSubcatTarget = null;
-                  renderCategoriesEditor();
-                }
-              });
-            }
-
-            const okBtn = document.createElement("button");
-            okBtn.type = "button";
-            okBtn.className = "btn btn-island-primary btn-sm";
-            okBtn.textContent = "确定";
-            okBtn.addEventListener("click", commitSubEdit);
-
-            const cancelBtn = document.createElement("button");
-            cancelBtn.type = "button";
-            cancelBtn.className = "btn btn-island-ghost btn-sm";
-            cancelBtn.textContent = "收起";
-            cancelBtn.addEventListener("click", () => {
-              state.editingSubcatTarget = null;
-              renderCategoriesEditor();
-            });
-
-            editBox.append(subNameInp, subDescInp, okBtn, cancelBtn);
-            subSec.appendChild(editBox);
-          }
-        }
-      }
-
-      const subAddRow = document.createElement("div");
-      subAddRow.className = "cat-sub-add-row";
-      const subAddInp = document.createElement("input");
-      subAddInp.type = "text";
-      subAddInp.id = `catSubAdd_${idx}`;
-      subAddInp.name = `catSubAdd_${idx}`;
-      subAddInp.className = "cat-sub-add-input";
-      subAddInp.maxLength = 24;
-      subAddInp.placeholder = "+ 输入新子目录名，回车添加";
-      subAddInp.setAttribute("aria-label", `为 ${cat.label} 添加子目录`);
-
-      const subAddBtn = document.createElement("button");
-      subAddBtn.type = "button";
-      subAddBtn.className = "btn btn-island-ghost btn-sm";
-      subAddBtn.textContent = "+ 子目录";
-
-      const submitNewSub = () => {
-        const subName = subAddInp.value.trim();
-        if (!subName) return;
-        syncDraftFromEditorInputs();
-        const curSubs = Array.isArray(cat.children) ? cat.children : [];
-        if (curSubs.some((s) => s.label.trim().toLowerCase() === subName.toLowerCase())) {
-          showToast(`「${cat.label}」下已有子目录「${subName}」`, "warning");
-          subAddInp.focus();
-          return;
-        }
-        const withoutOther = curSubs.filter((s) => s.key !== "other");
-        withoutOther.push({
-          label: subName,
-          description: `${cat.label}下的${subName}相关网页与资料。`
-        });
-        cat.children = normalizeSubcategories(withoutOther, cat.label);
-        renderCategoriesEditor();
-      };
-
-      subAddInp.addEventListener("keydown", (e) => {
-        if (e.isComposing || e.keyCode === 229) return;
-        if (e.key === "Enter") {
-          e.preventDefault();
-          submitNewSub();
-        }
-      });
-      subAddBtn.addEventListener("click", submitNewSub);
-
-      subAddRow.append(subAddInp, subAddBtn);
-      subSec.appendChild(subAddRow);
-      item.appendChild(subSec);
-    }
-
-    frag.appendChild(item);
-  });
-
   el.categoriesList.replaceChildren(frag);
-  renderNewCategoryComposer();
+  renderCatInspector({ syncInputs });
   renderCatMergeBar();
   syncCategoriesEditorMeta();
 }
@@ -6420,51 +6986,137 @@ function bindEvents() {
     }
   });
 
-  // 分类编辑器交互（通过灵动岛控制，编辑草稿隔离直到保存）
+  // 分类编辑器交互（书签级主从视图，支持关闭自动保存与撤回）
   el.toggleCatsEditorBtn.addEventListener("click", () => {
     toggleIslandPanel("categories");
   });
 
-  el.newCategoryForm?.addEventListener("submit", (e) => {
+  el.catNewRootBtn?.addEventListener("click", () => {
+    enterCatCreateMode([], { focusInput: true });
+  });
+
+  el.catNewChildQuickBtn?.addEventListener("click", () => {
+    if (state.catEditorMode === "edit" && Array.isArray(state.catEditorSelectedPath)) {
+      enterCatCreateMode(state.catEditorSelectedPath, { focusInput: true });
+    } else {
+      enterCatCreateMode([], { focusInput: true });
+    }
+  });
+
+  el.newCategoryForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (state.catEditorMode === "edit" && Array.isArray(state.catEditorSelectedPath)) {
+      const cleanName = String(el.newCatLabelInput?.value || "").trim();
+      if (!cleanName) {
+        showToast("目录名称不能为空", "warning");
+        el.newCatLabelInput?.focus();
+        return;
+      }
+      syncDraftFromEditorInputs();
+      const prevTabs = state.pendingCatMerges.length ? structuredClone(state.tabs) : null;
+      applyPendingCategoryMergesToTabs(state.pendingCatMerges);
+      state.pendingCatMerges = [];
+      const nextCategories = readCategoriesFromEditor();
+      await applyCategoriesDraft(nextCategories, `已保存「${cleanName}」的修改`, {
+        preserveMissingChildren: false,
+        enableUndo: true,
+        undoTabsSnapshot: prevTabs
+      });
+      return;
+    }
+
     const added = addCustomCategoryToDraft({
       label: el.newCatLabelInput?.value,
       color: state.newCatColor,
-      description: el.newCatDescInput?.value
+      description: el.newCatDescInput?.value,
+      parentPath: state.catEditorParentPath
     });
     if (added) {
       if (el.newCatLabelInput) el.newCatLabelInput.value = "";
       if (el.newCatDescInput) el.newCatDescInput.value = "";
       renderNewCategoryPreview();
+      syncCatFormNameWarning();
+      el.newCatLabelInput?.focus();
     } else {
       el.newCatLabelInput?.focus();
     }
   });
 
   el.newCatLabelInput?.addEventListener("input", () => {
+    if (state.catEditorMode === "edit" && Array.isArray(state.catEditorSelectedPath)) {
+      const draft = getCatEditorDraft();
+      const info = getDraftNodeInfo(draft, state.catEditorSelectedPath);
+      if (info) {
+        info.node.label = el.newCatLabelInput.value;
+        const selectedRow = [...(el.categoriesList?.querySelectorAll(".cat-tree-row") || [])].find(
+          (r) => r.dataset.path === catPathKey(state.catEditorSelectedPath)
+        );
+        const nameEl = selectedRow?.querySelector(".cat-tree-name");
+        if (nameEl) nameEl.textContent = el.newCatLabelInput.value.trim() || "未命名目录";
+        if (el.catFormModeTitle) {
+          el.catFormModeTitle.textContent = `编辑目录 · ${el.newCatLabelInput.value.trim() || info.node.key}`;
+        }
+        if (el.catFormPathHint) {
+          el.catFormPathHint.textContent = `${formatCategoryPath(draft, state.catEditorSelectedPath) || info.node.key}（第 ${state.catEditorSelectedPath.length} 级）`;
+        }
+        syncCategoriesEditorMeta();
+      }
+    }
     renderNewCategoryPreview();
+    syncCatFormNameWarning();
   });
 
-  for (const inputEl of [el.newCatLabelInput, el.newCatDescInput]) {
-    inputEl?.addEventListener("keydown", (e) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === "Enter") {
-        e.preventDefault();
-        el.newCategoryForm?.requestSubmit();
+  el.newCatDescInput?.addEventListener("input", () => {
+    if (state.catEditorMode === "edit" && Array.isArray(state.catEditorSelectedPath)) {
+      const draft = getCatEditorDraft();
+      const info = getDraftNodeInfo(draft, state.catEditorSelectedPath);
+      if (info) {
+        info.node.description = el.newCatDescInput.value;
+        syncCategoriesEditorMeta();
       }
-    });
-  }
+    }
+  });
+
+  el.catParentSelect?.addEventListener("change", () => {
+    const val = el.catParentSelect.value;
+    const targetParentPath = val ? val.split("::").filter(Boolean) : [];
+    if (state.catEditorMode === "edit" && Array.isArray(state.catEditorSelectedPath)) {
+      const moved = moveCategoryNodeInDraft(state.catEditorSelectedPath, targetParentPath);
+      if (!moved) {
+        renderCatInspector({ syncInputs: false });
+      }
+    } else {
+      state.catEditorParentPath = targetParentPath;
+      renderCatInspector({ syncInputs: false });
+    }
+  });
+
+  el.newCatLabelInput?.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      el.newCategoryForm?.requestSubmit();
+    }
+  });
+
+  el.newCatDescInput?.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      el.newCategoryForm?.requestSubmit();
+    }
+  });
 
   el.catEditorSearchInput?.addEventListener("input", (e) => {
     if (e.isComposing) return;
     syncDraftFromEditorInputs();
     state.catEditorSearch = el.catEditorSearchInput.value;
-    renderCategoriesEditor();
+    renderCategoriesEditor({ syncInputs: false });
   });
   el.catEditorSearchInput?.addEventListener("compositionend", () => {
     syncDraftFromEditorInputs();
     state.catEditorSearch = el.catEditorSearchInput.value;
-    renderCategoriesEditor();
+    renderCategoriesEditor({ syncInputs: false });
   });
 
   el.toggleCatMergeBtn?.addEventListener("click", () => {
@@ -6482,8 +7134,13 @@ function bindEvents() {
 
   el.resetCategoriesBtn.addEventListener("click", async () => {
     state.pendingCatMerges = [];
-    state.editingSubcatTarget = null;
+    state.catEditorMode = "create";
+    state.catEditorSelectedPath = null;
+    state.catEditorParentPath = [];
+    state.catEditorCollapsed = new Set();
     state.catMergeOpen = false;
+    if (el.newCatLabelInput) el.newCatLabelInput.value = "";
+    if (el.newCatDescInput) el.newCatDescInput.value = "";
     await applyCategoriesDraft(structuredClone(DEFAULT_CATEGORIES), "已恢复默认分类目录", {
       preserveMissingChildren: false
     });
@@ -6494,27 +7151,28 @@ function bindEvents() {
     const prevTabs = state.pendingCatMerges.length ? structuredClone(state.tabs) : null;
     applyPendingCategoryMergesToTabs(state.pendingCatMerges);
     state.pendingCatMerges = [];
-    await applyCategoriesDraft(nextCategories, `已保存 ${nextCategories.length} 个分类目录`, {
+    const totalCount = countCategoryTreeNodes(nextCategories);
+    await applyCategoriesDraft(nextCategories, `已保存 ${totalCount} 个分类目录`, {
       preserveMissingChildren: false,
       undoTabsSnapshot: prevTabs
     });
-    closeIsland();
+    closeIsland({ discardDraft: true });
   });
 
   el.saveAndReverifyCatsBtn?.addEventListener("click", async () => {
     const nextCategories = readCategoriesFromEditor();
-    const prevTabs = state.pendingCatMerges.length ? structuredClone(state.tabs) : null;
     applyPendingCategoryMergesToTabs(state.pendingCatMerges);
     state.pendingCatMerges = [];
+    const totalCount = countCategoryTreeNodes(nextCategories);
     await applyCategoriesDraft(
       nextCategories,
-      `已保存 ${nextCategories.length} 个分类目录，正在按新目录重分...`,
+      `已保存 ${totalCount} 个分类目录，正在按新目录重分...`,
       {
         preserveMissingChildren: false,
         enableUndo: false
       }
     );
-    closeIsland();
+    closeIsland({ discardDraft: true });
     await runClassification({ scope: "all" });
   });
 

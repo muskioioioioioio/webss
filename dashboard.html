@@ -419,11 +419,11 @@
           </div>
         </section>
 
-        <!-- 辅助工具：自定义标签式分类目录编辑器 -->
+        <!-- 辅助工具：书签级主从视图无限多级目录管理工作台 -->
         <section id="categoriesEditorSection" class="island-panel hidden" data-panel="categories">
           <div class="panel-row-head">
             <div class="cat-editor-meta">
-              <span class="micro-hint">共 <strong id="catCountBadge">10</strong> 个标签分类</span>
+              <span class="micro-hint">共 <strong id="catCountBadge">10</strong> 个顶级目录<span id="catSubCountHint"></span></span>
               <span id="catUnsavedBadge" class="mac-pill is-amber hidden">有未保存修改</span>
             </div>
             <div class="btn-inline-group">
@@ -434,65 +434,97 @@
             </div>
           </div>
 
-          <form id="newCategoryForm" class="cat-composer">
-            <div class="cat-composer-top">
-              <span class="cat-composer-heading">快速新增自定义标签</span>
-              <div class="cat-composer-swatches-wrap">
-                <span id="newCatPreviewPill" class="cat-preview-pill">标签预览</span>
-                <div id="newCatSwatches" class="cat-swatch-row" role="radiogroup" aria-label="新标签颜色"></div>
+          <div class="cat-studio-grid">
+            <div class="cat-tree-pane">
+              <div class="cat-editor-toolbar">
+                <input
+                  type="search"
+                  id="catEditorSearchInput"
+                  name="catEditorSearch"
+                  class="cat-editor-search"
+                  placeholder="查找目录或子目录…"
+                  aria-label="筛选分类目录"
+                  autocomplete="off"
+                />
+                <button type="button" id="toggleCatMergeBtn" class="btn btn-island-ghost btn-sm">合并</button>
+                <button type="button" id="catNewRootBtn" class="btn btn-island-primary btn-sm">+ 新建</button>
+              </div>
+
+              <div id="catMergeBar" class="cat-merge-bar hidden">
+                <label for="catMergeSourceSelect" class="sr-only">待合并的源目录</label>
+                <select id="catMergeSourceSelect" name="catMergeSource" class="cat-merge-select"></select>
+                <span class="micro-hint">并入</span>
+                <label for="catMergeTargetSelect" class="sr-only">保留的目标目录</label>
+                <select id="catMergeTargetSelect" name="catMergeTarget" class="cat-merge-select"></select>
+                <button type="button" id="confirmCatMergeBtn" class="btn btn-island-primary btn-sm">合并</button>
+              </div>
+
+              <div id="categoriesList" class="categories-editor-list" role="list" aria-label="多级分类目录树"></div>
+            </div>
+
+            <div class="cat-inspector-pane">
+              <form id="newCategoryForm" class="cat-composer">
+                <div class="cat-composer-top">
+                  <div class="cat-composer-title-group">
+                    <span id="catFormModeTitle" class="cat-composer-heading">新建目录</span>
+                    <span id="catFormPathHint" class="cat-form-path">将添加到顶级目录（第 1 级）</span>
+                  </div>
+                  <button type="button" id="catNewChildQuickBtn" class="btn btn-island-ghost btn-sm">+ 在此建子目录</button>
+                </div>
+
+                <div class="cat-preview-row">
+                  <span class="micro-hint">胶囊效果预览</span>
+                  <span id="newCatPreviewPill" class="cat-preview-pill">标签预览</span>
+                </div>
+
+                <div class="cat-field">
+                  <div class="cat-field-head">
+                    <label for="newCatLabelInput" class="cat-field-label">目录名称</label>
+                    <span id="catFormNameWarn" class="cat-edit-len-warn hidden">重名</span>
+                  </div>
+                  <input
+                    type="text"
+                    id="newCatLabelInput"
+                    name="newCatLabel"
+                    class="cat-composer-label"
+                    placeholder="精简短名（如 AI Agent / MCP 协议）"
+                    maxlength="32"
+                    autocomplete="off"
+                  />
+                </div>
+
+                <div class="cat-field">
+                  <label for="catParentSelect" class="cat-field-label">所属上级目录（支持任意层级）</label>
+                  <select id="catParentSelect" name="catParent" class="cat-parent-select"></select>
+                </div>
+
+                <div class="cat-field">
+                  <span class="cat-field-label">标识颜色</span>
+                  <div id="newCatSwatches" class="cat-swatch-row" role="radiogroup" aria-label="目录颜色"></div>
+                </div>
+
+                <div class="cat-field">
+                  <label for="newCatDescInput" class="cat-field-label">AI 判断标准（可选，决定自动分拣规则）</label>
+                  <textarea
+                    id="newCatDescInput"
+                    name="newCatDesc"
+                    class="cat-composer-desc"
+                    rows="3"
+                    placeholder="可选：写明典型域名、关键词或排除项（留空自动生成规则）"
+                  ></textarea>
+                </div>
+
+                <div class="cat-form-footer">
+                  <button type="submit" id="addCategoryBtn" class="btn btn-island-primary btn-sm">+ 添加目录</button>
+                </div>
+              </form>
+
+              <div class="cat-quick-tags-wrap">
+                <span class="cat-quick-tags-label">常用方向一键添加</span>
+                <div id="catQuickTagChips" class="cat-quick-tags"></div>
               </div>
             </div>
-            <div class="cat-composer-inputs">
-              <label for="newCatLabelInput" class="sr-only">自定义标签名</label>
-              <input
-                type="text"
-                id="newCatLabelInput"
-                name="newCatLabel"
-                class="cat-composer-label"
-                placeholder="标签短名（如 AI Agent / 前端）"
-                maxlength="24"
-                autocomplete="off"
-              />
-              <label for="newCatDescInput" class="sr-only">判断标准或关键词（可选）</label>
-              <input
-                type="text"
-                id="newCatDescInput"
-                name="newCatDesc"
-                class="cat-composer-desc"
-                placeholder="可选：典型域名/关键词或排除项（留空自动生成规则）"
-                autocomplete="off"
-              />
-              <button type="submit" id="addCategoryBtn" class="btn btn-island-primary btn-sm">+ 添加</button>
-            </div>
-            <div class="cat-quick-tags-wrap">
-              <span class="cat-quick-tags-label">常用细分标签</span>
-              <div id="catQuickTagChips" class="cat-quick-tags"></div>
-            </div>
-          </form>
-
-          <div class="cat-editor-toolbar">
-            <input
-              type="search"
-              id="catEditorSearchInput"
-              name="catEditorSearch"
-              class="cat-editor-search"
-              placeholder="查找目录名称、判断标准或子目录…"
-              aria-label="筛选分类目录"
-              autocomplete="off"
-            />
-            <button type="button" id="toggleCatMergeBtn" class="btn btn-island-ghost btn-sm">合并目录</button>
           </div>
-
-          <div id="catMergeBar" class="cat-merge-bar hidden">
-            <label for="catMergeSourceSelect" class="sr-only">待合并的源目录</label>
-            <select id="catMergeSourceSelect" name="catMergeSource" class="cat-merge-select"></select>
-            <span class="micro-hint">合并进</span>
-            <label for="catMergeTargetSelect" class="sr-only">保留的目标目录</label>
-            <select id="catMergeTargetSelect" name="catMergeTarget" class="cat-merge-select"></select>
-            <button type="button" id="confirmCatMergeBtn" class="btn btn-island-primary btn-sm">确认合并</button>
-          </div>
-
-          <div id="categoriesList" class="categories-editor-list"></div>
         </section>
       </div>
     </div>
@@ -553,12 +585,6 @@
                 <path d="M4 6l4 4 4-4"></path>
               </svg>
             </button>
-            <button type="button" id="splitCategoryBtn" class="btn btn-subtle btn-sm hidden">
-              拆分二级子目录
-            </button>
-            <button type="button" id="clearSubcategoriesBtn" class="btn btn-ghost btn-sm hidden">
-              撤销拆分
-            </button>
           </div>
 
           <div class="toolbar-right">
@@ -569,9 +595,11 @@
               <button type="button" id="modeRoundsBtn" class="view-mode-btn" title="逐轮聚焦分类：未分类池、多级目录树与全量验证">逐轮分类</button>
               <button type="button" id="modeBookmarksBtn" class="view-mode-btn" title="书签与标签化管理（含安全批量打开）" aria-pressed="false">书签</button>
             </div>
-            <select id="sourceFilterSelect" class="hidden" title="按浏览器来源筛选">
-              <option value="__all__">全部来源</option>
-            </select>
+          </div>
+        </div>
+
+        <div id="listSubbar" class="list-subbar hidden" role="toolbar" aria-label="清单筛选与操作">
+          <div class="list-subbar-left">
             <div class="search-wrap">
               <svg class="search-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
                 <circle cx="11" cy="11" r="7"></circle>
@@ -580,17 +608,30 @@
               <input
                 type="search"
                 id="searchInput"
+                name="searchQuery"
                 class="search-input"
                 placeholder="筛选标题、域名或来源..."
+                aria-label="筛选标题、域名或来源"
               />
               <kbd class="search-kbd" aria-hidden="true">/</kbd>
             </div>
+            <select id="sourceFilterSelect" name="sourceFilter" class="hidden" title="按浏览器来源筛选" aria-label="按浏览器来源筛选">
+              <option value="__all__">全部来源</option>
+            </select>
             <select id="sortSelect" aria-label="排序方式">
               <option value="value_desc" selected>按价值降序</option>
               <option value="conf_asc">按置信度升序</option>
               <option value="conf_desc">按置信度降序</option>
               <option value="window">按窗口顺序</option>
             </select>
+          </div>
+          <div class="list-subbar-right">
+            <button type="button" id="splitCategoryBtn" class="btn btn-subtle btn-sm hidden">
+              拆分二级子目录
+            </button>
+            <button type="button" id="clearSubcategoriesBtn" class="btn btn-ghost btn-sm hidden">
+              撤销拆分
+            </button>
             <button type="button" id="acceptAllSuggestionsBtn" class="btn btn-subtle btn-sm hidden">
               全部采纳建议
             </button>
@@ -605,7 +646,7 @@
 
         <div id="tabsList" class="tabs-list hidden">
           <div class="onboarding-card">
-            <h3 class="onboarding-title">5 步完成浏览器标签页整理</h3>
+            <h2 class="onboarding-title">5 步完成浏览器标签页整理</h2>
             <p class="onboarding-lead">只读扫描，绝不自动关页或覆盖旧书签</p>
             <ol class="onboarding-steps">
               <li class="onboarding-step is-active" data-step="1">

@@ -47,32 +47,63 @@ function formatBookmarkTitle(tab, { includeSourceTag = false } = {}) {
 }
 
 /**
- * 构建某一级分类下的二级子目录分组（若该分类尚未拆分或无任何二级归属则返回空数组）
+ * 递归构建任意深度目录分支下的子目录分组
  */
-function buildSubgroupsForCategory(cat, list) {
-  const children = Array.isArray(cat?.children) ? cat.children : [];
-  if (children.length === 0) return [];
+function buildSubgroupsRecursive(children, list, pathDepth = 1) {
+  if (!Array.isArray(children) || children.length === 0) {
+    return { subgroups: [], directTabs: list };
+  }
 
-  const hasAnySub = list.some((t) => Boolean(t.decision?.finalSubcategory));
-  if (!hasAnySub) return [];
+  const hasAnyAtOrBelow = list.some((t) => {
+    if (Array.isArray(t.decision?.finalCategoryPath) && t.decision.finalCategoryPath.length > pathDepth) {
+      return true;
+    }
+    return pathDepth === 1 && Boolean(t.decision?.finalSubcategory);
+  });
+  if (!hasAnyAtOrBelow) {
+    return { subgroups: [], directTabs: list };
+  }
 
   const validSubKeys = new Set(children.map((s) => s.key));
   const subBuckets = new Map();
+  const directTabs = [];
 
   for (const tab of list) {
-    const rawSub = tab.decision?.finalSubcategory;
-    let targetKey = "__unsplit__";
-    if (rawSub && validSubKeys.has(rawSub)) {
-      targetKey = rawSub;
-    } else if (rawSub) {
-      targetKey = validSubKeys.has("other") ? "other" : "__unsplit__";
+    const pathArr = Array.isArray(tab.decision?.finalCategoryPath) ? tab.decision.finalCategoryPath : null;
+    const rawSub =
+      pathArr && pathArr.length > pathDepth
+        ? pathArr[pathDepth]
+        : pathDepth === 1
+          ? tab.decision?.finalSubcategory
+          : null;
+
+    if (!rawSub) {
+      if (pathDepth === 1) {
+        if (!subBuckets.has("__unsplit__")) subBuckets.set("__unsplit__", []);
+        subBuckets.get("__unsplit__").push(tab);
+      } else {
+        directTabs.push(tab);
+      }
+      continue;
     }
-    if (!subBuckets.has(targetKey)) {
-      subBuckets.set(targetKey, []);
+
+    const targetKey = validSubKeys.has(rawSub)
+      ? rawSub
+      : validSubKeys.has("other")
+        ? "other"
+        : pathDepth === 1
+          ? "__unsplit__"
+          : null;
+
+    if (!targetKey) {
+      directTabs.push(tab);
+      continue;
     }
+    if (!subBuckets.has(targetKey)) subBuckets.set(targetKey, []);
     subBuckets.get(targetKey).push(tab);
   }
 
+  sortTabsByValueAndConf(directTabs);
   for (const subList of subBuckets.values()) {
     sortTabsByValueAndConf(subList);
   }
@@ -82,11 +113,17 @@ function buildSubgroupsForCategory(cat, list) {
     if (sub.key === "other") continue;
     const subList = subBuckets.get(sub.key);
     if (subList && subList.length > 0) {
-      subgroups.push({
+      const nested = buildSubgroupsRecursive(sub.children || [], subList, pathDepth + 1);
+      const entry = {
         key: sub.key,
         label: sub.label,
         tabs: subList
-      });
+      };
+      if (nested.subgroups.length > 0) {
+        entry.subgroups = nested.subgroups;
+        entry.directTabs = nested.directTabs;
+      }
+      subgroups.push(entry);
     }
   }
 
@@ -107,11 +144,19 @@ function buildSubgroupsForCategory(cat, list) {
     });
   }
 
-  return subgroups;
+  return { subgroups, directTabs };
 }
 
 /**
- * 将已分类的标签页按最终目录分组（支持三级树：根目录 -> 一级目录 -> 二级子目录），并按留存价值降序排序
+ * 构建某一级分类下的多级子目录分组（若该分类尚未拆分或无任何子归属则返回空数组）
+ */
+function buildSubgroupsForCategory(cat, list) {
+  const children = Array.isArray(cat?.children) ? cat.children : [];
+  return buildSubgroupsRecursive(children, list, 1).subgroups;
+}
+
+/**
+ * 将已分类的标签页按最终目录分组（递归支持任意多级目录树），并按留存价值降序排序
  */
 export function groupTabsByFinalCategory(
   tabs,
@@ -199,7 +244,7 @@ export function groupTabsByFinalCategory(
 }
 
 /**
- * 一键保存到 Chrome 书签（新建独立时间戳根目录，自动支持一级/二级三层树结构，零覆盖风险）
+ * 一键保存到 Chrome 书签（新建独立时间戳根目录，自动递归支持任意多级目录树，零覆盖风险）
  */
 export async function saveToChromeBookmarks(
   tabs,
@@ -240,6 +285,35 @@ export async function saveToChromeBookmarks(
   let createdSubFolders = 0;
   let createdBookmarks = 0;
 
+  const writeBookmarkItems = async (parentFolderId, items) => {
+    for (const tab of items) {
+      await chrome.bookmarks.create({
+        parentId: parentFolderId,
+        title: formatBookmarkTitle(tab, { includeSourceTag }),
+        url: tab.url
+      });
+      createdBookmarks += 1;
+    }
+  };
+
+  const writeSubgroupsRecursive = async (parentFolderId, subgroups) => {
+    for (const sub of subgroups) {
+      const subFolder = await chrome.bookmarks.create({
+        parentId: parentFolderId,
+        title: `${sub.label} (${sub.tabs.length})`
+      });
+      createdSubFolders += 1;
+      if (sub.subgroups && sub.subgroups.length > 0) {
+        if (sub.directTabs && sub.directTabs.length > 0) {
+          await writeBookmarkItems(subFolder.id, sub.directTabs);
+        }
+        await writeSubgroupsRecursive(subFolder.id, sub.subgroups);
+      } else {
+        await writeBookmarkItems(subFolder.id, sub.tabs);
+      }
+    }
+  };
+
   for (const group of groups) {
     const catFolder = await chrome.bookmarks.create({
       parentId: rootNode.id,
@@ -248,31 +322,9 @@ export async function saveToChromeBookmarks(
     createdFolders += 1;
 
     if (group.subgroups && group.subgroups.length > 0) {
-      for (const sub of group.subgroups) {
-        const subFolder = await chrome.bookmarks.create({
-          parentId: catFolder.id,
-          title: `${sub.label} (${sub.tabs.length})`
-        });
-        createdSubFolders += 1;
-
-        for (const tab of sub.tabs) {
-          await chrome.bookmarks.create({
-            parentId: subFolder.id,
-            title: formatBookmarkTitle(tab, { includeSourceTag }),
-            url: tab.url
-          });
-          createdBookmarks += 1;
-        }
-      }
+      await writeSubgroupsRecursive(catFolder.id, group.subgroups);
     } else {
-      for (const tab of group.tabs) {
-        await chrome.bookmarks.create({
-          parentId: catFolder.id,
-          title: formatBookmarkTitle(tab, { includeSourceTag }),
-          url: tab.url
-        });
-        createdBookmarks += 1;
-      }
+      await writeBookmarkItems(catFolder.id, group.tabs);
     }
   }
 
@@ -422,7 +474,7 @@ export async function closeDuplicateTabs(tabs) {
 }
 
 /**
- * 导出标准 Netscape Bookmark HTML（可直接导入 Chrome / Edge / Firefox / Safari，支持三级树结构）
+ * 导出标准 Netscape Bookmark HTML（可直接导入 Chrome / Edge / Firefox / Safari，递归支持任意多级树结构）
  */
 export function buildNetscapeBookmarkHtml(
   tabs,
@@ -444,6 +496,38 @@ export function buildNetscapeBookmarkHtml(
     "    <DL><p>"
   ];
 
+  const writeItems = (items, indent) => {
+    for (const tab of items) {
+      lines.push(
+        `${indent}<DT><A HREF="${escapeHtml(tab.url)}" ADD_DATE="${nowSec}">${escapeHtml(
+          formatBookmarkTitle(tab, { includeSourceTag })
+        )}</A>`
+      );
+    }
+  };
+
+  const writeSubgroupsHtml = (subgroups, depth = 3) => {
+    const indent = "    ".repeat(depth);
+    const childIndent = "    ".repeat(depth + 1);
+    for (const sub of subgroups) {
+      lines.push(
+        `${indent}<DT><H3 ADD_DATE="${nowSec}" LAST_MODIFIED="${nowSec}">${escapeHtml(
+          `${sub.label} (${sub.tabs.length})`
+        )}</H3>`
+      );
+      lines.push(`${indent}<DL><p>`);
+      if (sub.subgroups && sub.subgroups.length > 0) {
+        if (sub.directTabs && sub.directTabs.length > 0) {
+          writeItems(sub.directTabs, childIndent);
+        }
+        writeSubgroupsHtml(sub.subgroups, depth + 1);
+      } else {
+        writeItems(sub.tabs, childIndent);
+      }
+      lines.push(`${indent}</DL><p>`);
+    }
+  };
+
   for (const group of groups) {
     lines.push(
       `        <DT><H3 ADD_DATE="${nowSec}" LAST_MODIFIED="${nowSec}">${escapeHtml(
@@ -453,30 +537,9 @@ export function buildNetscapeBookmarkHtml(
     lines.push("        <DL><p>");
 
     if (group.subgroups && group.subgroups.length > 0) {
-      for (const sub of group.subgroups) {
-        lines.push(
-          `            <DT><H3 ADD_DATE="${nowSec}" LAST_MODIFIED="${nowSec}">${escapeHtml(
-            `${sub.label} (${sub.tabs.length})`
-          )}</H3>`
-        );
-        lines.push("            <DL><p>");
-        for (const tab of sub.tabs) {
-          lines.push(
-            `                <DT><A HREF="${escapeHtml(tab.url)}" ADD_DATE="${nowSec}">${escapeHtml(
-              formatBookmarkTitle(tab, { includeSourceTag })
-            )}</A>`
-          );
-        }
-        lines.push("            </DL><p>");
-      }
+      writeSubgroupsHtml(group.subgroups, 3);
     } else {
-      for (const tab of group.tabs) {
-        lines.push(
-          `            <DT><A HREF="${escapeHtml(tab.url)}" ADD_DATE="${nowSec}">${escapeHtml(
-            formatBookmarkTitle(tab, { includeSourceTag })
-          )}</A>`
-        );
-      }
+      writeItems(group.tabs, "            ");
     }
 
     lines.push("        </DL><p>");
@@ -488,7 +551,7 @@ export function buildNetscapeBookmarkHtml(
 }
 
 /**
- * 导出 Markdown 梳理报告（支持三级目录与多浏览器来源标注）
+ * 导出 Markdown 梳理报告（递归支持任意多级目录与多浏览器来源标注）
  */
 export function buildMarkdownReport(
   tabs,
@@ -527,18 +590,29 @@ export function buildMarkdownReport(
     return `- [${safeTitle}](${tab.url}) — 置信度 \`${conf}\` · 价值 \`${val}\`${srcNote}`;
   };
 
+  const renderSubgroupsMd = (subgroups, headingLevel = 3) => {
+    const hashes = "#".repeat(Math.min(6, headingLevel));
+    for (const sub of subgroups) {
+      lines.push(`${hashes} ${sub.label} (${sub.tabs.length})`);
+      lines.push("");
+      if (sub.subgroups && sub.subgroups.length > 0) {
+        if (sub.directTabs && sub.directTabs.length > 0) {
+          for (const tab of sub.directTabs) lines.push(renderTabBullet(tab));
+          lines.push("");
+        }
+        renderSubgroupsMd(sub.subgroups, headingLevel + 1);
+      } else {
+        for (const tab of sub.tabs) lines.push(renderTabBullet(tab));
+        lines.push("");
+      }
+    }
+  };
+
   for (const group of groups) {
     lines.push(`## ${group.label} (${group.tabs.length})`);
     lines.push("");
     if (group.subgroups && group.subgroups.length > 0) {
-      for (const sub of group.subgroups) {
-        lines.push(`### ${sub.label} (${sub.tabs.length})`);
-        lines.push("");
-        for (const tab of sub.tabs) {
-          lines.push(renderTabBullet(tab));
-        }
-        lines.push("");
-      }
+      renderSubgroupsMd(group.subgroups, 3);
     } else {
       for (const tab of group.tabs) {
         lines.push(renderTabBullet(tab));

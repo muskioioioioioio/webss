@@ -561,6 +561,18 @@ export function confirmTabs(state, keys) {
   return n;
 }
 
+export function unlockTabs(state, keys) {
+  let n = 0;
+  for (const k of keys) {
+    const a = state.assignments[k];
+    if (a && isLocked(a)) {
+      a.source = SOURCE_AI;
+      n += 1;
+    }
+  }
+  return n;
+}
+
 /**
  * 放回未分类池：清除归属（及锁定），并把原目录记为负例
  */
@@ -862,7 +874,8 @@ export function applyRoundResults(
       moved.push(r.key);
     } else if (a.nodeId === nodeId) {
       continue;
-    } else if (scope === "node-direct" && !isLocked(a)) {
+    } else if (scope === "node-direct") {
+      // 父目录直属网页允许继续向其子目录细分，不被人工确认标记锁死
       assignTabs(state, [r.key], nodeId, { source: SOURCE_AI, confidence: r.confidence, now });
       moved.push(r.key);
     } else if (isLocked(a)) {
@@ -1116,54 +1129,44 @@ export function diffCriteria(node, proposed) {
 /* ───────────── 与主工作台双向数据互通 ───────────── */
 
 /**
- * 把主工作台的目录（含二级子目录）与已完成分类导入逐轮分类状态（零重复、不覆盖已有归属）
+ * 把主工作台的任意多级目录树与已完成分类导入逐轮分类状态（零重复、不覆盖已有归属）
  */
 export function importMainCategoriesIntoRounds(state, mainCategories = [], tabs = [], now = Date.now()) {
   const beforeCount = state.nodes.length;
-  const catKeyToNodeId = new Map();
-  const subKeyToNodeId = new Map();
+  const pathToNodeId = new Map();
 
-  for (const rawCat of Array.isArray(mainCategories) ? mainCategories : []) {
-    if (!rawCat || !rawCat.label) continue;
-    if (rawCat.key === "other") {
-      const fb = ensureLevelFallback(state, null);
-      catKeyToNodeId.set("other", fb.id);
-      continue;
-    }
-    const parsed = parseCriteria(rawCat.description || "");
-    const existing = getChildren(state, null).find((n) => n.label === String(rawCat.label).trim());
-    const parentNode = existing
-      ? existing
-      : addNode(state, {
-          label: rawCat.label,
-          parentId: null,
-          include: parsed.include,
-          exclude: parsed.exclude,
-          color: rawCat.color
-        });
-    catKeyToNodeId.set(rawCat.key, parentNode.id);
-
-    for (const rawSub of Array.isArray(rawCat.children) ? rawCat.children : []) {
-      if (!rawSub || !rawSub.label) continue;
-      if (rawSub.key === "other") {
-        const subFb = ensureLevelFallback(state, parentNode.id);
-        subKeyToNodeId.set(`${rawCat.key}::other`, subFb.id);
+  const importBranch = (rawList, parentId, parentPathKeys, inheritedColor) => {
+    for (const rawNode of Array.isArray(rawList) ? rawList : []) {
+      if (!rawNode || !rawNode.label) continue;
+      const pathKeys = [...parentPathKeys, rawNode.key];
+      if (rawNode.key === "other") {
+        const fb = ensureLevelFallback(state, parentId);
+        pathToNodeId.set(pathKeys.join("/"), fb.id);
         continue;
       }
-      const subParsed = parseCriteria(rawSub.description || "");
-      const existingSub = getChildren(state, parentNode.id).find((n) => n.label === String(rawSub.label).trim());
-      const subNode = existingSub
-        ? existingSub
+      const parsed = parseCriteria(rawNode.description || "");
+      const existing = getChildren(state, parentId).find(
+        (n) => n.label === String(rawNode.label).trim()
+      );
+      const nodeColor = rawNode.color || inheritedColor || "blue";
+      const node = existing
+        ? existing
         : addNode(state, {
-            label: rawSub.label,
-            parentId: parentNode.id,
-            include: subParsed.include,
-            exclude: subParsed.exclude,
-            color: rawCat.color
+            label: rawNode.label,
+            parentId,
+            include: parsed.include,
+            exclude: parsed.exclude,
+            color: nodeColor
           });
-      subKeyToNodeId.set(`${rawCat.key}::${rawSub.key}`, subNode.id);
+      pathToNodeId.set(pathKeys.join("/"), node.id);
+
+      if (Array.isArray(rawNode.children) && rawNode.children.length > 0) {
+        importBranch(rawNode.children, node.id, pathKeys, node.color);
+      }
     }
-  }
+  };
+
+  importBranch(mainCategories, null, [], "blue");
 
   let importedAssignments = 0;
   for (const tab of getUniqueTabs(tabs)) {
@@ -1175,10 +1178,14 @@ export function importMainCategoriesIntoRounds(state, mainCategories = [], tabs 
     if (!fc || fc === "__review__" || fc === "__unclassified__") continue;
 
     let targetNodeId = null;
-    if (dec.finalSubcategory && subKeyToNodeId.has(`${fc}::${dec.finalSubcategory}`)) {
-      targetNodeId = subKeyToNodeId.get(`${fc}::${dec.finalSubcategory}`);
-    } else if (catKeyToNodeId.has(fc)) {
-      targetNodeId = catKeyToNodeId.get(fc);
+    if (Array.isArray(dec.finalCategoryPath) && dec.finalCategoryPath.length > 0) {
+      targetNodeId = pathToNodeId.get(dec.finalCategoryPath.join("/")) || null;
+    }
+    if (!targetNodeId && dec.finalSubcategory) {
+      targetNodeId = pathToNodeId.get(`${fc}/${dec.finalSubcategory}`) || null;
+    }
+    if (!targetNodeId) {
+      targetNodeId = pathToNodeId.get(fc) || null;
     }
     if (!targetNodeId) continue;
 
@@ -1197,11 +1204,11 @@ export function importMainCategoriesIntoRounds(state, mainCategories = [], tabs 
 }
 
 /**
- * 把逐轮分类目录树与归属导出为主工作台兼容格式（多层子孙折叠映射到二级以便分拣台/标签组使用）
+ * 把逐轮分类目录树与归属无损导出为主工作台兼容格式（完整保留任意 N 级嵌套与 finalCategoryPath）
  */
 export function exportRoundsToMainState(state, tabs = []) {
   const usedRootKeys = new Set(["other"]);
-  const nodeIdToKey = new Map();
+  const nodeIdToInfo = new Map();
 
   const makeKey = (node, prefix, idx, usedSet) => {
     const ascii = String(node.id || "")
@@ -1219,32 +1226,43 @@ export function exportRoundsToMainState(state, tabs = []) {
     return candidate;
   };
 
-  const roots = getChildren(state, null).filter((n) => !n.isFallback);
-  const rawCats = roots.map((root, idx) => {
-    const rootKey = makeKey(root, "cat", idx, usedRootKeys);
-    nodeIdToKey.set(root.id, { categoryKey: rootKey, subcategoryKey: "" });
-
-    const directChildren = getChildren(state, root.id).filter((c) => !c.isFallback);
-    const usedSubKeys = new Set(["other"]);
-    const children = directChildren.map((child, cIdx) => {
-      const subKey = makeKey(child, "sub", cIdx, usedSubKeys);
-      nodeIdToKey.set(child.id, { categoryKey: rootKey, subcategoryKey: subKey });
-      for (const descId of getDescendantIds(state, child.id)) {
-        nodeIdToKey.set(descId, { categoryKey: rootKey, subcategoryKey: subKey });
-      }
+  const buildChildBranch = (parentNodeId, rootKey, parentPathKeys) => {
+    const directChildren = getChildren(state, parentNodeId).filter((c) => !c.isFallback);
+    const usedKeys = new Set(["other"]);
+    const out = directChildren.map((child, cIdx) => {
+      const childKey = makeKey(child, "sub", cIdx, usedKeys);
+      const pathKeys = [...parentPathKeys, childKey];
+      nodeIdToInfo.set(child.id, {
+        categoryKey: rootKey,
+        subcategoryKey: pathKeys[1] || "",
+        pathKeys
+      });
       return {
-        key: subKey,
+        key: childKey,
         label: child.label,
-        description: formatCriteria(child)
+        color: child.color,
+        description: formatCriteria(child),
+        children: buildChildBranch(child.id, rootKey, pathKeys)
       };
     });
 
-    for (const fbChild of getChildren(state, root.id).filter((c) => c.isFallback)) {
-      nodeIdToKey.set(fbChild.id, {
+    for (const fbChild of getChildren(state, parentNodeId).filter((c) => c.isFallback)) {
+      const isDirectUnderRootWithSubs = parentPathKeys.length === 1 && out.length > 0;
+      nodeIdToInfo.set(fbChild.id, {
         categoryKey: rootKey,
-        subcategoryKey: children.length > 0 ? "other" : ""
+        subcategoryKey: isDirectUnderRootWithSubs ? "other" : parentPathKeys[1] || "",
+        pathKeys: isDirectUnderRootWithSubs ? [...parentPathKeys, "other"] : [...parentPathKeys]
       });
     }
+
+    return out;
+  };
+
+  const roots = getChildren(state, null).filter((n) => !n.isFallback);
+  const rawCats = roots.map((root, idx) => {
+    const rootKey = makeKey(root, "cat", idx, usedRootKeys);
+    nodeIdToInfo.set(root.id, { categoryKey: rootKey, subcategoryKey: "", pathKeys: [rootKey] });
+    const children = buildChildBranch(root.id, rootKey, [rootKey]);
 
     return {
       key: rootKey,
@@ -1256,9 +1274,9 @@ export function exportRoundsToMainState(state, tabs = []) {
   });
 
   for (const fbRoot of getChildren(state, null).filter((n) => n.isFallback)) {
-    nodeIdToKey.set(fbRoot.id, { categoryKey: "other", subcategoryKey: "" });
+    nodeIdToInfo.set(fbRoot.id, { categoryKey: "other", subcategoryKey: "", pathKeys: ["other"] });
     for (const descId of getDescendantIds(state, fbRoot.id)) {
-      nodeIdToKey.set(descId, { categoryKey: "other", subcategoryKey: "" });
+      nodeIdToInfo.set(descId, { categoryKey: "other", subcategoryKey: "", pathKeys: ["other"] });
     }
   }
 
@@ -1268,11 +1286,12 @@ export function exportRoundsToMainState(state, tabs = []) {
     const k = tabKeyOf(tab);
     const a = state.assignments[k];
     if (!a) continue;
-    const mapped = nodeIdToKey.get(a.nodeId);
+    const mapped = nodeIdToInfo.get(a.nodeId);
     if (!mapped) continue;
     assignmentsByKey[k] = {
       finalCategory: mapped.categoryKey,
       finalSubcategory: mapped.subcategoryKey,
+      finalCategoryPath: mapped.pathKeys,
       manualOverride: isLocked(a),
       confidence: Number(a.confidence) || 0
     };

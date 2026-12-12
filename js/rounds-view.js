@@ -948,7 +948,7 @@ export function createRoundsWorkspace({
           dom("td", {}, t?.title || h.key),
           dom("td", {}, `${fromLabel} → ${node.label}`),
           dom("td", {}, `${Math.round(h.confidence * 100)}%`),
-          dom("td", {}, h.locked ? "🔒 已锁定" : "AI 暂定")
+          dom("td", {}, h.locked ? "人工确认" : "AI 暂定")
         )
       );
     });
@@ -960,7 +960,7 @@ export function createRoundsWorkspace({
           dom("button", {
             type: "button",
             className: "btn btn-subtle btn-sm",
-            textContent: "勾选未锁定项",
+            textContent: "勾选AI暂定项",
             onClick: () => checkboxes.forEach(({ cb, hint }) => (cb.checked = !hint.locked))
           }),
           dom("button", {
@@ -995,7 +995,7 @@ export function createRoundsWorkspace({
         ...(hints.length
           ? [
               {
-                label: "迁移勾选条目（并锁定）",
+                label: "迁移勾选条目",
                 primary: true,
                 onClick: () => {
                   const selected = checkboxes.filter((x) => x.cb.checked).map((x) => x.hint);
@@ -1234,7 +1234,7 @@ export function createRoundsWorkspace({
     openDialog({
       title: "全量验证",
       bodyNodes: [
-        dom("div", {}, "将使用", dom("b", {}, "当前完整目录树"), "对全部 ", dom("b", {}, String(assigned.length)), " 个已归类网页逐条重判（含已锁定网页，用于检验准确率）。"),
+        dom("div", {}, "将使用", dom("b", {}, "当前完整目录树"), "对全部 ", dom("b", {}, String(assigned.length)), " 个已归类网页逐条重判（含人工确认网页，用于检验准确率）。"),
         dom("div", { className: "rounds-hint" }, "验证过程完全只读，不会覆盖你原有的任何归类，全部由你自行逐条决定。")
       ],
       buttons: [
@@ -1381,13 +1381,13 @@ export function createRoundsWorkspace({
         ...warnNodes,
         dom("details", {}, dom("summary", {}, "各目录一致率明细"), perNodeTbl),
         ...(quickRow ? [quickRow, diffTbl] : [dom("div", { className: "rounds-empty" }, "已验证项全部一致！")]),
-        dom("div", { className: "rounds-hint" }, "采纳 = 按 AI 判断移动并标为「验证通过」（判为不属于则放回池子）；保留 = 维持原样并锁定；放回池子 = 清除归类并记负例。")
+        dom("div", { className: "rounds-hint" }, "采纳 = 按 AI 判断移动并标为「验证通过」（判为不属于则放回池子）；保留 = 维持原目录；放回池子 = 清除归类并记负例。")
       ],
       buttons: [
         { label: "关闭" },
         ...(rep.rows.length
           ? [
-              { label: "保留现状(锁定)", keepOpen: true, onClick: () => applyAction("keep") },
+              { label: "保留原目录", keepOpen: true, onClick: () => applyAction("keep") },
               { label: "放回池子", danger: true, keepOpen: true, onClick: () => applyAction("return") },
               { label: "采纳 AI 判断", primary: true, keepOpen: true, onClick: () => applyAction("adopt") }
             ]
@@ -1551,7 +1551,7 @@ export function createRoundsWorkspace({
         dom("span", {}, "未分类池 ", dom("b", {}, String(stats.pool))),
         dom("span", {}, "新增 ", dom("b", {}, String(stats.newCount))),
         dom("span", {}, "已归类 ", dom("b", {}, String(stats.classified))),
-        dom("span", {}, "已锁定 ", dom("b", {}, String(stats.locked)))
+        dom("span", {}, "人工确认 ", dom("b", {}, String(stats.locked)))
       ),
       dom(
         "div",
@@ -1722,7 +1722,7 @@ export function createRoundsWorkspace({
                   ctx.checked.clear();
                   scheduleSave();
                   render();
-                  notifyWithUndo(`已将 ${keys.length} 个网页归入「${n.label}」（已锁定）`, snap, "success");
+                  notifyWithUndo(`已将 ${keys.length} 个网页归入「${n.label}」`, snap, "success");
                   return;
                 }
                 if (ctx.draggingNodeId && ctx.draggingNodeId !== n.id) {
@@ -2010,7 +2010,7 @@ export function createRoundsWorkspace({
             onClick: () =>
               openDialog({
                 title: "整目录放回未分类池",
-                bodyNodes: [dom("div", {}, `把「${node.label}」及其子目录下的全部网页放回未分类池（清除锁定，并记为该目录负例）。目录本身保留。`)],
+                bodyNodes: [dom("div", {}, `把「${node.label}」及其子目录下的全部网页放回未分类池（清除已有归属并记为该目录负例）。目录本身保留。`)],
                 buttons: [
                   { label: "取消" },
                   {
@@ -2135,7 +2135,7 @@ export function createRoundsWorkspace({
               type: "button",
               className: "btn btn-subtle btn-sm",
               disabled: ctx.checked.size === 0,
-              textContent: "移入（人工确认）",
+              textContent: "移入指定目录",
               onClick: () => {
                 const toId = targetMoveSel.value;
                 if (!toId) return toast("请先选择目标目录", "error");
@@ -2145,7 +2145,7 @@ export function createRoundsWorkspace({
                 ctx.checked.clear();
                 scheduleSave();
                 render();
-                notifyWithUndo(`已移入 ${keys.length} 个网页（已锁定）`, snap, "success");
+                notifyWithUndo(`已移入 ${keys.length} 个网页`, snap, "success");
               }
             }),
             node
@@ -2153,14 +2153,31 @@ export function createRoundsWorkspace({
                   type: "button",
                   className: "btn btn-subtle btn-sm",
                   disabled: ctx.checked.size === 0,
-                  textContent: "确认锁定",
+                  textContent: "标为已确认",
                   onClick: () => {
                     const keys = [...ctx.checked];
                     const n = R.confirmTabs(ctx.rs, keys);
                     ctx.checked.clear();
                     scheduleSave();
                     render();
-                    toast(`已锁定 ${n} 个网页`, "success");
+                    toast(`已确认 ${n} 个网页`, "success");
+                  }
+                })
+              : null,
+            node
+              ? dom("button", {
+                  type: "button",
+                  className: "btn btn-subtle btn-sm",
+                  disabled: ctx.checked.size === 0,
+                  textContent: "允许AI重判",
+                  title: "解除人工确认保护，允许后续聚焦轮或细分重新调优",
+                  onClick: () => {
+                    const keys = [...ctx.checked];
+                    const n = R.unlockTabs(ctx.rs, keys);
+                    ctx.checked.clear();
+                    scheduleSave();
+                    render();
+                    toast(n ? `已解除 ${n} 个网页的固定状态，后续可随 AI 自动重调` : "所选网页本就支持 AI 重判", "info");
                   }
                 })
               : null,
@@ -2244,9 +2261,24 @@ export function createRoundsWorkspace({
                 dom("button", {
                   type: "button",
                   className: "btn btn-subtle btn-sm",
-                  textContent: "锁定",
+                  textContent: "确认",
+                  title: "标为人工确认（仍可随时点「可重判」解除）",
                   onClick: () => {
                     R.confirmTabs(ctx.rs, [k]);
+                    scheduleSave();
+                    render();
+                  }
+                })
+              );
+            } else if (R.isLocked(a)) {
+              quickActions.push(
+                dom("button", {
+                  type: "button",
+                  className: "btn btn-subtle btn-sm",
+                  textContent: "可重判",
+                  title: "解除固定状态，允许 AI 聚焦或细分时自动调整",
+                  onClick: () => {
+                    R.unlockTabs(ctx.rs, [k]);
                     scheduleSave();
                     render();
                   }

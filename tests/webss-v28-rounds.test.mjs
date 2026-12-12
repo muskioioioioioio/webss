@@ -4,8 +4,23 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { DEFAULT_CATEGORIES, normalizeCategories } from "../js/categories.js";
+import {
+  DEFAULT_CATEGORIES,
+  computeCategoriesFingerprint,
+  countCategoryTreeNodes,
+  findCategoryNodeByPath,
+  formatCategoryPath,
+  getCategoryTreeMaxDepth,
+  normalizeCategories,
+  walkCategoryTree
+} from "../js/categories.js";
 import { DecisionApiError } from "../js/decisions-api.js";
+import {
+  buildMarkdownReport,
+  buildNetscapeBookmarkHtml,
+  groupTabsByFinalCategory,
+  saveToChromeBookmarks
+} from "../js/organizer.js";
 import { classifyChoices, resolveEngine } from "../js/rounds-engine.js";
 import * as R from "../js/rounds.js";
 
@@ -457,6 +472,282 @@ test("v2.8.2 updateNode、mergeNodes 与 reorderSiblingNode 完整增删改合�
   assert.equal(orderedLabels[0], "组件");
   assert.equal(orderedLabels[orderedLabels.length - 1], "其他");
   assert.equal(R.reorderSiblingNode(s, fbA.id, childA1.id, "before"), false);
+});
+
+test("N 级目录：4 层递归归一化、指纹感知、遍历查找与深度统计", () => {
+  const treeV1 = normalizeCategories([
+    {
+      key: "ai",
+      label: "AI 大模型",
+      color: "purple",
+      description: "AI 工具与模型",
+      children: [
+        {
+          key: "agent_fw",
+          label: "Agent 框架",
+          color: "blue",
+          description: "智能体开发框架",
+          children: [
+            {
+              key: "mcp",
+              label: "MCP 协议",
+              color: "cyan",
+              description: "Model Context Protocol",
+              children: [
+                {
+                  key: "local_tools",
+                  label: "本地工具",
+                  color: "green",
+                  description: "本地调试与 CLI"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]);
+
+  assert.equal(getCategoryTreeMaxDepth(treeV1), 4);
+  // root "ai" + "other", plus 3 deeper custom nodes = 5 (walkCategoryTree 默认忽略子级 other 兜底)
+  assert.equal(countCategoryTreeNodes(treeV1), 5);
+
+  const deepPath = ["ai", "agent_fw", "mcp", "local_tools"];
+  const deepNode = findCategoryNodeByPath(treeV1, deepPath);
+  assert.ok(deepNode);
+  assert.equal(deepNode.label, "本地工具");
+  assert.equal(deepNode.color, "green");
+  assert.equal(
+    formatCategoryPath(treeV1, deepPath),
+    "AI 大模型 / Agent 框架 / MCP 协议 / 本地工具"
+  );
+
+  const visitedDepths = [];
+  walkCategoryTree(treeV1, ({ pathKeys, depth }) => {
+    visitedDepths.push(`${depth}:${pathKeys.join("/")}`);
+  });
+  assert.ok(visitedDepths.includes("3:ai/agent_fw/mcp/local_tools"));
+  assert.equal(
+    visitedDepths.some((v) => v.includes("agent_fw/other")),
+    false,
+    "walkCategoryTree 默认应隐藏子级 internal other 兜底节点"
+  );
+
+  const fp1 = computeCategoriesFingerprint(treeV1);
+  const treeV2 = structuredClone(treeV1);
+  findCategoryNodeByPath(treeV2, deepPath).description = "MCP CLI 与 IDE Bridge";
+  const fp2 = computeCategoriesFingerprint(treeV2);
+  assert.notEqual(fp1, fp2, "第 4 级判断标准修改必须引起结构指纹变化");
+});
+
+test("N 级目录：importMainCategoriesIntoRounds 与 exportRoundsToMainState 4 层无损往返", () => {
+  const mainCats = normalizeCategories([
+    {
+      key: "ai",
+      label: "AI 大模型",
+      color: "purple",
+      children: [
+        {
+          key: "agent_fw",
+          label: "Agent 框架",
+          color: "blue",
+          children: [
+            {
+              key: "mcp",
+              label: "MCP 协议",
+              children: [{ key: "local_tools", label: "本地工具", description: "CLI & Inspector" }]
+            }
+          ]
+        }
+      ]
+    }
+  ]);
+
+  const tabDeep = mkTab(101, {
+    title: "MCP Inspector",
+    url: "https://mcp.example.com/inspector",
+    cleanUrl: "https://mcp.example.com/inspector",
+    decision: {
+      status: "done",
+      finalCategory: "ai",
+      finalSubcategory: "agent_fw",
+      finalCategoryPath: ["ai", "agent_fw", "mcp", "local_tools"],
+      categoryConfidence: 0.94,
+      manualOverride: true
+    }
+  });
+  const tabMid = mkTab(102, {
+    title: "MCP Spec",
+    url: "https://mcp.example.com/spec",
+    cleanUrl: "https://mcp.example.com/spec",
+    decision: {
+      status: "done",
+      finalCategory: "ai",
+      finalSubcategory: "agent_fw",
+      finalCategoryPath: ["ai", "agent_fw", "mcp"],
+      categoryConfidence: 0.88,
+      manualOverride: false
+    }
+  });
+
+  const rs = R.createRoundsState();
+  const imp = R.importMainCategoriesIntoRounds(rs, mainCats, [tabDeep, tabMid]);
+  assert.equal(imp.importedAssignments, 2);
+
+  const deepAssign = rs.assignments[R.tabKeyOf(tabDeep)];
+  const midAssign = rs.assignments[R.tabKeyOf(tabMid)];
+  assert.ok(deepAssign);
+  assert.ok(midAssign);
+  assert.equal(R.getDepth(rs, deepAssign.nodeId), 4);
+  assert.equal(R.getDepth(rs, midAssign.nodeId), 3);
+
+  const exported = R.exportRoundsToMainState(rs, [tabDeep, tabMid]);
+  assert.equal(getCategoryTreeMaxDepth(exported.categories), 4);
+  const expDeep = exported.assignmentsByKey[R.tabKeyOf(tabDeep)];
+  const expMid = exported.assignmentsByKey[R.tabKeyOf(tabMid)];
+  assert.equal(expDeep.finalCategoryPath.length, 4);
+  assert.equal(expMid.finalCategoryPath.length, 3);
+  assert.equal(
+    findCategoryNodeByPath(exported.categories, expDeep.finalCategoryPath)?.label,
+    "本地工具"
+  );
+  assert.equal(
+    findCategoryNodeByPath(exported.categories, expMid.finalCategoryPath)?.label,
+    "MCP 协议"
+  );
+});
+
+test("N 级目录：organizer.js 4 层递归分组、Netscape HTML、Markdown 与 Chrome 书签树导出", async () => {
+  const cats = normalizeCategories([
+    {
+      key: "ai",
+      label: "AI 大模型",
+      color: "purple",
+      children: [
+        {
+          key: "agent_fw",
+          label: "Agent 框架",
+          children: [
+            {
+              key: "mcp",
+              label: "MCP 协议",
+              children: [{ key: "local_tools", label: "本地工具" }]
+            }
+          ]
+        }
+      ]
+    }
+  ]);
+
+  const tab4 = mkTab(201, {
+    title: "Local MCP CLI",
+    url: "https://cli.mcp.dev/docs",
+    cleanUrl: "https://cli.mcp.dev/docs",
+    decision: {
+      status: "done",
+      finalCategory: "ai",
+      finalSubcategory: "agent_fw",
+      finalCategoryPath: ["ai", "agent_fw", "mcp", "local_tools"],
+      categoryConfidence: 0.96,
+      valueLevel: 3,
+      valueScore: 3
+    }
+  });
+  const tab3Direct = mkTab(202, {
+    title: "MCP Overview",
+    url: "https://spec.mcp.dev",
+    cleanUrl: "https://spec.mcp.dev",
+    decision: {
+      status: "done",
+      finalCategory: "ai",
+      finalSubcategory: "agent_fw",
+      finalCategoryPath: ["ai", "agent_fw", "mcp"],
+      categoryConfidence: 0.91,
+      valueLevel: 2,
+      valueScore: 2
+    }
+  });
+
+  const groups = groupTabsByFinalCategory([tab4, tab3Direct], cats, { deduplicate: true });
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].subgroups[0].key, "agent_fw");
+  assert.equal(groups[0].subgroups[0].subgroups[0].key, "mcp");
+  assert.equal(groups[0].subgroups[0].subgroups[0].directTabs.length, 1);
+  assert.equal(groups[0].subgroups[0].subgroups[0].subgroups[0].key, "local_tools");
+  assert.equal(groups[0].subgroups[0].subgroups[0].subgroups[0].tabs[0].url, "https://cli.mcp.dev/docs");
+
+  const html = buildNetscapeBookmarkHtml([tab4, tab3Direct], cats);
+  assert.ok(html.includes("AI 大模型 (2)"));
+  assert.ok(html.includes("Agent 框架 (2)"));
+  assert.ok(html.includes("MCP 协议 (2)"));
+  assert.ok(html.includes("本地工具 (1)"));
+  assert.ok(html.includes('HREF="https://cli.mcp.dev/docs"'));
+
+  const md = buildMarkdownReport([tab4, tab3Direct], cats);
+  assert.ok(md.includes("## AI 大模型 (2)"));
+  assert.ok(md.includes("### Agent 框架 (2)"));
+  assert.ok(md.includes("#### MCP 协议 (2)"));
+  assert.ok(md.includes("##### 本地工具 (1)"));
+
+  const createdNodes = [];
+  let seq = 10;
+  const prevChrome = globalThis.chrome;
+  globalThis.chrome = {
+    bookmarks: {
+      get: async (id) => ({ id, title: "书签栏" }),
+      getTree: async () => [{ id: "0", children: [{ id: "1" }] }],
+      create: async (arg) => {
+        const node = { id: String(++seq), ...arg };
+        createdNodes.push(node);
+        return node;
+      }
+    }
+  };
+  try {
+    const res = await saveToChromeBookmarks([tab4, tab3Direct], cats, {
+      rootFolderName: "Test-N-Level"
+    });
+    assert.equal(res.createdFolders, 1);
+    assert.equal(res.createdSubFolders, 3);
+    assert.equal(res.createdBookmarks, 2);
+    const localFolder = createdNodes.find((n) => n.title === "本地工具 (1)");
+    const leafBm = createdNodes.find((n) => n.url === "https://cli.mcp.dev/docs");
+    assert.ok(localFolder);
+    assert.ok(leafBm);
+    assert.equal(leafBm.parentId, localFolder.id);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test("去锁定设计：node-direct 可细分人工确认父级网页，unlockTabs 支持退回 AI 暂定", () => {
+  const s = R.createRoundsState();
+  const root = R.addNode(s, { label: "AI 大模型" });
+  const child = R.addNode(s, { label: "Agent 框架", parentId: root.id });
+  const tab = mkTab(301, { url: "https://agent.test/1", cleanUrl: "https://agent.test/1" });
+  const k = R.tabKeyOf(tab);
+
+  R.assignTabs(s, [k], root.id, { source: R.SOURCE_HUMAN, confidence: 1 });
+  assert.equal(R.isLocked(s.assignments[k]), true);
+
+  // 从父节点直属池继续拆分到子节点时，不被人工确认状态阻止
+  const splitRes = R.applyRoundResults(
+    s,
+    child.id,
+    [{ key: k, choice: child.id, confidence: 0.92 }],
+    { scope: "node-direct", threshold: 0.7 }
+  );
+  assert.deepEqual(splitRes.moved, [k]);
+  assert.equal(s.assignments[k].nodeId, child.id);
+  assert.equal(s.assignments[k].source, R.SOURCE_AI);
+  assert.equal(R.isLocked(s.assignments[k]), false);
+
+  // 重新确认后再执行 unlockTabs
+  assert.equal(R.confirmTabs(s, [k]), 1);
+  assert.equal(R.isLocked(s.assignments[k]), true);
+  assert.equal(R.unlockTabs(s, [k]), 1);
+  assert.equal(R.isLocked(s.assignments[k]), false);
+  assert.equal(s.assignments[k].source, R.SOURCE_AI);
 });
 
 

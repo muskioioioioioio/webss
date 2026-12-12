@@ -226,7 +226,6 @@ export function createBookmarksWorkspace({
   let themeObserver = null;
   let searchDebounceTimer = null;
   let scrollRaf = 0;
-  let holdRaf = 0;
   let activeOpenAbortController = null;
   let activeModalOnCancel = null;
   let lastModalTriggerEl = null;
@@ -1953,8 +1952,6 @@ export function createBookmarksWorkspace({
   }
 
   function closeModal({ force = false } = {}) {
-    cancelAnimationFrame(holdRaf);
-    holdRaf = 0;
     if (activeOpenAbortController) {
       activeOpenAbortController.abort();
       activeOpenAbortController = null;
@@ -3508,7 +3505,7 @@ export function createBookmarksWorkspace({
 
     draw();
     refs.modalFoot.replaceChildren(
-      elNode("span", { text: "单次批量硬上限锁死 20 条 · 单点不限" }),
+      elNode("span", { text: "单次分批错峰打开上限 20 条（防浏览器卡顿）· 单点不限" }),
       elNode("button", {
         type: "button",
         className: "bm-btn is-primary",
@@ -3869,58 +3866,13 @@ export function createBookmarksWorkspace({
       })
     );
 
-    const guardCover = elNode(
-      "button",
-      {
-        type: "button",
-        className: "bm-guard-cover",
-        onclick: () => {
-          guardCover.classList.add("is-lifted");
-          guardCover.disabled = true;
-          guardCover.setAttribute("aria-hidden", "true");
-          holdBtn.focus();
-        }
-      },
-      elNode("span", {
-        style: { fontSize: "12px", fontWeight: "600" },
-        text: "防误触保护盖已闭合（单次上限 20 条）"
-      }),
-      elNode("span", {
-        className: "bm-btn bm-btn-compact",
-        style: { pointerEvents: "none" },
-        text: "点击掀开"
-      })
-    );
-
     const capSlice = items.slice(batch.startIndex, batch.startIndex + HARD_MAX_BATCH_OPEN);
     const capEndNo = batch.startIndex + capSlice.length;
-    const holdFill = elNode("div", { className: "bm-hold-fill" });
-    const holdText = elNode("span", {
-      className: "bm-hold-text",
-      text: `长按 2.0 秒 · 错峰打开最多 ${HARD_MAX_BATCH_OPEN} 条`
-    });
-    const holdBtn = elNode(
-      "button",
-      { type: "button", className: "bm-hold-bar" },
-      holdFill,
-      holdText
-    );
-
-    let t0 = 0;
-    const resetHold = () => {
-      cancelAnimationFrame(holdRaf);
-      holdRaf = 0;
-      t0 = 0;
-      holdFill.style.width = "0%";
-      holdText.textContent = `长按 2.0 秒 · 错峰打开最多 ${HARD_MAX_BATCH_OPEN} 条`;
-    };
-    const tick = (ts) => {
-      if (!t0) t0 = ts;
-      const dt = ts - t0;
-      holdFill.style.width = `${Math.min(100, (dt / 2000) * 100)}%`;
-      holdText.textContent = `持续按住解锁中… ${Math.max(0, (2000 - dt) / 1000).toFixed(1)}s`;
-      if (dt >= 2000) {
-        holdRaf = 0;
+    const directOpenBtn = elNode("button", {
+      type: "button",
+      className: "bm-btn is-primary",
+      text: `分批错峰打开第 ${startNo}–${capEndNo} 条（上限 ${HARD_MAX_BATCH_OPEN} 条）`,
+      onclick: () => {
         const nextCapOff = capEndNo >= total ? 0 : capEndNo;
         runSafeGroupOpenWithProgress(capSlice, {
           title: `${title} · 批量`,
@@ -3930,45 +3882,10 @@ export function createBookmarksWorkspace({
             store.batchOffsets[scopeKey] = nextCapOff;
           }
         });
-        return;
-      }
-      holdRaf = requestAnimationFrame(tick);
-    };
-    const startHold = () => {
-      if (holdRaf) return;
-      t0 = 0;
-      holdRaf = requestAnimationFrame(tick);
-    };
-    holdBtn.addEventListener("pointerdown", startHold);
-    holdBtn.addEventListener("pointerup", resetHold);
-    holdBtn.addEventListener("pointerleave", resetHold);
-    holdBtn.addEventListener("pointercancel", resetHold);
-    holdBtn.addEventListener("keydown", (ev) => {
-      if ((ev.key === "Enter" || ev.key === " ") && !ev.repeat) {
-        ev.preventDefault();
-        startHold();
       }
     });
-    holdBtn.addEventListener("keyup", (ev) => {
-      if (ev.key === "Enter" || ev.key === " ") {
-        resetHold();
-      }
-    });
-    holdBtn.addEventListener("blur", resetHold);
 
-    const interlock = elNode(
-      "div",
-      { className: "bm-interlock" },
-      guardCover,
-      elNode("div", {
-        className: "bm-muted-hint",
-        style: { marginBottom: "8px" },
-        text: `掀开后长按下方按钮 2 秒，可一次错峰打开第 ${startNo}–${capEndNo} 条（死锁最多 ${HARD_MAX_BATCH_OPEN} 条）`
-      }),
-      holdBtn
-    );
-
-    refs.modalBody.replaceChildren(sliceCard, collapseOption, checkList, interlock);
+    refs.modalBody.replaceChildren(sliceCard, collapseOption, checkList);
     refs.modalFoot.replaceChildren(
       elNode(
         "span",
@@ -3992,7 +3909,12 @@ export function createBookmarksWorkspace({
             })
           : null
       ),
-      elNode("button", { type: "button", className: "bm-btn", text: "返回", onclick: () => closeModal() })
+      elNode(
+        "div",
+        { className: "bm-modal-actions" },
+        elNode("button", { type: "button", className: "bm-btn", text: "返回", onclick: () => closeModal() }),
+        directOpenBtn
+      )
     );
   }
 

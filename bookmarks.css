@@ -8,6 +8,7 @@
 }
 
 .results-pane.is-bookmarks-mode #toolbarViewTriggerBtn,
+.results-pane.is-bookmarks-mode #listSubbar,
 .results-pane.is-bookmarks-mode .search-wrap,
 .results-pane.is-bookmarks-mode #sortSelect,
 .results-pane.is-bookmarks-mode #sourceFilterSelect,
