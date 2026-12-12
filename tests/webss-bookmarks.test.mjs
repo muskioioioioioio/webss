@@ -519,3 +519,151 @@ test("static & zero-intrusion integrity: bookmarks modules avoid innerHTML, bann
   assert.ok(css.includes(".results-pane.is-bookmarks-mode"));
   assert.ok(css.includes(".bm-section"));
 });
+
+test("bookmarks-store: pinned-first & trash sorting, computeBookmarkCounts, findDuplicateBookmarkByUrl, countPendingWebssTabs", () => {
+  const store = Store.createEmptyBookmarksState();
+  const tDev = Store.createTag(store, { name: "开发", color: "#007AFF" });
+  const tRead = Store.createTag(store, { name: "阅读", color: "#34C759" });
+
+  // 1. Pinned-first sorting across recent / domain / title, plus duplicates & trash isolation
+  const oldPinned = Store.addBookmark(
+    store,
+    {
+      url: "https://zeta.example.org/docs",
+      title: "Zeta Guide",
+      folderPath: "工程",
+      tagIds: [tDev.id],
+      pinned: true
+    },
+    1000
+  ).bookmark;
+  const newPinned = Store.addBookmark(
+    store,
+    {
+      url: "https://alpha.example.org/start",
+      title: "Alpha Intro",
+      folderPath: "工程",
+      tagIds: [tDev.id, tRead.id],
+      pinned: true
+    },
+    2000
+  ).bookmark;
+  const dupA = Store.addBookmark(
+    store,
+    {
+      url: "https://beta.example.org/post",
+      title: "Beta Original",
+      folderPath: "阅读角",
+      tagIds: [],
+      pinned: false
+    },
+    3000
+  ).bookmark;
+  const dupB = Store.addBookmark(
+    store,
+    {
+      url: "https://beta.example.org/post/?utm_source=feed",
+      title: "Beta Copy",
+      pinned: true
+    },
+    4000
+  ).bookmark;
+  const newerUnpinned = Store.addBookmark(
+    store,
+    {
+      url: "https://aaa.example.org/home",
+      title: "AAA First Alphabetical",
+      tagIds: [],
+      pinned: false
+    },
+    5000
+  ).bookmark;
+
+  // Recent sort: pinned items come first (newest pinned first), then unpinned (newest unpinned first)
+  const byRecent = Store.queryBookmarks(store, { view: "all", sort: "recent" }).map((b) => b.id);
+  assert.deepEqual(byRecent, [dupB.id, newPinned.id, oldPinned.id, newerUnpinned.id, dupA.id]);
+
+  // Domain sort: pinned items still stay ahead of unpinned items
+  const byDomain = Store.queryBookmarks(store, { view: "all", sort: "domain" }).map((b) => b.id);
+  assert.deepEqual(byDomain, [newPinned.id, dupB.id, oldPinned.id, newerUnpinned.id, dupA.id]);
+
+  // Title sort: pinned items first, then unpinned alphabetical
+  const byTitle = Store.queryBookmarks(store, { view: "all", sort: "title" }).map((b) => b.id);
+  assert.deepEqual(byTitle, [newPinned.id, dupB.id, oldPinned.id, newerUnpinned.id, dupA.id]);
+
+  // Duplicates view preserves normalizedUrl grouping regardless of pinned flag
+  const dups = Store.queryBookmarks(store, { view: "duplicates" }).map((b) => b.id);
+  assert.deepEqual(dups, [dupA.id, dupB.id]);
+
+  // Trash items (excluded from active counts & sorted newest-deleted first)
+  const trashedOlder = Store.addBookmark(
+    store,
+    {
+      url: "https://trash-old.example.org/x",
+      title: "Old Trash",
+      folderPath: "工程",
+      tagIds: [tDev.id],
+      pinned: false
+    },
+    6000
+  ).bookmark;
+  const trashedNewerPinned = Store.addBookmark(
+    store,
+    {
+      url: "https://trash-new.example.org/y",
+      title: "New Trash",
+      tagIds: [],
+      pinned: true
+    },
+    7000
+  ).bookmark;
+  Store.moveBookmarksToTrash(store, [trashedNewerPinned.id], 8000);
+  Store.moveBookmarksToTrash(store, [trashedOlder.id], 9500);
+  const trashList = Store.queryBookmarks(store, { view: "trash" }).map((b) => b.id);
+  assert.deepEqual(trashList, [trashedOlder.id, trashedNewerPinned.id]);
+
+  // 2. computeBookmarkCounts excludes trashed items from active/pinned/untagged/dups/byTag/byFolder
+  const counts = Store.computeBookmarkCounts(store);
+  assert.equal(counts.all, 5);
+  assert.equal(counts.pinned, 3);
+  assert.equal(counts.untagged, 3); // dupA, dupB, newerUnpinned (trashedNewerPinned excluded)
+  assert.equal(counts.duplicates, 2);
+  assert.equal(counts.duplicateGroups, 1);
+  assert.equal(counts.trash, 2);
+  assert.equal(counts.byTag.get(tDev.id), 2);
+  assert.equal(counts.byTag.get(tRead.id), 1);
+  assert.equal(counts.byFolder.get("工程"), 2);
+  assert.equal(counts.byFolder.get("阅读角"), 1);
+
+  // 3. findDuplicateBookmarkByUrl normalizes scheme/uppercase/UTM/slash, honors excludeId, ignores trash & unsafe URLs
+  const hitUpperNoScheme = Store.findDuplicateBookmarkByUrl(
+    store,
+    "ALPHA.example.org/start/?utm_medium=cpc"
+  );
+  assert.equal(hitUpperNoScheme?.id, newPinned.id);
+  assert.equal(
+    Store.findDuplicateBookmarkByUrl(store, "https://alpha.example.org/start", newPinned.id),
+    null
+  );
+  assert.equal(
+    Store.findDuplicateBookmarkByUrl(store, "https://trash-old.example.org/x"),
+    null
+  );
+  assert.equal(Store.findDuplicateBookmarkByUrl(store, "javascript:alert(1)"), null);
+  assert.equal(Store.findDuplicateBookmarkByUrl(store, "chrome://settings"), null);
+  assert.equal(Store.findDuplicateBookmarkByUrl(store, ""), null);
+
+  // 4. countPendingWebssTabs skips duplicates/unsafe/empty/existing, dedups input, counts trashed URLs as pending
+  const pending = Store.countPendingWebssTabs(store, [
+    { url: "https://zeta.example.org/docs" }, // already stored active -> 0
+    { url: "https://fresh1.example.org/a", isDuplicate: true }, // isDuplicate -> 0
+    { url: "javascript:void(0)" }, // unsafe -> 0
+    { url: "" }, // empty -> 0
+    { url: "chrome://extensions" }, // internal -> 0
+    { url: "https://fresh2.example.org/page/?utm_source=nav" }, // +1
+    { url: "https://fresh2.example.org/page" }, // duplicate in input -> 0
+    { url: "https://trash-old.example.org/x" } // in trash (not active) -> +1
+  ]);
+  assert.equal(pending, 2);
+});
+

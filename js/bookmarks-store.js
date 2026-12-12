@@ -1437,19 +1437,101 @@ export function queryBookmarks(
       (a, b) =>
         a.normalizedUrl.localeCompare(b.normalizedUrl) || a.addedAt - b.addedAt
     );
-  } else if (sort === "domain") {
-    out.sort(
-      (a, b) =>
-        a.domain.localeCompare(b.domain) ||
-        a.title.localeCompare(b.title, "zh-CN")
-    );
-  } else if (sort === "title") {
-    out.sort((a, b) => a.title.localeCompare(b.title, "zh-CN"));
+  } else if (view === "trash") {
+    out.sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0) || b.addedAt - a.addedAt);
   } else {
-    out.sort((a, b) => b.addedAt - a.addedAt);
+    out.sort((a, b) => {
+      const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+      if (pinDiff !== 0) return pinDiff;
+      if (sort === "domain") {
+        return a.domain.localeCompare(b.domain) || a.title.localeCompare(b.title, "zh-CN");
+      }
+      if (sort === "title") {
+        return a.title.localeCompare(b.title, "zh-CN");
+      }
+      return b.addedAt - a.addedAt;
+    });
   }
 
   return out;
+}
+
+export function computeBookmarkCounts(store) {
+  const byTag = new Map();
+  const byFolder = new Map();
+  const urlCounts = new Map();
+  let all = 0;
+  let pinned = 0;
+  let untagged = 0;
+  let trash = 0;
+
+  for (const b of store?.bookmarks || []) {
+    if (b.deletedAt) {
+      trash += 1;
+      continue;
+    }
+    all += 1;
+    if (b.pinned) pinned += 1;
+    if (!b.tags || b.tags.length === 0) {
+      untagged += 1;
+    } else {
+      for (const tid of b.tags) {
+        byTag.set(tid, (byTag.get(tid) || 0) + 1);
+      }
+    }
+    if (b.folderPath) {
+      byFolder.set(b.folderPath, (byFolder.get(b.folderPath) || 0) + 1);
+    }
+    const key = b.normalizedUrl || normalizeUrl(b.url);
+    urlCounts.set(key, (urlCounts.get(key) || 0) + 1);
+  }
+
+  let duplicates = 0;
+  let duplicateGroups = 0;
+  for (const cnt of urlCounts.values()) {
+    if (cnt > 1) {
+      duplicates += cnt;
+      duplicateGroups += 1;
+    }
+  }
+
+  return { all, pinned, untagged, duplicates, duplicateGroups, trash, byTag, byFolder };
+}
+
+export function findDuplicateBookmarkByUrl(store, rawUrl, excludeId = null) {
+  const cleanUrl = normalizeUserUrlInput(rawUrl);
+  if (!cleanUrl) return null;
+  const normUrl = normalizeUrl(cleanUrl);
+  for (const b of store?.bookmarks || []) {
+    if (b.deletedAt) continue;
+    if (excludeId && b.id === excludeId) continue;
+    const key = b.normalizedUrl || normalizeUrl(b.url);
+    if (key === normUrl) return b;
+  }
+  return null;
+}
+
+export function countPendingWebssTabs(store, tabs = []) {
+  if (!Array.isArray(tabs) || tabs.length === 0) return 0;
+  const existing = new Set();
+  for (const b of store?.bookmarks || []) {
+    if (!b.deletedAt && b.normalizedUrl) {
+      existing.add(b.normalizedUrl);
+    }
+  }
+  const seenTabs = new Set();
+  let pending = 0;
+  for (const tab of tabs) {
+    if (!tab || tab.isDuplicate) continue;
+    const url = normalizeUserUrlInput(tab.url);
+    if (!url) continue;
+    const normUrl = tab.cleanUrl || normalizeUrl(url);
+    if (!existing.has(normUrl) && !seenTabs.has(normUrl)) {
+      seenTabs.add(normUrl);
+      pending += 1;
+    }
+  }
+  return pending;
 }
 
 function escapeHtmlAttr(str) {

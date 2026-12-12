@@ -5,13 +5,16 @@ import {
   BOOKMARKS_STORAGE_KEY,
   HARD_MAX_BATCH_OPEN,
   PRESET_TAG_COLOR_OPTIONS,
+  TRASH_RETENTION_MS,
   addAutoRule,
   addBookmark,
   addTagToBookmarks,
   applyAutoRulesToBookmarks,
   autoTagUntaggedBookmarks,
+  computeBookmarkCounts,
   computeTagPillColors,
   convertExistingFoldersToTags,
+  countPendingWebssTabs,
   createDemoBookmarksData,
   createEmptyBookmarksState,
   createTag,
@@ -23,6 +26,7 @@ import {
   exportBookmarksJson,
   exportBookmarksMarkdown,
   exportBookmarksNetscapeHtml,
+  findDuplicateBookmarkByUrl,
   flattenChromeBookmarkTree,
   getFolderList,
   getTagById,
@@ -148,23 +152,41 @@ function appendHighlightedText(parent, text, query) {
   }
 }
 
+function isImeSafeEnter(e) {
+  return e.key === "Enter" && !e.isComposing && e.keyCode !== 229;
+}
+
 function isDarkThemeActive() {
   return document.documentElement?.getAttribute("data-theme") === "dark";
 }
 
-function createTagPillButton(tag, { selected = false, dataset = {}, title = "" } = {}) {
+function createTagPillButton(
+  tag,
+  { selected = false, partial = false, count = null, dataset = {}, title = "" } = {}
+) {
   const colors = computeTagPillColors(tag.color, {
     selected,
     isDark: isDarkThemeActive()
   });
-  return elNode("button", {
-    type: "button",
-    className: "bm-tag-pill",
-    style: colors,
-    dataset,
-    title: title || tag.desc || tag.name,
-    text: tag.name
-  });
+  const countNode =
+    count !== null && count !== "" && Number(count) !== 0
+      ? elNode("span", {
+          className: "bm-pill-count",
+          text: partial ? `(${count})` : String(count)
+        })
+      : null;
+  return elNode(
+    "button",
+    {
+      type: "button",
+      className: `bm-tag-pill ${partial ? "is-partial" : ""}`,
+      style: colors,
+      dataset,
+      title: title || tag.desc || tag.name
+    },
+    elNode("span", { text: tag.name }),
+    countNode
+  );
 }
 
 export function createBookmarksWorkspace({
@@ -191,6 +213,7 @@ export function createBookmarksWorkspace({
     sidebarCollapsed: false,
     mobileSidebarOpen: false,
     foldersExpanded: false,
+    bridgePromptDismissed: false,
     picked: new Set(),
     lastPickedId: null,
     inlineTagId: null,
@@ -501,10 +524,20 @@ export function createBookmarksWorkspace({
 
     const workspace = elNode("div", { className: "bm-workspace" }, sideBackdrop, sidebar, mainCol);
 
+    const dockLabel = elNode("span", { className: "bm-dock-label", text: "已挑出 0 条书签" });
+    const dockOpenBtn = elNode("button", {
+      type: "button",
+      className: "bm-btn is-primary",
+      text: "安全打开所选",
+      onclick: () => {
+        const pickedList = store.bookmarks.filter((b) => ui.picked.has(b.id) && !b.deletedAt);
+        openSafetyVault(pickedList, "所选书签", "picked", "#007AFF");
+      }
+    });
     const stagingDock = elNode(
       "div",
       { className: "bm-staging-dock", "aria-hidden": "true" },
-      elNode("span", { className: "bm-dock-label", text: "已挑出书签" }),
+      dockLabel,
       elNode("button", {
         type: "button",
         className: "bm-btn",
@@ -517,15 +550,7 @@ export function createBookmarksWorkspace({
         text: "移入回收站",
         onclick: () => performMoveToTrash([...ui.picked])
       }),
-      elNode("button", {
-        type: "button",
-        className: "bm-btn is-primary",
-        text: "安全打开所选",
-        onclick: () => {
-          const pickedList = store.bookmarks.filter((b) => ui.picked.has(b.id) && !b.deletedAt);
-          openSafetyVault(pickedList, "所选书签", "picked", "#007AFF");
-        }
-      }),
+      dockOpenBtn,
       elNode("button", {
         type: "button",
         className: "bm-btn bm-btn-borderless",
@@ -597,6 +622,8 @@ export function createBookmarksWorkspace({
       spacer,
       layer,
       stagingDock,
+      dockLabel,
+      dockOpenBtn,
       mask,
       modalTitle,
       modalSub,
@@ -727,6 +754,14 @@ export function createBookmarksWorkspace({
       if (!card || ui.view === "trash") return;
       ui.draggingId = card.dataset.bid;
       card.classList.add("is-dragging");
+      if (refs.pinnedStrip.classList.contains("is-show")) {
+        refs.dragCue.textContent = "拖到顶部「常用标签」上松手即可贴标";
+      } else if (ui.sidebarCollapsed || window.innerWidth <= 740) {
+        refs.dragCue.textContent =
+          "可先点左上角「标签面板」展开侧栏，或直接点卡片「+ 标签」快速贴标";
+      } else {
+        refs.dragCue.textContent = "拖到左侧任意彩色标签上松手即可贴标";
+      }
       refs.dragCue.classList.add("is-show");
       if (e.dataTransfer) {
         e.dataTransfer.effectAllowed = "link";
@@ -745,7 +780,7 @@ export function createBookmarksWorkspace({
     refs.layer.addEventListener("click", async (e) => {
       if (e.target.closest("[data-close-inline]")) {
         ui.inlineTagId = null;
-        renderItems();
+        applyFilter(false);
         return;
       }
 
@@ -775,9 +810,14 @@ export function createBookmarksWorkspace({
 
       const quickTag = e.target.closest("[data-quick-tag]");
       if (quickTag) {
-        ui.view = "all";
-        ui.folderPath = "";
-        ui.selectedTags = [quickTag.dataset.quickTag];
+        const tid = quickTag.dataset.quickTag;
+        if (ui.view === "all" && ui.selectedTags.length === 1 && ui.selectedTags[0] === tid) {
+          ui.selectedTags = [];
+        } else {
+          ui.view = "all";
+          ui.folderPath = "";
+          ui.selectedTags = [tid];
+        }
         renderSidebarAndPinned();
         applyFilter(true);
         return;
@@ -795,8 +835,7 @@ export function createBookmarksWorkspace({
       if (pinBtn) {
         const bm = togglePinBookmark(store, pinBtn.dataset.pinBm);
         if (bm) {
-          scheduleSave();
-          renderItems();
+          refreshAfterMutation({ resetScroll: false });
           notify(bm.pinned ? "已设为常用置顶书签" : "已取消置顶", "success");
         }
         return;
@@ -836,8 +875,7 @@ export function createBookmarksWorkspace({
         const tag = getTagById(store, tid);
         const snap = cloneSnapshot();
         removeTagFromBookmarks(store, [untagBtn.dataset.untag], tid);
-        scheduleSave();
-        applyFilter(false);
+        refreshAfterMutation({ resetScroll: false });
         notify(`已从「${tag?.name || "标签"}」移出，书签本身完好保留`, "info", snap);
         return;
       }
@@ -852,8 +890,7 @@ export function createBookmarksWorkspace({
       if (restoreBtn) {
         const snap = cloneSnapshot();
         restoreBookmarksFromTrash(store, [restoreBtn.dataset.restore]);
-        scheduleSave();
-        applyFilter(false);
+        refreshAfterMutation({ resetScroll: false });
         notify("已还原回书签库", "success", snap);
         return;
       }
@@ -862,8 +899,7 @@ export function createBookmarksWorkspace({
       if (purgeBtn) {
         const snap = cloneSnapshot();
         permanentlyDeleteBookmarks(store, [purgeBtn.dataset.purge]);
-        scheduleSave();
-        applyFilter(false);
+        refreshAfterMutation({ resetScroll: false });
         notify("已彻底删除", "info", snap);
         return;
       }
@@ -885,12 +921,22 @@ export function createBookmarksWorkspace({
     });
   }
 
+  function refreshAfterMutation({ resetScroll = false } = {}) {
+    scheduleSave();
+    renderSidebarAndPinned();
+    syncDock();
+    applyFilter(resetScroll);
+  }
+
   async function openBookmarkById(bid) {
     const bm = store.bookmarks.find((x) => x.id === bid);
     if (!bm || bm.deletedAt) return;
     try {
-      await openSingleBookmark(bm.url);
-      notify(`已在后台单开：${bm.domain}`, "success");
+      const res = await openSingleBookmark(bm.url);
+      notify(
+        res?.mode === "chrome_tab" ? `已在后台单开：${bm.domain}` : `已在新标签页打开：${bm.domain}`,
+        "success"
+      );
     } catch (err) {
       notify(err.message || "打开失败", "error");
     }
@@ -948,6 +994,7 @@ export function createBookmarksWorkspace({
 
   function renderSidebarAndPinned() {
     if (!refs || !mounted) return;
+    const counts = computeBookmarkCounts(store);
     const pinnedTags = store.tags.filter((t) => t.pinned);
     const showStrip = (ui.sidebarCollapsed || window.innerWidth <= 740) && pinnedTags.length > 0;
     refs.pinnedStrip.classList.toggle("is-show", showStrip);
@@ -958,6 +1005,7 @@ export function createBookmarksWorkspace({
         stripNodes.push(
           createTagPillButton(t, {
             selected: ui.selectedTags.includes(t.id),
+            count: counts.byTag.get(t.id) || 0,
             dataset: { selectTag: t.id, dropTag: t.id }
           })
         );
@@ -967,39 +1015,49 @@ export function createBookmarksWorkspace({
       refs.pinnedStrip.replaceChildren();
     }
 
+    const createNavRow = (
+      label,
+      count,
+      { active = false, alwaysCount = false, dataset = {}, title = "" } = {}
+    ) =>
+      elNode(
+        "button",
+        {
+          type: "button",
+          className: `bm-nav-row ${active ? "is-active" : ""}`,
+          dataset,
+          title: title || label
+        },
+        elNode("span", { className: "bm-nav-label bm-truncate", text: label }),
+        alwaysCount || count > 0
+          ? elNode("span", { className: "bm-nav-count", text: String(count) })
+          : null
+      );
+
     const isAllActive = ui.view === "all" && ui.selectedTags.length === 0;
     const sysGroup = elNode(
       "div",
       { className: "bm-side-group" },
-      elNode("button", {
-        type: "button",
-        className: `bm-nav-row ${isAllActive ? "is-active" : ""}`,
-        dataset: { sys: "all" },
-        text: "全部书签"
+      createNavRow("全部书签", counts.all, {
+        active: isAllActive,
+        alwaysCount: true,
+        dataset: { sys: "all" }
       }),
-      elNode("button", {
-        type: "button",
-        className: `bm-nav-row ${ui.view === "pinned" ? "is-active" : ""}`,
-        dataset: { sys: "pinned" },
-        text: "常用置顶"
+      createNavRow("常用置顶", counts.pinned, {
+        active: ui.view === "pinned",
+        dataset: { sys: "pinned" }
       }),
-      elNode("button", {
-        type: "button",
-        className: `bm-nav-row ${ui.view === "untagged" ? "is-active" : ""}`,
-        dataset: { sys: "untagged" },
-        text: "未贴标签"
+      createNavRow("未贴标签", counts.untagged, {
+        active: ui.view === "untagged",
+        dataset: { sys: "untagged" }
       }),
-      elNode("button", {
-        type: "button",
-        className: `bm-nav-row ${ui.view === "duplicates" ? "is-active" : ""}`,
-        dataset: { sys: "duplicates" },
-        text: "重复合并"
+      createNavRow("重复合并", counts.duplicates, {
+        active: ui.view === "duplicates",
+        dataset: { sys: "duplicates" }
       }),
-      elNode("button", {
-        type: "button",
-        className: `bm-nav-row ${ui.view === "trash" ? "is-active" : ""}`,
-        dataset: { sys: "trash" },
-        text: "回收站"
+      createNavRow("回收站", counts.trash, {
+        active: ui.view === "trash",
+        dataset: { sys: "trash" }
       })
     );
 
@@ -1011,6 +1069,7 @@ export function createBookmarksWorkspace({
             pinnedTags.map((t) =>
               createTagPillButton(t, {
                 selected: ui.selectedTags.includes(t.id),
+                count: counts.byTag.get(t.id) || 0,
                 dataset: { selectTag: t.id, dropTag: t.id }
               })
             )
@@ -1064,6 +1123,7 @@ export function createBookmarksWorkspace({
               gTags.map((t) =>
                 createTagPillButton(t, {
                   selected: ui.selectedTags.includes(t.id),
+                  count: counts.byTag.get(t.id) || 0,
                   dataset: { selectTag: t.id, dropTag: t.id }
                 })
               )
@@ -1098,12 +1158,10 @@ export function createBookmarksWorkspace({
       ui.foldersExpanded
         ? folderList.length > 0
           ? folderList.map((fPath) =>
-              elNode("button", {
-                type: "button",
-                className: `bm-nav-row ${ui.view === "folder" && ui.folderPath === fPath ? "is-active" : ""}`,
+              createNavRow(fPath, counts.byFolder.get(fPath) || 0, {
+                active: ui.view === "folder" && ui.folderPath === fPath,
                 dataset: { folder: fPath },
-                title: fPath,
-                text: fPath
+                title: fPath
               })
             )
           : elNode("span", { className: "bm-quiet-hint", text: "暂无原书签夹记录" })
@@ -1116,7 +1174,13 @@ export function createBookmarksWorkspace({
   function renderScopeBar() {
     if (!refs || !mounted) return;
     const title = resolveCurrentScopeTitle();
-    const nodes = [elNode("span", { className: "bm-scope-title", text: title })];
+    const countText = ui.search.trim()
+      ? `命中 ${ui.filtered.length} 条`
+      : `${ui.filtered.length} 条`;
+    const nodes = [
+      elNode("span", { className: "bm-scope-title", text: title }),
+      elNode("span", { className: "bm-scope-count", text: countText })
+    ];
 
     if (ui.selectedTags.length > 0) {
       for (const tid of ui.selectedTags) {
@@ -1188,9 +1252,7 @@ export function createBookmarksWorkspace({
               notify("暂无可自动匹配的书签，可在管理与规则中添加网址规则", "info");
               return;
             }
-            scheduleSave();
-            renderSidebarAndPinned();
-            applyFilter(false);
+            refreshAfterMutation({ resetScroll: false });
             notify(`已为 ${res.taggedCount} 条书签贴好对应标签`, "success", snap);
           }
         })
@@ -1211,8 +1273,7 @@ export function createBookmarksWorkspace({
             const snap = cloneSnapshot();
             const res = mergeAllDuplicates(store);
             if (res.movedToTrashCount === 0) return;
-            scheduleSave();
-            applyFilter(true);
+            refreshAfterMutation({ resetScroll: true });
             notify(
               `已合并 ${res.mergedGroupsCount} 组重复书签，保留了全部标签与备注`,
               "success",
@@ -1236,21 +1297,19 @@ export function createBookmarksWorkspace({
             const snap = cloneSnapshot();
             const restored = restoreBookmarksFromTrash(store);
             if (restored.length === 0) return;
-            scheduleSave();
-            applyFilter(true);
+            refreshAfterMutation({ resetScroll: true });
             notify(`已还原 ${restored.length} 条书签`, "success", snap);
           }
         }),
         elNode("button", {
           type: "button",
           className: "bm-btn is-danger bm-btn-compact",
-          text: "清空回收站",
+          text: `清空回收站 (${list.length})`,
           onclick: () => {
             const snap = cloneSnapshot();
             const removed = emptyTrash(store);
             if (removed === 0) return;
-            scheduleSave();
-            applyFilter(true);
+            refreshAfterMutation({ resetScroll: true });
             notify("已清空回收站", "info", snap);
           }
         })
@@ -1278,9 +1337,7 @@ export function createBookmarksWorkspace({
           onclick: () => {
             const snap = cloneSnapshot();
             const res = convertExistingFoldersToTags(store);
-            scheduleSave();
-            renderSidebarAndPinned();
-            applyFilter(false);
+            refreshAfterMutation({ resetScroll: false });
             notify(
               `已生成 ${res.createdTagsCount} 个彩色标签并关联 ${res.taggedBookmarksCount} 条书签`,
               "success",
@@ -1302,8 +1359,55 @@ export function createBookmarksWorkspace({
       return;
     }
 
+    if (
+      ui.view === "all" &&
+      ui.selectedTags.length === 0 &&
+      !ui.bridgePromptDismissed &&
+      typeof getWebssTabsSnapshot === "function"
+    ) {
+      const pending = countPendingWebssTabs(store, getWebssTabsSnapshot()?.tabs || []);
+      if (pending > 0) {
+        refs.contextStrip.classList.add("is-show");
+        refs.contextText.textContent = `主工作台有 ${pending} 条已收集网页尚未存入书签库，可一键转存并自动保留分类标签。`;
+        refs.contextActions.replaceChildren(
+          elNode("button", {
+            type: "button",
+            className: "bm-btn is-primary bm-btn-compact",
+            text: "一键转入书签库",
+            onclick: () => performWebssBridgeImport()
+          }),
+          elNode("button", {
+            type: "button",
+            className: "bm-btn bm-btn-compact bm-btn-borderless",
+            text: "暂不提醒",
+            onclick: () => {
+              ui.bridgePromptDismissed = true;
+              renderContextStrip(list);
+            }
+          })
+        );
+        return;
+      }
+    }
+
     refs.contextStrip.classList.remove("is-show");
     refs.contextActions.replaceChildren();
+  }
+
+  function syncSelectionControls() {
+    if (!refs) return;
+    const slice = ui.filtered.slice(0, HARD_MAX_BATCH_OPEN);
+    const allPicked = slice.length > 0 && slice.every((b) => ui.picked.has(b.id));
+    refs.selectTop20Btn.disabled = slice.length === 0;
+    if (slice.length === 0) {
+      refs.selectTop20Btn.textContent = "勾选本页";
+    } else if (allPicked) {
+      refs.selectTop20Btn.textContent = `取消勾选 (${slice.length})`;
+    } else if (ui.filtered.length <= HARD_MAX_BATCH_OPEN) {
+      refs.selectTop20Btn.textContent = `勾选全部 (${slice.length})`;
+    } else {
+      refs.selectTop20Btn.textContent = `勾选前 ${HARD_MAX_BATCH_OPEN} 条`;
+    }
   }
 
   function applyFilter(resetScroll = true) {
@@ -1320,6 +1424,7 @@ export function createBookmarksWorkspace({
     refs.searchClearBtn.classList.toggle("is-show", ui.search.length > 0);
     refs.groupOpenBtn.disabled = ui.filtered.length === 0 || ui.view === "trash";
     refs.selectTop20Btn.style.display = ui.view === "trash" ? "none" : "inline-flex";
+    syncSelectionControls();
 
     renderScopeBar();
     renderContextStrip(ui.filtered);
@@ -1329,10 +1434,14 @@ export function createBookmarksWorkspace({
 
   function syncDock() {
     if (!refs) return;
-    const open = ui.picked.size > 0;
+    const count = ui.picked.size;
+    const open = count > 0;
+    refs.dockLabel.textContent = `已挑出 ${count} 条书签`;
+    refs.dockOpenBtn.textContent = open ? `安全打开所选 (${count})` : "安全打开所选";
     refs.stagingDock.classList.toggle("is-open", open);
     refs.stagingDock.setAttribute("aria-hidden", open ? "false" : "true");
     refs.stagingDock.inert = !open;
+    syncSelectionControls();
   }
 
   function createActionButtons(b) {
@@ -1498,7 +1607,13 @@ export function createBookmarksWorkspace({
       noteEl.textContent = b.url;
     }
 
-    const domainText = `${b.pinned ? "已置顶 · " : ""}${b.domain}`;
+    const daysLeft = b.deletedAt
+      ? Math.max(1, Math.ceil((TRASH_RETENTION_MS - (Date.now() - b.deletedAt)) / 86400000))
+      : 0;
+    const domainText =
+      ui.view === "trash" && daysLeft
+        ? `${b.domain} · 剩 ${daysLeft} 天`
+        : `${b.pinned ? "已置顶 · " : ""}${b.domain}`;
     return elNode(
       "article",
       {
@@ -1598,6 +1713,42 @@ export function createBookmarksWorkspace({
       !ui.search.trim();
 
     if (!isFreshLibrary) {
+      const hasSearch = Boolean(ui.search.trim());
+      const hasScope = ui.view !== "all" || ui.selectedTags.length > 0;
+      const actionBtns = [];
+      if (hasSearch) {
+        actionBtns.push(
+          elNode("button", {
+            type: "button",
+            className: "bm-btn is-primary",
+            text: "清空搜索词",
+            onclick: () => {
+              ui.search = "";
+              refs.searchInput.value = "";
+              applyFilter(true);
+            }
+          })
+        );
+      }
+      if (hasScope) {
+        actionBtns.push(
+          elNode("button", {
+            type: "button",
+            className: hasSearch ? "bm-btn" : "bm-btn is-primary",
+            text: "查看全部书签",
+            onclick: () => {
+              ui.view = "all";
+              ui.folderPath = "";
+              ui.selectedTags = [];
+              ui.search = "";
+              refs.searchInput.value = "";
+              renderSidebarAndPinned();
+              applyFilter(true);
+            }
+          })
+        );
+      }
+
       refs.layer.replaceChildren(
         elNode(
           "div",
@@ -1608,28 +1759,11 @@ export function createBookmarksWorkspace({
             text:
               ui.view === "trash"
                 ? "回收站干干净净，删掉的书签会在这里暂存 30 天"
+                : hasSearch && hasScope
+                ? "可以只清空搜索词继续看当前标签，或返回全部书签"
                 : "可以清空筛选条件，或添加一条新书签"
           }),
-          ui.view !== "all" || ui.selectedTags.length > 0 || ui.search
-            ? elNode(
-                "div",
-                { className: "bm-empty-actions" },
-                elNode("button", {
-                  type: "button",
-                  className: "bm-btn is-primary",
-                  text: "查看全部书签",
-                  onclick: () => {
-                    ui.view = "all";
-                    ui.folderPath = "";
-                    ui.selectedTags = [];
-                    ui.search = "";
-                    refs.searchInput.value = "";
-                    renderSidebarAndPinned();
-                    applyFilter(true);
-                  }
-                })
-              )
-            : null
+          actionBtns.length > 0 ? elNode("div", { className: "bm-empty-actions" }, actionBtns) : null
         )
       );
       return;
@@ -1752,9 +1886,7 @@ export function createBookmarksWorkspace({
     const moved = moveBookmarksToTrash(store, ids);
     if (moved.length === 0) return;
     moved.forEach((id) => ui.picked.delete(id));
-    scheduleSave();
-    syncDock();
-    applyFilter(false);
+    refreshAfterMutation({ resetScroll: false });
     notify(
       moved.length === 1 ? "已移入回收站（30 天内可还原）" : `已将 ${moved.length} 条书签移入回收站`,
       "info",
@@ -1871,6 +2003,78 @@ export function createBookmarksWorkspace({
       ? "修改标题、个人备注或彩色标签"
       : "可一键抓取当前网页，或贴入网址并归入标签";
 
+    const submitBookmark = () => {
+      try {
+        if (isEdit) {
+          updateBookmark(store, existing.id, {
+            url: formState.url,
+            title: formState.title,
+            note: formState.note,
+            folderPath: formState.folderPath,
+            tags: formState.chosenTags
+          });
+          scheduleSave();
+          closeModal({ force: true });
+          renderAll();
+          notify("已保存书签修改", "success");
+        } else {
+          const res = addBookmark(store, {
+            url: formState.url,
+            title: formState.title,
+            note: formState.note,
+            folderPath: formState.folderPath,
+            tagIds: formState.chosenTags
+          });
+          scheduleSave();
+          closeModal({ force: true });
+          renderAll();
+          notify(
+            res.duplicateExisting ? "已添加书签（提醒：库里已有相同网址）" : "已添加新书签",
+            "success"
+          );
+        }
+      } catch (err) {
+        notify(err.message || "保存失败", "error");
+      }
+    };
+
+    const dupHintEl = elNode("div", {
+      className: "bm-dup-hint",
+      style: { display: "none" }
+    });
+    const refreshDuplicateHint = () => {
+      const dup = findDuplicateBookmarkByUrl(
+        store,
+        formState.url,
+        isEdit ? existing.id : null
+      );
+      if (!dup) {
+        dupHintEl.style.display = "none";
+        dupHintEl.replaceChildren();
+        return;
+      }
+      dupHintEl.style.display = "flex";
+      dupHintEl.replaceChildren(
+        elNode("span", {
+          className: "bm-truncate",
+          text: `库里已收藏过此网址：「${dup.title}」`
+        }),
+        elNode("button", {
+          type: "button",
+          className: "bm-btn bm-btn-compact",
+          text: "改去编辑原书签",
+          onclick: () => openBookmarkModal(dup)
+        })
+      );
+    };
+
+    const handleFieldKeyDown = (e) => {
+      if (isImeSafeEnter(e)) {
+        e.preventDefault();
+        submitBookmark();
+      }
+    };
+
     const folderList = getFolderList(store);
     const urlInput = elNode("input", {
       type: "text",
@@ -1881,7 +2085,9 @@ export function createBookmarksWorkspace({
       value: formState.url,
       oninput: () => {
         formState.url = urlInput.value;
-      }
+        refreshDuplicateHint();
+      },
+      onkeydown: handleFieldKeyDown
     });
     const titleInput = elNode("input", {
       type: "text",
@@ -1892,7 +2098,8 @@ export function createBookmarksWorkspace({
       value: formState.title,
       oninput: () => {
         formState.title = titleInput.value;
-      }
+      },
+      onkeydown: handleFieldKeyDown
     });
     const noteInput = elNode("input", {
       type: "text",
@@ -1903,7 +2110,8 @@ export function createBookmarksWorkspace({
       value: formState.note,
       oninput: () => {
         formState.note = noteInput.value;
-      }
+      },
+      onkeydown: handleFieldKeyDown
     });
     const folderInput = elNode("input", {
       type: "text",
@@ -1915,7 +2123,8 @@ export function createBookmarksWorkspace({
       value: formState.folderPath,
       oninput: () => {
         formState.folderPath = folderInput.value;
-      }
+      },
+      onkeydown: handleFieldKeyDown
     });
     const folderDatalist = elNode(
       "datalist",
@@ -1953,6 +2162,7 @@ export function createBookmarksWorkspace({
       });
     };
     renderTagChoices();
+    refreshDuplicateHint();
 
     const bodyNodes = [];
     if (!isEdit) {
@@ -1968,7 +2178,7 @@ export function createBookmarksWorkspace({
             onclick: async () => {
               const grabbed = await fetchCurrentActiveWebTab();
               if (!grabbed) {
-                notify("未检测到正在浏览的普通网页，请在上方直接输入网址", "info");
+                notify("未检测到正在浏览的普通网页，请在下方直接输入网址", "info");
                 urlInput.focus();
                 return;
               }
@@ -1976,6 +2186,7 @@ export function createBookmarksWorkspace({
               formState.title = grabbed.title;
               urlInput.value = grabbed.url;
               titleInput.value = grabbed.title;
+              refreshDuplicateHint();
               notify("已抓取当前网页地址与标题", "success");
             }
           })
@@ -1984,7 +2195,13 @@ export function createBookmarksWorkspace({
     }
 
     bodyNodes.push(
-      elNode("div", {}, elNode("label", { className: "bm-field-label", for: "bmFieldUrl", text: "网页地址" }), urlInput),
+      elNode(
+        "div",
+        {},
+        elNode("label", { className: "bm-field-label", for: "bmFieldUrl", text: "网页地址" }),
+        urlInput,
+        dupHintEl
+      ),
       elNode("div", {}, elNode("label", { className: "bm-field-label", for: "bmFieldTitle", text: "标题" }), titleInput),
       elNode(
         "div",
@@ -2055,40 +2272,7 @@ export function createBookmarksWorkspace({
         type: "button",
         className: "bm-btn is-primary",
         text: isEdit ? "保存修改" : "保存书签",
-        onclick: () => {
-          try {
-            if (isEdit) {
-              updateBookmark(store, existing.id, {
-                url: formState.url,
-                title: formState.title,
-                note: formState.note,
-                folderPath: formState.folderPath,
-                tags: formState.chosenTags
-              });
-              scheduleSave();
-              closeModal({ force: true });
-              renderAll();
-              notify("已保存书签修改", "success");
-            } else {
-              const res = addBookmark(store, {
-                url: formState.url,
-                title: formState.title,
-                note: formState.note,
-                folderPath: formState.folderPath,
-                tagIds: formState.chosenTags
-              });
-              scheduleSave();
-              closeModal({ force: true });
-              renderAll();
-              notify(
-                res.duplicateExisting ? "已添加书签（提醒：库里已有相同网址）" : "已添加新书签",
-                "success"
-              );
-            }
-          } catch (err) {
-            notify(err.message || "保存失败", "error");
-          }
-        }
+        onclick: submitBookmark
       })
     );
 
@@ -2498,6 +2682,44 @@ export function createBookmarksWorkspace({
     };
     refreshPreview();
 
+    const submitTag = () => {
+      try {
+        let targetGroupId = draft.groupId;
+        if (targetGroupId === "__new__") {
+          const createdGroup = createTagGroup(store, draft.newGroupName || "自定义分组");
+          targetGroupId = createdGroup.id;
+        }
+        let savedTag;
+        if (isEdit) {
+          savedTag = updateTag(store, tagObj.id, {
+            name: draft.name,
+            color: draft.color,
+            groupId: targetGroupId,
+            pinned: draft.pinned,
+            desc: draft.desc
+          });
+          notify(`已更新标签「${savedTag.name}」`, "success");
+        } else {
+          savedTag = createTag(store, {
+            name: draft.name,
+            color: draft.color,
+            groupId: targetGroupId,
+            pinned: draft.pinned,
+            desc: draft.desc
+          });
+          notify(`已创建标签「${savedTag.name}」`, "success");
+        }
+        scheduleSave();
+        renderSidebarAndPinned();
+        applyFilter(false);
+        activeModalOnCancel = null;
+        if (typeof onDoneCallback === "function") onDoneCallback(savedTag);
+        else closeModal({ force: true });
+      } catch (err) {
+        notify(err.message || "保存标签失败", "error");
+      }
+    };
+
     const nameInput = elNode("input", {
       type: "text",
       id: "bmTagNameInput",
@@ -2509,6 +2731,12 @@ export function createBookmarksWorkspace({
       oninput: () => {
         draft.name = nameInput.value;
         refreshPreview();
+      },
+      onkeydown: (e) => {
+        if (isImeSafeEnter(e)) {
+          e.preventDefault();
+          submitTag();
+        }
       }
     });
 
@@ -2521,6 +2749,12 @@ export function createBookmarksWorkspace({
       value: draft.desc,
       oninput: () => {
         draft.desc = descInput.value;
+      },
+      onkeydown: (e) => {
+        if (isImeSafeEnter(e)) {
+          e.preventDefault();
+          submitTag();
+        }
       }
     });
 
@@ -2595,6 +2829,12 @@ export function createBookmarksWorkspace({
       value: draft.newGroupName,
       oninput: () => {
         draft.newGroupName = newGroupInput.value;
+      },
+      onkeydown: (e) => {
+        if (isImeSafeEnter(e)) {
+          e.preventDefault();
+          submitTag();
+        }
       }
     });
 
@@ -2651,43 +2891,7 @@ export function createBookmarksWorkspace({
           type: "button",
           className: "bm-btn is-primary",
           text: isEdit ? "保存" : "创建标签",
-          onclick: () => {
-            try {
-              let targetGroupId = draft.groupId;
-              if (targetGroupId === "__new__") {
-                const createdGroup = createTagGroup(store, draft.newGroupName || "自定义分组");
-                targetGroupId = createdGroup.id;
-              }
-              let savedTag;
-              if (isEdit) {
-                savedTag = updateTag(store, tagObj.id, {
-                  name: draft.name,
-                  color: draft.color,
-                  groupId: targetGroupId,
-                  pinned: draft.pinned,
-                  desc: draft.desc
-                });
-                notify(`已更新标签「${savedTag.name}」`, "success");
-              } else {
-                savedTag = createTag(store, {
-                  name: draft.name,
-                  color: draft.color,
-                  groupId: targetGroupId,
-                  pinned: draft.pinned,
-                  desc: draft.desc
-                });
-                notify(`已创建标签「${savedTag.name}」`, "success");
-              }
-              scheduleSave();
-              renderSidebarAndPinned();
-              applyFilter(false);
-              activeModalOnCancel = null;
-              if (typeof onDoneCallback === "function") onDoneCallback(savedTag);
-              else closeModal({ force: true });
-            } catch (err) {
-              notify(err.message || "保存标签失败", "error");
-            }
-          }
+          onclick: submitTag
         })
       )
     );
@@ -2909,7 +3113,11 @@ export function createBookmarksWorkspace({
                   try {
                     const snap = cloneSnapshot();
                     const res = mergeTags(store, srcSel.value, dstSel.value);
-                    ui.selectedTags = ui.selectedTags.filter((x) => x !== res.source.id);
+                    ui.selectedTags = Array.from(
+                      new Set(
+                        ui.selectedTags.map((x) => (x === res.source.id ? res.target.id : x))
+                      )
+                    );
                     mergeOpen = false;
                     scheduleSave();
                     renderSidebarAndPinned();
@@ -3028,13 +3236,20 @@ export function createBookmarksWorkspace({
         });
         refs.modalBody.replaceChildren(topRow, elNode("div", { className: "bm-stack" }, rows));
       } else {
+        let submitRule = () => {};
         const kwInput = elNode("input", {
           type: "text",
           id: "bmRuleKeywordInput",
           name: "ruleKeyword",
           className: "bm-input bm-flex-fill",
           placeholder: "网址或关键词（如 feishu.cn）",
-          "aria-label": "网址或关键词"
+          "aria-label": "网址或关键词",
+          onkeydown: (e) => {
+            if (isImeSafeEnter(e)) {
+              e.preventDefault();
+              submitRule();
+            }
+          }
         });
         const tagSelect = elNode(
           "select",
@@ -3050,6 +3265,17 @@ export function createBookmarksWorkspace({
             : elNode("option", { value: "", text: "请先新建标签" })
         );
 
+        submitRule = () => {
+          try {
+            addAutoRule(store, { match: kwInput.value, tagId: tagSelect.value });
+            scheduleSave();
+            draw();
+            notify(`已新增自动规则：包含「${kwInput.value.trim()}」`, "success");
+          } catch (err) {
+            notify(err.message || "添加规则失败", "error");
+          }
+        };
+
         const addRuleCard = elNode(
           "div",
           { className: "bm-sheet-card" },
@@ -3063,16 +3289,7 @@ export function createBookmarksWorkspace({
               type: "button",
               className: "bm-btn is-primary",
               text: "添加规则",
-              onclick: () => {
-                try {
-                  addAutoRule(store, { match: kwInput.value, tagId: tagSelect.value });
-                  scheduleSave();
-                  draw();
-                  notify(`已新增自动规则：包含「${kwInput.value.trim()}」`, "success");
-                } catch (err) {
-                  notify(err.message || "添加规则失败", "error");
-                }
-              }
+              onclick: submitRule
             })
           )
         );
@@ -3200,8 +3417,18 @@ export function createBookmarksWorkspace({
         "div",
         { className: "bm-pills-wrap" },
         store.tags.map((t) => {
-          const allHave = targets.every((b) => b.tags.includes(t.id));
-          const btn = createTagPillButton(t, { selected: allHave });
+          const hitCount = targets.filter((b) => b.tags.includes(t.id)).length;
+          const allHave = targets.length > 0 && hitCount === targets.length;
+          const partial = hitCount > 0 && hitCount < targets.length;
+          const btn = createTagPillButton(t, {
+            selected: allHave,
+            partial,
+            count: partial ? `${hitCount}/${targets.length}` : null
+          });
+          if (partial) {
+            btn.title = `${t.name}（已贴 ${hitCount}/${targets.length} 条，点击补齐到全部所选）`;
+          }
+          btn.setAttribute("aria-pressed", allHave ? "true" : partial ? "mixed" : "false");
           btn.onclick = () => {
             changed = true;
             if (allHave) {
@@ -3473,20 +3700,39 @@ export function createBookmarksWorkspace({
         })
       );
 
-      const knob = elNode("div", { className: "bm-slide-knob", text: "滑动" });
-      const rail = elNode(
-        "div",
-        { className: "bm-slide-rail" },
-        knob,
-        elNode("span", { className: "bm-slide-hint", text: `向右滑动推开确认，错峰打开全部 ${total} 页` })
-      );
+      const knob = elNode("button", {
+        type: "button",
+        className: "bm-slide-knob",
+        text: "滑动",
+        "aria-label": `滑动或按两下回车确认：错峰打开全部 ${total} 页`
+      });
+      const slideHint = elNode("span", {
+        className: "bm-slide-hint",
+        text: `向右滑动推开确认，错峰打开全部 ${total} 页`
+      });
+      const rail = elNode("div", { className: "bm-slide-rail" }, knob, slideHint);
 
       let dragging = false;
       let startX = 0;
       let curX = 0;
+      let kbArmed = false;
       const maxX = () => Math.max(0, rail.clientWidth - knob.clientWidth - 8);
+      const triggerWarnOpen = () => {
+        runSafeGroupOpenWithProgress(items, {
+          title,
+          colorHex: accentColor,
+          collapseGroup: collapseCheckbox.checked
+        });
+      };
+      const disarmKb = () => {
+        if (!kbArmed) return;
+        kbArmed = false;
+        knob.textContent = "滑动";
+        slideHint.textContent = `向右滑动推开确认，错峰打开全部 ${total} 页`;
+      };
 
       knob.addEventListener("pointerdown", (ev) => {
+        disarmKb();
         dragging = true;
         startX = ev.clientX - curX;
         knob.setPointerCapture?.(ev.pointerId);
@@ -3498,11 +3744,7 @@ export function createBookmarksWorkspace({
         knob.style.transform = `translateX(${curX}px)`;
         if (limit > 0 && curX >= limit - 6) {
           dragging = false;
-          runSafeGroupOpenWithProgress(items, {
-            title,
-            colorHex: accentColor,
-            collapseGroup: collapseCheckbox.checked
-          });
+          triggerWarnOpen();
         }
       });
       const resetKnob = () => {
@@ -3517,6 +3759,25 @@ export function createBookmarksWorkspace({
       };
       knob.addEventListener("pointerup", resetKnob);
       knob.addEventListener("pointercancel", resetKnob);
+      knob.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === "ArrowRight" || ev.key === " ") {
+          ev.preventDefault();
+          if (!kbArmed) {
+            kbArmed = true;
+            knob.textContent = "确认";
+            slideHint.textContent = `再次按回车或 → 确认错峰打开全部 ${total} 页`;
+            return;
+          }
+          triggerWarnOpen();
+        } else if (ev.key === "ArrowLeft" || ev.key === "Escape") {
+          if (kbArmed) {
+            ev.stopPropagation();
+            ev.preventDefault();
+            disarmKb();
+          }
+        }
+      });
+      knob.addEventListener("blur", disarmKb);
 
       refs.modalBody.replaceChildren(sliceCard, collapseOption, rail);
       refs.modalFoot.replaceChildren(
@@ -3673,13 +3934,27 @@ export function createBookmarksWorkspace({
       }
       holdRaf = requestAnimationFrame(tick);
     };
-    holdBtn.addEventListener("pointerdown", () => {
+    const startHold = () => {
+      if (holdRaf) return;
       t0 = 0;
       holdRaf = requestAnimationFrame(tick);
-    });
+    };
+    holdBtn.addEventListener("pointerdown", startHold);
     holdBtn.addEventListener("pointerup", resetHold);
     holdBtn.addEventListener("pointerleave", resetHold);
     holdBtn.addEventListener("pointercancel", resetHold);
+    holdBtn.addEventListener("keydown", (ev) => {
+      if ((ev.key === "Enter" || ev.key === " ") && !ev.repeat) {
+        ev.preventDefault();
+        startHold();
+      }
+    });
+    holdBtn.addEventListener("keyup", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        resetHold();
+      }
+    });
+    holdBtn.addEventListener("blur", resetHold);
 
     const interlock = elNode(
       "div",
@@ -3851,7 +4126,7 @@ export function createBookmarksWorkspace({
     }
     if (ui.inlineTagId) {
       ui.inlineTagId = null;
-      renderItems();
+      applyFilter(false);
       return true;
     }
     if (ui.mobileSidebarOpen) {
@@ -3885,6 +4160,7 @@ export function createBookmarksWorkspace({
     focusSearch,
     flushSave,
     markExternalSyncPending,
-    isMounted: () => mounted
+    isMounted: () => mounted,
+    hasOpenModal: () => Boolean(mounted && refs?.mask?.classList.contains("is-open"))
   };
 }

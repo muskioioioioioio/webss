@@ -5351,6 +5351,9 @@ function bindEvents() {
     const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable;
 
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (state.viewMode === "bookmarks" && bookmarksWorkspace?.hasOpenModal?.()) {
+        return;
+      }
       e.preventDefault();
       if (state.activeIslandPanel) closeIsland();
       else openIslandPanel(state.lastIslandPanel || "import");
