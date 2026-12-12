@@ -300,6 +300,142 @@ export function removeNode(state, id) {
   return keys.length;
 }
 
+export function updateNode(state, id, { label, color, parentId, include, exclude } = {}) {
+  const n = getNode(state, id);
+  if (!n) return { ok: false, error: "目录不存在" };
+
+  const nextPid = parentId === undefined ? n.parentId : parentId || null;
+  if (nextPid) {
+    if (nextPid === id || getDescendantIds(state, id).includes(nextPid)) {
+      return { ok: false, error: "不能把目录移动到自身或子目录下" };
+    }
+    if (!getNode(state, nextPid)) {
+      return { ok: false, error: "目标父目录不存在" };
+    }
+  }
+
+  const nextLabel = label === undefined ? n.label : String(label || "").trim().slice(0, 40);
+  if (!nextLabel) {
+    return { ok: false, error: "目录名称不能为空" };
+  }
+  if (hasSiblingWithLabel(state, nextPid, nextLabel, id)) {
+    return { ok: false, error: `同级已存在名为「${nextLabel}」的目录` };
+  }
+
+  n.label = nextLabel;
+  n.parentId = nextPid;
+  if (color !== undefined && NODE_COLORS.includes(color)) {
+    n.color = color;
+  }
+  if (include != null) n.include = String(include).trim();
+  if (exclude != null) n.exclude = String(exclude).trim();
+  return { ok: true, node: n };
+}
+
+export function mergeNodes(state, sourceId, targetId) {
+  const source = getNode(state, sourceId);
+  const target = getNode(state, targetId);
+  if (!source || !target) throw new Error("源目录或目标目录不存在");
+  if (sourceId === targetId) throw new Error("不能把目录合并到自身");
+  if (getDescendantIds(state, sourceId).includes(targetId)) {
+    throw new Error("不能把父目录合并进自己的子目录");
+  }
+
+  let movedTabs = 0;
+  for (const [k, a] of Object.entries(state.assignments)) {
+    if (a?.nodeId === sourceId) {
+      a.nodeId = targetId;
+      movedTabs += 1;
+      if (Array.isArray(state.rejections[k])) {
+        state.rejections[k] = state.rejections[k].filter((rid) => rid !== targetId);
+        if (!state.rejections[k].length) delete state.rejections[k];
+      }
+    }
+  }
+
+  for (const [k, list] of Object.entries(state.rejections)) {
+    if (!Array.isArray(list)) continue;
+    const assignedNodeId = state.assignments[k]?.nodeId;
+    const mapped = [];
+    const seen = new Set();
+    for (const rid of list) {
+      const nextId = rid === sourceId ? targetId : rid;
+      if (nextId === assignedNodeId) continue;
+      if (!seen.has(nextId)) {
+        seen.add(nextId);
+        mapped.push(nextId);
+      }
+    }
+    if (mapped.length) state.rejections[k] = mapped;
+    else delete state.rejections[k];
+  }
+
+  let reparentedChildren = 0;
+  const directChildren = state.nodes.filter((n) => (n.parentId || null) === sourceId);
+  const removedChildIds = new Set();
+  for (const child of directChildren) {
+    const existingSibling = state.nodes.find(
+      (n) =>
+        n.id !== child.id &&
+        !removedChildIds.has(n.id) &&
+        (n.parentId || null) === targetId &&
+        (n.label === child.label || (child.isFallback && n.isFallback))
+    );
+    if (existingSibling && child.isFallback && existingSibling.isFallback) {
+      for (const a of Object.values(state.assignments)) {
+        if (a?.nodeId === child.id) a.nodeId = existingSibling.id;
+      }
+      for (const [k, list] of Object.entries(state.rejections)) {
+        if (!Array.isArray(list)) continue;
+        state.rejections[k] = [...new Set(list.map((rid) => (rid === child.id ? existingSibling.id : rid)))];
+      }
+      removedChildIds.add(child.id);
+      continue;
+    }
+    if (existingSibling) {
+      let candidate = `${child.label} (合并)`.slice(0, 40);
+      let suffix = 2;
+      while (
+        state.nodes.some(
+          (n) =>
+            n.id !== child.id &&
+            !removedChildIds.has(n.id) &&
+            (n.parentId || null) === targetId &&
+            n.label === candidate
+        )
+      ) {
+        candidate = `${child.label.slice(0, 32)} (${suffix++})`;
+      }
+      child.label = candidate;
+    }
+    child.parentId = targetId;
+    reparentedChildren += 1;
+  }
+
+  state.nodes = state.nodes.filter((n) => n.id !== sourceId && !removedChildIds.has(n.id));
+  return { ok: true, source, target, movedTabs, reparentedChildren };
+}
+
+export function reorderSiblingNode(state, id, targetSiblingId, position = "before") {
+  const src = getNode(state, id);
+  const dst = getNode(state, targetSiblingId);
+  if (!src || !dst || id === targetSiblingId) return false;
+  if ((src.parentId || null) !== (dst.parentId || null)) return false;
+  if (src.isFallback || dst.isFallback) return false;
+
+  const srcIdx = state.nodes.findIndex((n) => n.id === id);
+  if (srcIdx < 0) return false;
+  const [moved] = state.nodes.splice(srcIdx, 1);
+  let dstIdx = state.nodes.findIndex((n) => n.id === targetSiblingId);
+  if (dstIdx < 0) {
+    state.nodes.splice(srcIdx, 0, moved);
+    return false;
+  }
+  if (position === "after") dstIdx += 1;
+  state.nodes.splice(dstIdx, 0, moved);
+  return true;
+}
+
 /* ───────────── 判断标准公式 ───────────── */
 
 export function formatCriteria(node) {

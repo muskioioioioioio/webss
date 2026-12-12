@@ -392,3 +392,71 @@ test("v2.8.2 决策 Key 与对话 Key 严格物理隔离（绝不互相读取或
   );
 });
 
+test("v2.8.2 updateNode、mergeNodes 与 reorderSiblingNode 完整增删改合与防环校验", () => {
+  const s = R.createRoundsState();
+  const rootA = R.addNode(s, { label: "设计", color: "pink", include: "UI" });
+  const rootB = R.addNode(s, { label: "工程", color: "blue", include: "代码" });
+  const childA1 = R.addNode(s, { label: "排版", parentId: rootA.id, include: "字体" });
+  const childB1 = R.addNode(s, { label: "排版", parentId: rootB.id, include: "文档排版" });
+  const childB2 = R.addNode(s, { label: "组件", parentId: rootB.id });
+  const fbA = R.ensureLevelFallback(s, rootA.id);
+  const fbB = R.ensureLevelFallback(s, rootB.id);
+
+  // 1. updateNode：同时改名、换色、改标准，且拒绝重名或移入子孙目录
+  const updOk = R.updateNode(s, childA1.id, {
+    label: "字体排版",
+    color: "purple",
+    include: "OpenType 字体",
+    exclude: "后端框架"
+  });
+  assert.equal(updOk.ok, true);
+  assert.equal(childA1.label, "字体排版");
+  assert.equal(childA1.color, "purple");
+  assert.equal(childA1.include, "OpenType 字体");
+
+  // 禁止把父目录移入自己的子目录
+  const cycleFail = R.updateNode(s, rootA.id, { parentId: childA1.id });
+  assert.equal(cycleFail.ok, false);
+  assert.match(cycleFail.error, /自身或子目录/);
+
+  // 禁止同级重名
+  const dupFail = R.updateNode(s, rootA.id, { label: "工程" });
+  assert.equal(dupFail.ok, false);
+  assert.match(dupFail.error, /同级已存在/);
+
+  // 2. mergeNodes：迁移网页、清理冲突负例、保留冲突名称子目录并合并兜底子目录
+  R.assignTabs(s, ["https://a.test/1"], childA1.id, { source: R.SOURCE_HUMAN });
+  R.assignTabs(s, ["https://b.test/1"], rootB.id, { source: R.SOURCE_AI });
+  R.assignTabs(s, ["https://fb.test/1"], fbB.id, { source: R.SOURCE_AI });
+  s.rejections["https://b.test/1"] = [rootA.id]; // 会被映射为目标 rootA 并自动去重移除冲突自身负例
+  s.rejections["https://pool.test/1"] = [rootB.id, rootA.id];
+
+  // 不能把父目录合并进自己子目录
+  assert.throws(() => R.mergeNodes(s, rootA.id, childA1.id), /子目录/);
+
+  // 将 childA1 的标题临时改回与 childB1 同名后不报错：在 childB1 下再新建同名以验证冲突消毒
+  R.updateNode(s, childB1.id, { label: "字体排版" });
+  const mergeRes = R.mergeNodes(s, rootB.id, rootA.id);
+  assert.equal(mergeRes.ok, true);
+  assert.equal(mergeRes.movedTabs, 1);
+  assert.equal(R.getNode(s, rootB.id), null);
+  assert.equal(s.assignments["https://b.test/1"].nodeId, rootA.id);
+  assert.equal(s.assignments["https://fb.test/1"].nodeId, fbA.id); // 兜底子目录安全合并到 fbA
+  assert.equal(s.rejections["https://b.test/1"], undefined);
+  assert.deepEqual(s.rejections["https://pool.test/1"], [rootA.id]);
+  // 冲突名称的直接子目录被平滑更名保留在 rootA 下
+  const childrenUnderA = R.getChildren(s, rootA.id);
+  assert.ok(childrenUnderA.some((c) => c.id === childB1.id && c.label.includes("合并")));
+  assert.ok(childrenUnderA.some((c) => c.id === childB2.id && c.parentId === rootA.id));
+  assert.equal(childrenUnderA[childrenUnderA.length - 1].id, fbA.id); // 兜底始终在最末
+
+  // 3. reorderSiblingNode：重排同级目录，同时保持兜底在末位且不允许重排兜底
+  const reordered = R.reorderSiblingNode(s, childB2.id, childA1.id, "before");
+  assert.equal(reordered, true);
+  const orderedLabels = R.getChildren(s, rootA.id).map((c) => c.label);
+  assert.equal(orderedLabels[0], "组件");
+  assert.equal(orderedLabels[orderedLabels.length - 1], "其他");
+  assert.equal(R.reorderSiblingNode(s, fbA.id, childA1.id, "before"), false);
+});
+
+

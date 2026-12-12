@@ -3,6 +3,8 @@
  */
 
 import { chatJson, classifyChoices, resolveEngine } from "./rounds-engine.js";
+import { CUSTOM_TAG_PRESETS } from "./categories.js";
+import { computeTagPillColors } from "./bookmarks-store.js";
 import * as R from "./rounds.js";
 
 const ROUNDS_STORAGE_KEY = "webss_rounds_v1";
@@ -20,7 +22,13 @@ function dom(tag, props = {}, ...children) {
       else if (k === "checked") node.checked = Boolean(v);
       else if (k === "disabled") node.disabled = Boolean(v);
       else if (k === "selected") node.selected = Boolean(v);
-      else if (k === "style" && typeof v === "object") Object.assign(node.style, v);
+      else if (k === "style" && typeof v === "object") {
+        for (const [sk, sv] of Object.entries(v)) {
+          if (sv == null) continue;
+          if (sk.startsWith("--")) node.style.setProperty(sk, String(sv));
+          else node.style[sk] = sv;
+        }
+      }
       else if (k === "dataset" && typeof v === "object") Object.assign(node.dataset, v);
       else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2).toLowerCase(), v);
       else if (v === true) node.setAttribute(k, "");
@@ -83,6 +91,10 @@ export function createRoundsWorkspace({
     loaded: false,
     sel: "__pool__", // "__pool__" | nodeId
     searchQuery: "",
+    treeSearch: "",
+    collapsedNodes: new Set(),
+    draggingTabKeys: null,
+    draggingNodeId: null,
     page: 1,
     checked: new Set(),
     busy: false,
@@ -91,7 +103,69 @@ export function createRoundsWorkspace({
     activeDialogCancel: null
   };
 
-  const toast = (msg, type = "info", ms = 3800) => onToast?.(msg, type, ms);
+  const toast = (msg, type = "info", ms = 3800, action = null) => onToast?.(msg, type, ms, action);
+
+  const isImeSafeEnter = (e) => e.key === "Enter" && !e.isComposing && e.keyCode !== 229;
+  const isDarkCanvas = () => document.documentElement?.getAttribute("data-theme") === "dark";
+  const cloneRoundsSnap = () => structuredClone(ctx.rs);
+
+  function notifyWithUndo(msg, snap, type = "info") {
+    toast(msg, type, 5000, {
+      label: "撤回",
+      onUndo: () => {
+        ctx.rs = R.normalizeRoundsState(snap);
+        if (ctx.sel !== "__pool__" && !R.getNode(ctx.rs, ctx.sel)) {
+          ctx.sel = "__pool__";
+        }
+        ctx.checked.clear();
+        scheduleSave();
+        render();
+        toast("已撤回上一步操作", "info", 2200);
+      }
+    });
+  }
+
+  function renderNodePillPreview(elNode, label, colorKey) {
+    const meta = R.NODE_COLOR_META[colorKey] || R.NODE_COLOR_META.blue;
+    const colors = computeTagPillColors(meta.hex || "#007AFF", {
+      selected: false,
+      isDark: isDarkCanvas()
+    });
+    elNode.textContent = String(label || "").trim() || "目录预览";
+    Object.assign(elNode.style, colors);
+  }
+
+  function createRoundsColorSwatches(selectedColor, onChange) {
+    let cur = R.NODE_COLORS.includes(selectedColor) ? selectedColor : "blue";
+    const row = dom("div", {
+      className: "rounds-swatch-row",
+      role: "radiogroup",
+      "aria-label": "标识颜色"
+    });
+    const redraw = () => {
+      const buttons = R.NODE_COLORS.map((c) => {
+        const meta = R.NODE_COLOR_META[c] || { id: c, name: c, hex: "#007AFF" };
+        const active = c === cur;
+        return dom("button", {
+          type: "button",
+          className: `rounds-swatch-btn ${active ? "is-active" : ""}`,
+          style: { "--swatch-color": meta.hex },
+          title: meta.name,
+          role: "radio",
+          "aria-label": meta.name,
+          "aria-checked": active ? "true" : "false",
+          onClick: () => {
+            cur = c;
+            redraw();
+            onChange?.(c);
+          }
+        });
+      });
+      row.replaceChildren(...buttons);
+    };
+    redraw();
+    return row;
+  }
 
   const appCtx = () => {
     const raw = getAppContext?.() || {};
@@ -325,160 +399,250 @@ export function createRoundsWorkspace({
   /* ───────────── 目录增删改与标准管理 ───────────── */
 
   function openNewNode(defaultParentId = "") {
+    const nonGrey = R.NODE_COLORS.filter((c) => c !== "grey");
+    const usedColors = new Set(ctx.rs.nodes.map((n) => n.color));
+    let chosenColor =
+      nonGrey.find((c) => !usedColors.has(c)) ||
+      nonGrey[ctx.rs.nodes.length % Math.max(1, nonGrey.length)] ||
+      "blue";
+
+    const previewPill = dom("span", { className: "rounds-pill-preview" });
+    const refreshPreview = () => renderNodePillPreview(previewPill, nameInput.value, chosenColor);
+
+    let submitCreate = () => false;
     const nameInput = dom("input", {
       type: "text",
+      id: "roundsNewNodeName",
+      name: "nodeName",
       className: "rounds-input",
       maxLength: 40,
-      placeholder: "例如：UI 设计、字体排版、React 状态管理"
+      placeholder: "例如：UI 设计、字体排版、React 状态管理",
+      onInput: refreshPreview,
+      onKeydown: (e) => {
+        if (isImeSafeEnter(e)) {
+          e.preventDefault();
+          if (submitCreate() !== false) closeDialog();
+        }
+      }
     });
     const parentSel = parentSelectEl(defaultParentId);
-    const colorSel = dom("select", { className: "rounds-select" });
-    for (const c of R.NODE_COLORS) {
-      const meta = R.NODE_COLOR_META[c];
-      colorSel.appendChild(dom("option", { value: c, selected: c === "blue" }, meta?.name || c));
-    }
+    parentSel.id = "roundsNewNodeParent";
+    parentSel.name = "parentId";
+    const swatchRow = createRoundsColorSwatches(chosenColor, (nextColor) => {
+      chosenColor = nextColor;
+      refreshPreview();
+    });
     const incArea = dom("textarea", {
+      id: "roundsNewNodeInclude",
+      name: "nodeInclude",
       className: "rounds-textarea",
-      placeholder: "留空创建后，可点「AI 生成标准」或手动填写"
+      placeholder: "留空创建后，可点「AI 生成标准」或直接编辑"
     });
     const excArea = dom("textarea", {
+      id: "roundsNewNodeExclude",
+      name: "nodeExclude",
       className: "rounds-textarea",
       placeholder: "可选：填写容易混淆但不收录的内容"
     });
 
+    refreshPreview();
+
+    submitCreate = () => {
+      const label = nameInput.value.trim();
+      if (!label) {
+        toast("请填写目录名称", "error");
+        nameInput.focus();
+        return false;
+      }
+      const pid = parentSel.value || null;
+      if (R.hasSiblingWithLabel(ctx.rs, pid, label)) {
+        toast(`同级已存在名为「${label}」的目录，请换个名称或直接编辑原目录`, "error", 4500);
+        nameInput.focus();
+        return false;
+      }
+      const node = R.addNode(ctx.rs, {
+        label,
+        parentId: pid,
+        color: chosenColor,
+        include: incArea.value.trim(),
+        exclude: excArea.value.trim(),
+        onDuplicate: "error"
+      });
+      ctx.sel = node.id;
+      ctx.page = 1;
+      ctx.checked.clear();
+      scheduleSave();
+      render();
+      toast(`已创建目录「${node.label}」`, "success", 2600);
+      return true;
+    };
+
     openDialog({
       title: "新建目录",
       bodyNodes: [
-        dom("label", { className: "rounds-field" }, "目录名称（2–6 字最佳，越具体越好）", nameInput),
-        dom("div", { className: "rounds-grid-2" },
-          dom("label", { className: "rounds-field" }, "父目录", parentSel),
-          dom("label", { className: "rounds-field" }, "标识颜色", colorSel)
-        ),
-        dom("label", { className: "rounds-field" }, "收录什么（可先留空）", incArea),
-        dom("label", { className: "rounds-field" }, "不收录什么（可先留空）", excArea)
+        dom("div", { className: "rounds-pill-preview-row" }, dom("span", { className: "rounds-hint" }, "样式预览"), previewPill),
+        dom("label", { className: "rounds-field", for: "roundsNewNodeName" }, "目录名称（2–6 字最佳，越具体越好）", nameInput),
+        dom("div", { className: "rounds-field" }, "标识颜色", swatchRow),
+        dom("label", { className: "rounds-field", for: "roundsNewNodeParent" }, "父目录", parentSel),
+        dom("label", { className: "rounds-field", for: "roundsNewNodeInclude" }, "收录什么（可先留空）", incArea),
+        dom("label", { className: "rounds-field", for: "roundsNewNodeExclude" }, "不收录什么（可先留空）", excArea)
       ],
       buttons: [
         { label: "取消" },
         {
           label: "创建",
           primary: true,
-          onClick: () => {
-            const label = nameInput.value.trim();
-            if (!label) {
-              toast("请填写目录名称", "error");
-              return false;
-            }
-            const pid = parentSel.value || null;
-            if (R.hasSiblingWithLabel(ctx.rs, pid, label)) {
-              toast(`同级已存在名为「${label}」的目录，请换个名称或直接编辑原目录`, "error", 4500);
-              return false;
-            }
-            const node = R.addNode(ctx.rs, {
-              label,
-              parentId: pid,
-              color: colorSel.value,
-              include: incArea.value.trim(),
-              exclude: excArea.value.trim(),
-              onDuplicate: "error"
-            });
-            ctx.sel = node.id;
-            ctx.page = 1;
-            ctx.checked.clear();
-            scheduleSave();
-            render();
-            return true;
-          }
+          onClick: submitCreate
         }
       ],
       onOpen: () => nameInput.focus()
     });
   }
 
-  function openRenameNode(node) {
+  function openEditNode(node) {
+    if (!node) return;
+    let chosenColor = R.NODE_COLORS.includes(node.color) ? node.color : "blue";
+    const previewPill = dom("span", { className: "rounds-pill-preview" });
+    const refreshPreview = () => renderNodePillPreview(previewPill, nameInput.value, chosenColor);
+
+    let submitEdit = () => false;
     const nameInput = dom("input", {
       type: "text",
+      id: "roundsEditNodeName",
+      name: "nodeName",
       className: "rounds-input",
       maxLength: 40,
-      value: node.label
+      value: node.label,
+      onInput: refreshPreview,
+      onKeydown: (e) => {
+        if (isImeSafeEnter(e)) {
+          e.preventDefault();
+          if (submitEdit() !== false) closeDialog();
+        }
+      }
     });
+    const parentSel = parentSelectEl(node.parentId || "", node.id);
+    parentSel.id = "roundsEditNodeParent";
+    parentSel.name = "parentId";
+    const swatchRow = createRoundsColorSwatches(chosenColor, (nextColor) => {
+      chosenColor = nextColor;
+      refreshPreview();
+    });
+    const incArea = dom("textarea", {
+      id: "roundsEditNodeInclude",
+      name: "nodeInclude",
+      className: "rounds-textarea",
+      value: node.include || ""
+    });
+    const excArea = dom("textarea", {
+      id: "roundsEditNodeExclude",
+      name: "nodeExclude",
+      className: "rounds-textarea",
+      value: node.exclude || ""
+    });
+
+    refreshPreview();
+
+    submitEdit = () => {
+      const res = R.updateNode(ctx.rs, node.id, {
+        label: nameInput.value,
+        color: chosenColor,
+        parentId: parentSel.value || null,
+        include: incArea.value,
+        exclude: excArea.value
+      });
+      if (!res.ok) {
+        toast(res.error || "保存目录失败", "error", 4500);
+        nameInput.focus();
+        return false;
+      }
+      scheduleSave();
+      render();
+      toast(`已更新目录「${res.node.label}」`, "success", 2800);
+      return true;
+    };
+
     openDialog({
-      title: `重命名「${node.label}」`,
-      bodyNodes: [dom("label", { className: "rounds-field" }, "新目录名称", nameInput)],
+      title: `编辑目录「${node.label}」`,
+      bodyNodes: [
+        dom("div", { className: "rounds-pill-preview-row" }, dom("span", { className: "rounds-hint" }, "样式预览"), previewPill),
+        dom("label", { className: "rounds-field", for: "roundsEditNodeName" }, "目录名称", nameInput),
+        dom("div", { className: "rounds-field" }, "标识颜色", swatchRow),
+        dom("label", { className: "rounds-field", for: "roundsEditNodeParent" }, "所属父目录", parentSel),
+        dom("label", { className: "rounds-field", for: "roundsEditNodeInclude" }, "收录什么", incArea),
+        dom("label", { className: "rounds-field", for: "roundsEditNodeExclude" }, "不收录什么（易混淆的排除项）", excArea)
+      ],
       buttons: [
         { label: "取消" },
         {
-          label: "确定",
+          label: "保存修改",
           primary: true,
-          onClick: () => {
-            const nextName = nameInput.value.trim();
-            if (!nextName) {
-              toast("目录名称不能为空", "error");
-              return false;
-            }
-            if (!R.renameNode(ctx.rs, node.id, nextName)) {
-              toast(`同级已存在名为「${nextName}」的目录`, "error", 4500);
-              return false;
-            }
-            scheduleSave();
-            render();
-            return true;
-          }
+          onClick: submitEdit
         }
       ],
-      onOpen: () => nameInput.focus()
+      onOpen: () => {
+        nameInput.focus();
+        nameInput.select();
+      }
     });
   }
 
-  function openMoveNode(node) {
-    const targetSel = parentSelectEl(node.parentId || "", node.id);
+  function openMergeNode(node) {
+    if (!node) return;
+    const banned = new Set([node.id, ...R.getDescendantIds(ctx.rs, node.id)]);
+    const targets = ctx.rs.nodes.filter((x) => !banned.has(x.id));
+    if (!targets.length) {
+      return toast("当前没有可并入的目标目录（不能并入自身或子目录）", "warning");
+    }
+
+    const targetSel = dom("select", {
+      id: "roundsMergeTargetSel",
+      name: "mergeTargetId",
+      className: "rounds-select"
+    });
+    for (const t of targets) {
+      const pathText = R.getPath(ctx.rs, t.id)
+        .map((p) => p.label)
+        .join(" / ");
+      targetSel.appendChild(dom("option", { value: t.id }, pathText));
+    }
+
     openDialog({
-      title: `移动目录「${node.label}」`,
-      bodyNodes: [dom("label", { className: "rounds-field" }, "新的父目录", targetSel)],
+      title: `合并目录「${node.label}」`,
+      bodyNodes: [
+        dom(
+          "div",
+          { className: "rounds-hint" },
+          `将「${node.label}」下全部网页与直接子目录合并至目标目录，保留人工确认状态与排除边界；操作后可随时撤回。`
+        ),
+        dom("label", { className: "rounds-field", for: "roundsMergeTargetSel" }, "合并进目标目录", targetSel)
+      ],
       buttons: [
         { label: "取消" },
         {
-          label: "移动",
+          label: "确认合并",
           primary: true,
           onClick: () => {
-            const targetPid = targetSel.value || null;
-            if (!R.moveNode(ctx.rs, node.id, targetPid)) {
-              toast("无法移动：目标位置已存在同名目录，或不能移动到自身/子目录下", "error", 4500);
+            try {
+              const snap = cloneRoundsSnap();
+              const res = R.mergeNodes(ctx.rs, node.id, targetSel.value);
+              ctx.sel = res.target.id;
+              ctx.checked.clear();
+              scheduleSave();
+              render();
+              notifyWithUndo(
+                `已将「${res.source.label}」合并进「${res.target.label}」（迁移 ${res.movedTabs} 条网页）`,
+                snap,
+                "success"
+              );
+              return true;
+            } catch (err) {
+              toast(err.message || "合并目录失败", "error", 4500);
               return false;
             }
-            scheduleSave();
-            render();
-            return true;
           }
         }
       ]
-    });
-  }
-
-  function editCriteria(node) {
-    const incArea = dom("textarea", { className: "rounds-textarea", value: node.include || "" });
-    const excArea = dom("textarea", { className: "rounds-textarea", value: node.exclude || "" });
-    openDialog({
-      title: `编辑「${node.label}」判断标准`,
-      bodyNodes: [
-        dom("label", { className: "rounds-field" }, "收录什么", incArea),
-        dom("label", { className: "rounds-field" }, "不收录什么（易混淆的排除项）", excArea)
-      ],
-      buttons: [
-        { label: "取消" },
-        {
-          label: "保存",
-          primary: true,
-          onClick: () => {
-            R.setCriteria(ctx.rs, node.id, {
-              include: incArea.value.trim(),
-              exclude: excArea.value.trim()
-            });
-            scheduleSave();
-            render();
-          }
-        }
-      ],
-      onOpen: () => incArea.focus()
     });
   }
 
@@ -1399,7 +1563,7 @@ export function createRoundsWorkspace({
       )
     );
 
-    // 2. 左侧无限深度目录树
+    // 2. 左侧无限深度目录树（独立搜索框 + 折叠 + 拖拽移动/归类 + 悬停快捷操作）
     const countsByNode = {};
     for (const t of R.getUniqueTabs(tabs)) {
       const a = ctx.rs.assignments[R.tabKeyOf(t)];
@@ -1409,53 +1573,263 @@ export function createRoundsWorkspace({
       (countsByNode[id] || 0) + R.getChildren(ctx.rs, id).reduce((sum, c) => sum + subtreeTotal(c.id), 0);
     const warnSet = new Set(R.getNodesNeedingTightening(ctx.rs).map((x) => x.node.id));
 
+    const treeSearchInput = dom("input", {
+      type: "search",
+      id: "roundsTreeSearch",
+      name: "roundsTreeSearch",
+      className: "rounds-side-search",
+      placeholder: "查找目录…",
+      "aria-label": "查找目录",
+      value: ctx.treeSearch
+    });
     const treeList = dom("div", { className: "rounds-tree" });
-    treeList.appendChild(
-      dom(
+
+    const clearDropMarks = () => {
+      treeList.querySelectorAll(".is-drop-ready").forEach((nodeEl) => nodeEl.classList.remove("is-drop-ready"));
+    };
+
+    const nodeMatchesOrDescendant = (nodeId, q) => {
+      if (!q) return true;
+      const cur = R.getNode(ctx.rs, nodeId);
+      if (!cur) return false;
+      const hit =
+        cur.label.toLowerCase().includes(q) ||
+        String(cur.include || "").toLowerCase().includes(q) ||
+        String(cur.exclude || "").toLowerCase().includes(q);
+      if (hit) return true;
+      return R.getChildren(ctx.rs, nodeId).some((c) => nodeMatchesOrDescendant(c.id, q));
+    };
+
+    const renderTree = () => {
+      const tq = ctx.treeSearch.trim().toLowerCase();
+      const rows = [];
+
+      const poolRow = dom(
         "div",
         {
           className: `rounds-node ${ctx.sel === "__pool__" ? "is-active" : ""}`,
-          onClick: () => {
-            ctx.sel = "__pool__";
-            ctx.page = 1;
-            ctx.checked.clear();
-            render();
+          onDragover: (e) => {
+            if (ctx.draggingTabKeys?.length || ctx.draggingNodeId) {
+              e.preventDefault();
+              poolRow.classList.add("is-drop-ready");
+            }
+          },
+          onDragleave: () => poolRow.classList.remove("is-drop-ready"),
+          onDrop: (e) => {
+            e.preventDefault();
+            clearDropMarks();
+            if (ctx.draggingTabKeys?.length) {
+              const keys = [...ctx.draggingTabKeys];
+              ctx.draggingTabKeys = null;
+              const snap = cloneRoundsSnap();
+              const moved = R.returnToPool(ctx.rs, keys);
+              ctx.checked.clear();
+              scheduleSave();
+              render();
+              if (moved > 0) notifyWithUndo(`已将 ${moved} 条网页放回未分类池`, snap);
+              return;
+            }
+            if (ctx.draggingNodeId) {
+              const dragId = ctx.draggingNodeId;
+              ctx.draggingNodeId = null;
+              const dragNode = R.getNode(ctx.rs, dragId);
+              if (!dragNode || !dragNode.parentId) return;
+              const snap = cloneRoundsSnap();
+              if (!R.moveNode(ctx.rs, dragId, null)) {
+                toast("顶层已存在同名目录，无法移出", "error", 4000);
+                return;
+              }
+              scheduleSave();
+              render();
+              notifyWithUndo(`已将「${dragNode.label}」移至顶层目录`, snap, "success");
+            }
           }
         },
-        dom("span", { className: "rounds-node-dot", style: { backgroundColor: "#71717A" } }),
-        dom("span", { className: "rounds-node-label" }, "未分类池"),
-        stats.newCount > 0 ? dom("span", { className: "rounds-new-pill" }, `新 ${stats.newCount}`) : null,
-        dom("span", { className: "rounds-node-cnt" }, String(stats.pool))
-      )
-    );
+        dom(
+          "button",
+          {
+            type: "button",
+            className: "rounds-node-main",
+            onClick: () => {
+              ctx.sel = "__pool__";
+              ctx.page = 1;
+              ctx.checked.clear();
+              render();
+            }
+          },
+          dom("span", { className: "rounds-node-dot", style: { backgroundColor: "#71717A" } }),
+          dom("span", { className: "rounds-node-label" }, "未分类池"),
+          stats.newCount > 0 ? dom("span", { className: "rounds-new-pill" }, `新 ${stats.newCount}`) : null,
+          dom("span", { className: "rounds-node-cnt" }, String(stats.pool))
+        )
+      );
+      rows.push(poolRow);
 
-    const walkTree = (parentId, depth) => {
-      for (const n of R.getChildren(ctx.rs, parentId)) {
-        const hex = R.NODE_COLOR_META[n.color]?.hex || "#007AFF";
-        treeList.appendChild(
-          dom(
+      let matchedDirCount = 0;
+      const walkTree = (parentId, depth) => {
+        for (const n of R.getChildren(ctx.rs, parentId)) {
+          if (!nodeMatchesOrDescendant(n.id, tq)) continue;
+          matchedDirCount += 1;
+          const children = R.getChildren(ctx.rs, n.id);
+          const hasChildren = children.length > 0;
+          const isCollapsed = !tq && ctx.collapsedNodes.has(n.id);
+          const hex = R.NODE_COLOR_META[n.color]?.hex || "#007AFF";
+
+          const rowEl = dom(
             "div",
             {
               className: `rounds-node ${ctx.sel === n.id ? "is-active" : ""}`,
-              style: { paddingLeft: `${10 + depth * 16}px` },
-              onClick: () => {
-                ctx.sel = n.id;
-                ctx.page = 1;
-                ctx.checked.clear();
-                render();
+              style: { paddingLeft: `${8 + depth * 14}px` },
+              draggable: true,
+              dataset: { nodeId: n.id },
+              onDragstart: (e) => {
+                if (e.target.closest(".rounds-node-op-btn, .rounds-node-chevron")) {
+                  e.preventDefault();
+                  return;
+                }
+                ctx.draggingNodeId = n.id;
+                ctx.draggingTabKeys = null;
+                e.dataTransfer?.setData("text/plain", n.id);
+              },
+              onDragend: () => {
+                ctx.draggingNodeId = null;
+                clearDropMarks();
+              },
+              onDragover: (e) => {
+                if (ctx.draggingTabKeys?.length) {
+                  e.preventDefault();
+                  rowEl.classList.add("is-drop-ready");
+                  return;
+                }
+                if (
+                  ctx.draggingNodeId &&
+                  ctx.draggingNodeId !== n.id &&
+                  !R.getDescendantIds(ctx.rs, ctx.draggingNodeId).includes(n.id)
+                ) {
+                  e.preventDefault();
+                  rowEl.classList.add("is-drop-ready");
+                }
+              },
+              onDragleave: () => rowEl.classList.remove("is-drop-ready"),
+              onDrop: (e) => {
+                e.preventDefault();
+                clearDropMarks();
+                if (ctx.draggingTabKeys?.length) {
+                  const keys = [...ctx.draggingTabKeys];
+                  ctx.draggingTabKeys = null;
+                  const snap = cloneRoundsSnap();
+                  R.assignTabs(ctx.rs, keys, n.id, { source: R.SOURCE_HUMAN });
+                  ctx.checked.clear();
+                  scheduleSave();
+                  render();
+                  notifyWithUndo(`已将 ${keys.length} 个网页归入「${n.label}」（已锁定）`, snap, "success");
+                  return;
+                }
+                if (ctx.draggingNodeId && ctx.draggingNodeId !== n.id) {
+                  const dragId = ctx.draggingNodeId;
+                  ctx.draggingNodeId = null;
+                  const dragNode = R.getNode(ctx.rs, dragId);
+                  if (!dragNode) return;
+                  const snap = cloneRoundsSnap();
+                  if (!R.moveNode(ctx.rs, dragId, n.id)) {
+                    toast("无法移动：目标位置已有同名目录或属于其子目录", "error", 4500);
+                    return;
+                  }
+                  ctx.collapsedNodes.delete(n.id);
+                  scheduleSave();
+                  render();
+                  notifyWithUndo(`已将「${dragNode.label}」移入「${n.label}」`, snap, "success");
+                }
               }
             },
-            dom("span", { className: "rounds-node-dot", style: { backgroundColor: hex } }),
-            dom("span", { className: "rounds-node-label" }, n.label),
-            n.isFallback ? dom("span", { className: "rounds-tag" }, "兜底") : null,
-            warnSet.has(n.id) ? dom("span", { className: "rounds-node-warn", title: "被反复退回，建议收紧标准" }, "⚠") : null,
-            dom("span", { className: "rounds-node-cnt" }, String(subtreeTotal(n.id)))
-          )
-        );
-        walkTree(n.id, depth + 1);
+            hasChildren
+              ? dom("button", {
+                  type: "button",
+                  className: "rounds-node-chevron",
+                  textContent: isCollapsed ? "▸" : "▾",
+                  title: isCollapsed ? "展开子目录" : "收起子目录",
+                  "aria-label": isCollapsed ? `展开 ${n.label}` : `收起 ${n.label}`,
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    if (ctx.collapsedNodes.has(n.id)) ctx.collapsedNodes.delete(n.id);
+                    else ctx.collapsedNodes.add(n.id);
+                    renderTree();
+                  }
+                })
+              : dom("span", { className: "rounds-node-chevron-spacer", "aria-hidden": "true" }),
+            dom(
+              "button",
+              {
+                type: "button",
+                className: "rounds-node-main",
+                title: `点击进入「${n.label}」，双击快速编辑`,
+                onClick: () => {
+                  ctx.sel = n.id;
+                  ctx.page = 1;
+                  ctx.checked.clear();
+                  render();
+                },
+                onDblclick: (e) => {
+                  e.stopPropagation();
+                  openEditNode(n);
+                }
+              },
+              dom("span", { className: "rounds-node-dot", style: { backgroundColor: hex } }),
+              dom("span", { className: "rounds-node-label" }, n.label),
+              n.isFallback ? dom("span", { className: "rounds-tag" }, "兜底") : null,
+              warnSet.has(n.id) ? dom("span", { className: "rounds-node-warn", title: "被反复退回，建议收紧标准" }, "⚠") : null,
+              dom("span", { className: "rounds-node-cnt" }, String(subtreeTotal(n.id)))
+            ),
+            dom(
+              "span",
+              { className: "rounds-node-ops" },
+              dom("button", {
+                type: "button",
+                className: "rounds-node-op-btn",
+                textContent: "+",
+                title: `在「${n.label}」下新建子目录`,
+                "aria-label": `在 ${n.label} 下新建子目录`,
+                onClick: (e) => {
+                  e.stopPropagation();
+                  openNewNode(n.id);
+                }
+              }),
+              dom("button", {
+                type: "button",
+                className: "rounds-node-op-btn",
+                textContent: "✎",
+                title: `编辑「${n.label}」`,
+                "aria-label": `编辑 ${n.label}`,
+                onClick: (e) => {
+                  e.stopPropagation();
+                  openEditNode(n);
+                }
+              })
+            )
+          );
+          rows.push(rowEl);
+          if (!isCollapsed) walkTree(n.id, depth + 1);
+        }
+      };
+      walkTree(null, 0);
+
+      if (tq && matchedDirCount === 0) {
+        rows.push(dom("div", { className: "rounds-tree-empty" }, "没有匹配的目录"));
       }
+      treeList.replaceChildren(...rows);
     };
-    walkTree(null, 0);
+
+    treeSearchInput.addEventListener("input", (e) => {
+      if (e.isComposing) return;
+      ctx.treeSearch = treeSearchInput.value;
+      renderTree();
+    });
+    treeSearchInput.addEventListener("compositionend", () => {
+      ctx.treeSearch = treeSearchInput.value;
+      renderTree();
+    });
+
+    renderTree();
 
     const sidebar = dom(
       "aside",
@@ -1463,7 +1837,7 @@ export function createRoundsWorkspace({
       dom(
         "div",
         { className: "rounds-side-head" },
-        dom("span", {}, "目录树"),
+        dom("span", {}, `目录树 (${ctx.rs.nodes.length})`),
         dom("button", {
           type: "button",
           className: "btn btn-primary-mono btn-sm",
@@ -1471,6 +1845,7 @@ export function createRoundsWorkspace({
           onClick: () => openNewNode(ctx.sel !== "__pool__" ? ctx.sel : "")
         })
       ),
+      dom("div", { className: "rounds-side-search-wrap" }, treeSearchInput),
       treeList
     );
 
@@ -1496,12 +1871,12 @@ export function createRoundsWorkspace({
     const node = selNode();
     const head = dom("div", { className: "rounds-head" });
     if (!node) {
-      head.appendChild(dom("h3", { className: "rounds-title" }, `未分类池（${stats.pool}）`));
+      head.appendChild(dom("h2", { className: "rounds-title" }, `未分类池（${stats.pool}）`));
       head.appendChild(
         dom(
           "div",
           { className: "rounds-crumb" },
-          "尚未归入任何目录的网页都会留在这里。每轮新建或选定一个目录，AI 只判断「属于 / 不属于」，其余继续留在池里。"
+          "尚未归入任何目录的网页都会留在这里。可点下方常用方向一键建目录，或把网页直接拖到左侧任意目录上完成归类。"
         )
       );
       head.appendChild(
@@ -1535,6 +1910,46 @@ export function createRoundsWorkspace({
             : null
         )
       );
+
+      const quickPresets = CUSTOM_TAG_PRESETS.filter(
+        (p) => !R.hasSiblingWithLabel(ctx.rs, null, p.label)
+      );
+      if (quickPresets.length) {
+        head.appendChild(
+          dom(
+            "div",
+            { className: "rounds-presets-wrap" },
+            dom("span", { className: "rounds-hint" }, "快捷建常用目录："),
+            ...quickPresets.map((p) => {
+              const hex = R.NODE_COLOR_META[p.color]?.hex || "#007AFF";
+              return dom(
+                "button",
+                {
+                  type: "button",
+                  className: "rounds-preset-chip",
+                  title: p.description,
+                  onClick: () => {
+                    const snap = cloneRoundsSnap();
+                    const created = R.addNode(ctx.rs, {
+                      label: p.label,
+                      color: p.color,
+                      include: p.description
+                    });
+                    ctx.sel = created.id;
+                    ctx.page = 1;
+                    ctx.checked.clear();
+                    scheduleSave();
+                    render();
+                    notifyWithUndo(`已一键创建目录「${created.label}」`, snap, "success");
+                  }
+                },
+                dom("span", { className: "rounds-node-dot", style: { backgroundColor: hex } }),
+                `+ ${p.label}`
+              );
+            })
+          )
+        );
+      }
     } else {
       const pathText = R.getPath(ctx.rs, node.id)
         .map((n) => n.label)
@@ -1546,7 +1961,7 @@ export function createRoundsWorkspace({
       head.appendChild(dom("div", { className: "rounds-crumb" }, `${pathText}（第 ${R.getDepth(ctx.rs, node.id)} 级）`));
       head.appendChild(
         dom(
-          "h3",
+          "h2",
           { className: "rounds-title" },
           node.label,
           dom("small", { className: "rounds-title-sub" }, `直属 ${direct} · 含子目录 ${all}`)
@@ -1558,7 +1973,7 @@ export function createRoundsWorkspace({
           { className: `rounds-criteria ${hasCrit ? "" : "is-empty"}` },
           hasCrit
             ? R.formatCriteria(node)
-            : "尚无判断标准：请先点「AI 生成标准」确认，或点「编辑标准」手动填写后再运行聚焦轮"
+            : "尚无判断标准：请先点「AI 生成标准」或「编辑目录」填写后再运行聚焦轮"
         )
       );
       head.appendChild(
@@ -1571,9 +1986,11 @@ export function createRoundsWorkspace({
             : null,
           dom("button", { type: "button", className: "btn btn-subtle btn-sm", textContent: "检查已归类迁移建议", onClick: () => runMigrationCheck(node) }),
           dom("button", { type: "button", className: "btn btn-subtle btn-sm", textContent: "AI 生成标准", onClick: () => genCriteria(node) }),
-          dom("button", { type: "button", className: "btn btn-subtle btn-sm", textContent: "编辑标准", onClick: () => editCriteria(node) }),
-          dom("button", { type: "button", className: "btn btn-subtle btn-sm", textContent: "重命名", onClick: () => openRenameNode(node) }),
+          dom("button", { type: "button", className: "btn btn-subtle btn-sm", textContent: "编辑目录", onClick: () => openEditNode(node) }),
           dom("button", { type: "button", className: "btn btn-subtle btn-sm", textContent: "＋ 子目录", onClick: () => openNewNode(node.id) }),
+          ctx.rs.nodes.length >= 2
+            ? dom("button", { type: "button", className: "btn btn-subtle btn-sm", textContent: "合并目录", onClick: () => openMergeNode(node) })
+            : null,
           dom("button", { type: "button", className: "btn btn-subtle btn-sm", textContent: "AI 建议子目录", onClick: () => openCluster(node.id) }),
           dom("button", {
             type: "button",
@@ -1586,7 +2003,6 @@ export function createRoundsWorkspace({
               render();
             }
           }),
-          dom("button", { type: "button", className: "btn btn-subtle btn-sm", textContent: "移动目录", onClick: () => openMoveNode(node) }),
           dom("button", {
             type: "button",
             className: "btn btn-subtle btn-sm",
@@ -1601,11 +2017,12 @@ export function createRoundsWorkspace({
                     label: "放回池子",
                     primary: true,
                     onClick: () => {
+                      const snap = cloneRoundsSnap();
                       const n = R.returnNodeToPool(ctx.rs, node.id, getTabs());
                       ctx.checked.clear();
                       scheduleSave();
                       render();
-                      toast(`已放回 ${n} 个网页到未分类池`, "success");
+                      notifyWithUndo(`已放回 ${n} 个网页到未分类池`, snap, "success");
                     }
                   }
                 ]
@@ -1618,19 +2035,21 @@ export function createRoundsWorkspace({
             onClick: () =>
               openDialog({
                 title: "删除目录",
-                bodyNodes: [dom("div", {}, `删除「${node.label}」及其所有子目录；其下网页全部回到未分类池（不记为负例）。`)],
+                bodyNodes: [dom("div", {}, `删除「${node.label}」及其所有子目录；其下网页全部回到未分类池（不记为负例），操作可撤回。`)],
                 buttons: [
                   { label: "取消" },
                   {
                     label: "确认删除",
                     danger: true,
                     onClick: () => {
+                      const snap = cloneRoundsSnap();
+                      const label = node.label;
                       const n = R.removeNode(ctx.rs, node.id);
                       ctx.sel = "__pool__";
                       ctx.checked.clear();
                       scheduleSave();
                       render();
-                      toast(`已删除目录，${n} 个网页回到池子`);
+                      notifyWithUndo(`已删除「${label}」，${n} 个网页回到未分类池`, snap);
                     }
                   }
                 ]
@@ -1645,8 +2064,11 @@ export function createRoundsWorkspace({
     const resultsArea = dom("div", { className: "rounds-results-area" });
     const searchInput = dom("input", {
       type: "search",
+      id: "roundsTabSearch",
+      name: "roundsTabSearch",
       className: "rounds-search",
       placeholder: "搜索标题、域名、路径或来源…",
+      "aria-label": "搜索当前目录网页",
       value: ctx.searchQuery
     });
 
@@ -1662,7 +2084,12 @@ export function createRoundsWorkspace({
         ? `显示 ${startIdx + 1}–${startIdx + pageItems.length} / 共 ${filteredList.length} 条${rawList.length !== filteredList.length ? `（总 ${rawList.length}）` : ""}`
         : "0 条匹配";
 
-      const targetMoveSel = dom("select", { className: "rounds-select" });
+      const targetMoveSel = dom("select", {
+        id: "roundsBatchTarget",
+        name: "roundsBatchTarget",
+        className: "rounds-select",
+        "aria-label": "移动到目标目录"
+      });
       targetMoveSel.appendChild(dom("option", { value: "" }, "移动到目标目录…"));
       for (const x of ctx.rs.nodes) {
         const pathText = R.getPath(ctx.rs, x.id)
@@ -1712,12 +2139,13 @@ export function createRoundsWorkspace({
               onClick: () => {
                 const toId = targetMoveSel.value;
                 if (!toId) return toast("请先选择目标目录", "error");
+                const snap = cloneRoundsSnap();
                 const keys = [...ctx.checked];
                 R.assignTabs(ctx.rs, keys, toId, { source: R.SOURCE_HUMAN });
                 ctx.checked.clear();
                 scheduleSave();
                 render();
-                toast(`已移入 ${keys.length} 个网页（已锁定）`, "success");
+                notifyWithUndo(`已移入 ${keys.length} 个网页（已锁定）`, snap, "success");
               }
             }),
             node
@@ -1743,12 +2171,13 @@ export function createRoundsWorkspace({
                   disabled: ctx.checked.size === 0,
                   textContent: "放回池子",
                   onClick: () => {
+                    const snap = cloneRoundsSnap();
                     const keys = [...ctx.checked];
                     const n = R.returnToPool(ctx.rs, keys);
                     ctx.checked.clear();
                     scheduleSave();
                     render();
-                    toast(`已放回池子 ${n} 个，已记为该目录负例`);
+                    notifyWithUndo(`已放回池子 ${n} 个，已记为该目录负例`, snap);
                   }
                 })
               : null
@@ -1830,11 +2259,12 @@ export function createRoundsWorkspace({
                 className: "btn btn-subtle btn-sm",
                 textContent: "放回池子",
                 onClick: () => {
+                  const snap = cloneRoundsSnap();
                   R.returnToPool(ctx.rs, [k]);
                   ctx.checked.delete(k);
                   scheduleSave();
                   render();
-                  toast("已放回未分类池并记为该目录负例");
+                  notifyWithUndo("已放回未分类池并记为该目录负例", snap);
                 }
               })
             );
@@ -1843,9 +2273,32 @@ export function createRoundsWorkspace({
           listBox.appendChild(
             dom(
               "div",
-              { className: "rounds-row" },
+              {
+                className: "rounds-row",
+                draggable: true,
+                title: "可拖到左侧任意目录上快速归类（若已多选则整批移动）",
+                onDragstart: (e) => {
+                  if (e.target.closest("a, button, input")) {
+                    // allow dragging from anywhere on row body, except links/buttons which have their own actions
+                    if (e.target.closest("button, input")) {
+                      e.preventDefault();
+                      return;
+                    }
+                  }
+                  ctx.draggingNodeId = null;
+                  ctx.draggingTabKeys = ctx.checked.has(k) && ctx.checked.size > 0 ? [...ctx.checked] : [k];
+                  e.dataTransfer?.setData("text/plain", k);
+                },
+                onDragend: () => {
+                  ctx.draggingTabKeys = null;
+                  clearDropMarks();
+                }
+              },
               dom("input", {
                 type: "checkbox",
+                id: `roundsRowChk_${pageItems.indexOf(t)}`,
+                name: `roundsRowChk_${pageItems.indexOf(t)}`,
+                "aria-label": `选择 ${t.title || t.url || "网页"}`,
                 checked: ctx.checked.has(k),
                 onChange: (e) => {
                   if (e.target.checked) ctx.checked.add(k);

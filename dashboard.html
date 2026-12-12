@@ -437,13 +437,17 @@
           <form id="newCategoryForm" class="cat-composer">
             <div class="cat-composer-top">
               <span class="cat-composer-heading">快速新增自定义标签</span>
-              <div id="newCatSwatches" class="cat-swatch-row" role="radiogroup" aria-label="新标签颜色"></div>
+              <div class="cat-composer-swatches-wrap">
+                <span id="newCatPreviewPill" class="cat-preview-pill">标签预览</span>
+                <div id="newCatSwatches" class="cat-swatch-row" role="radiogroup" aria-label="新标签颜色"></div>
+              </div>
             </div>
             <div class="cat-composer-inputs">
               <label for="newCatLabelInput" class="sr-only">自定义标签名</label>
               <input
                 type="text"
                 id="newCatLabelInput"
+                name="newCatLabel"
                 class="cat-composer-label"
                 placeholder="标签短名（如 AI Agent / 前端）"
                 maxlength="24"
@@ -453,6 +457,7 @@
               <input
                 type="text"
                 id="newCatDescInput"
+                name="newCatDesc"
                 class="cat-composer-desc"
                 placeholder="可选：典型域名/关键词或排除项（留空自动生成规则）"
                 autocomplete="off"
@@ -464,6 +469,28 @@
               <div id="catQuickTagChips" class="cat-quick-tags"></div>
             </div>
           </form>
+
+          <div class="cat-editor-toolbar">
+            <input
+              type="search"
+              id="catEditorSearchInput"
+              name="catEditorSearch"
+              class="cat-editor-search"
+              placeholder="查找目录名称、判断标准或子目录…"
+              aria-label="筛选分类目录"
+              autocomplete="off"
+            />
+            <button type="button" id="toggleCatMergeBtn" class="btn btn-island-ghost btn-sm">合并目录</button>
+          </div>
+
+          <div id="catMergeBar" class="cat-merge-bar hidden">
+            <label for="catMergeSourceSelect" class="sr-only">待合并的源目录</label>
+            <select id="catMergeSourceSelect" name="catMergeSource" class="cat-merge-select"></select>
+            <span class="micro-hint">合并进</span>
+            <label for="catMergeTargetSelect" class="sr-only">保留的目标目录</label>
+            <select id="catMergeTargetSelect" name="catMergeTarget" class="cat-merge-select"></select>
+            <button type="button" id="confirmCatMergeBtn" class="btn btn-island-primary btn-sm">确认合并</button>
+          </div>
 
           <div id="categoriesList" class="categories-editor-list"></div>
         </section>
