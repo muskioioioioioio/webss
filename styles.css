@@ -6202,3 +6202,21 @@ dialog::backdrop {
 @media (max-width: 970px) {
   .tab-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 }
+
+#clearListFilters[hidden] { display: none; }
+.comparison-group {
+  padding: 8px max(24px, calc((100% - 1184px) / 2));
+  background: var(--mac-surface-subtle);
+  color: var(--mac-label-2);
+  font-size: var(--mac-size-callout);
+  border-bottom: 1px solid var(--mac-sep-soft);
+  overflow-wrap: anywhere;
+}
+.beta-label {
+  padding: 2px 7px;
+  border-radius: 6px;
+  color: var(--mac-blue-text);
+  background: var(--mac-hover);
+  font-size: 11px;
+  font-weight: 600;
+}

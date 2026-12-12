@@ -1,3 +1,4 @@
+import { duplicateGroups } from "./duplicate-scope.js";
 // webss 书签与标签化管理 · 纯数据与存储引擎
 // 职责：
 // - 只读解析并增量同步 Chrome 原有书签树（绝不自动打开或后台嗅探）
@@ -1334,16 +1335,9 @@ export function deleteAutoRule(store, id) {
 }
 
 export function getDuplicateGroups(store) {
-  const buckets = new Map();
-  for (const b of store.bookmarks) {
-    if (b.deletedAt) continue;
-    const key = b.normalizedUrl || normalizeUrl(b.url);
-    if (!buckets.has(key)) buckets.set(key, []);
-    buckets.get(key).push(b);
-  }
-  return [...buckets.entries()]
-    .filter(([, arr]) => arr.length > 1)
-    .map(([normalizedUrl, items]) => ({ normalizedUrl, items }));
+  const key = b => b.normalizedUrl || normalizeUrl(b.url);
+  return duplicateGroups(store.bookmarks.filter(b => !b.deletedAt), key)
+    .map(items => ({ normalizedUrl: key(items[0]), items }));
 }
 
 function scorePrimaryCandidate(b) {
@@ -1355,8 +1349,8 @@ function scorePrimaryCandidate(b) {
   );
 }
 
-export function mergeAllDuplicates(store, now = Date.now(), keepId = null) {
-  const groups = getDuplicateGroups(store);
+export function mergeAllDuplicates(store, now = Date.now(), keepId = null, scope = null) {
+  const groups = getDuplicateGroups(scope ? { bookmarks: store.bookmarks.filter(b => scope.has(b.id)) } : store);
   let mergedGroupsCount = 0;
   let movedToTrashCount = 0;
 
@@ -1446,14 +1440,6 @@ export function queryBookmarks(
   const tagNameMap = new Map(store.tags.map((t) => [t.id, t.name.toLowerCase()]));
   const q = String(search || "").trim().toLowerCase();
 
-  let dupIds = null;
-  if (view === "duplicates") {
-    dupIds = new Set();
-    for (const grp of getDuplicateGroups(store)) {
-      for (const item of grp.items) dupIds.add(item.id);
-    }
-  }
-
   const out = [];
   for (const b of store.bookmarks) {
     if (view === "trash") {
@@ -1462,7 +1448,6 @@ export function queryBookmarks(
       if (b.deletedAt) continue;
       if (view === "pinned" && !b.pinned) continue;
       if (view === "untagged" && b.tags.length > 0) continue;
-      if (view === "duplicates" && !dupIds.has(b.id)) continue;
       if (view === "folder" && folderPath && b.folderPath !== folderPath && !b.folderPath?.startsWith(folderPath + " / ")) continue;
 
       if (selectedTags.length > 0) {
@@ -1491,10 +1476,9 @@ export function queryBookmarks(
   }
 
   if (view === "duplicates") {
-    out.sort(
-      (a, b) =>
-        a.normalizedUrl.localeCompare(b.normalizedUrl) || a.addedAt - b.addedAt
-    );
+    return getDuplicateGroups({ bookmarks: out })
+      .sort((a, b) => a.normalizedUrl.localeCompare(b.normalizedUrl))
+      .flatMap(group => group.items.sort((a, b) => a.addedAt - b.addedAt));
   } else if (view === "trash") {
     out.sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0) || b.addedAt - a.addedAt);
   } else {

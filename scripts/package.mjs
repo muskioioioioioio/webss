@@ -244,7 +244,12 @@ function main() {
   runTests();
 
   const relFiles = collectRuntimeFiles(manifest);
-  const zipName = `webss-v${manifest.version}.zip`;
+  const version = manifest.version_name || manifest.version;
+  if (version !== manifest.version && (!version.startsWith(manifest.version + "-beta.") ||
+      !/^\d+\.\d+\.\d+-beta\.[1-9]\d*$/.test(version))) {
+    fail("Invalid beta version_name. Expected <version>-beta.<number>");
+  }
+  const zipName = `webss-v${version}.zip`;
   const zipPath = path.join(DIST_DIR, zipName);
   const { builtWith, entries } = buildZip(zipPath, relFiles);
   const sizeBytes = fs.statSync(zipPath).size;

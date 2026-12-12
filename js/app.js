@@ -1,3 +1,4 @@
+import { duplicateGroups, comparisonPages, closableCopies } from "./duplicate-scope.js";
 import {
   CUSTOM_TAG_PRESETS,
   DEFAULT_CATEGORIES,
@@ -94,7 +95,7 @@ const PAGE_SIZE = 80;
 const ISLAND_PANEL_META = {
   import: {
     title: "1. 收集标签",
-    subtitle: "扫描当前 Chrome 标签页，或拖入书签文件合并去重",
+    subtitle: "选择扫描标签页、扫描书签，或将文件导入清单",
     wide: false
   },
   engine: {
@@ -866,6 +867,11 @@ function setWorkspaceMode(mode) {
       ? mode
       : "list";
   state.viewMode = next;
+  const inBookmarks = next === "bookmarks";
+  el.islandQuickScanBtn.textContent = inBookmarks ? "扫书签" : "扫标签页";
+  el.islandQuickScanBtn.title = inBookmarks ? "重新读取当前浏览器书签树" : "扫描全部窗口的标签页";
+  el.islandViewTriggerBtn.classList.toggle("hidden", inBookmarks);
+  renderStatsAndProgress();
   el.modeSortBtn?.classList.toggle("active", next === "sorting");
   el.modeListBtn?.classList.toggle("active", next === "list");
   el.modeChatBtn?.classList.toggle("active", next === "chat");
@@ -1530,9 +1536,7 @@ function getTabEffectivePath(tab, catMap = getCategoryMap()) {
 
 function tabMatchesSourceFilter(tab, sourceFilter = state.activeSourceFilter) {
   if (!sourceFilter || sourceFilter === "__all__") return true;
-  if (tab.sourceLabel === sourceFilter) return true;
-  if (Array.isArray(tab.sources) && tab.sources.includes(sourceFilter)) return true;
-  return false;
+  return tab.sourceLabel === sourceFilter;
 }
 
 function shouldIncludeSourcePrefix() {
@@ -1582,6 +1586,7 @@ async function saveSession() {
     showToast("保存工作台会话缓存失败（可能已超出存储配额）", "error");
   }
   roundsWorkspace?.syncFromApp();
+  return ok;
 }
 
 function scheduleSaveSettings() {
@@ -2158,9 +2163,7 @@ function renderStepFootersAndOutputPreview() {
   const uniqueCount = uniqueTabs.length;
   const sourceStats = getSourceStats(state.tabs);
   const engineReady = isEngineConfigured();
-  const liveDupCount = state.tabs.filter(
-    (t) => !t.isExternal && t.chromeTabId != null && t.isDuplicate && !t.pinned
-  ).length;
+  const liveDupCount = closableCopies(state.tabs).length;
   const liveClassifiedCount = state.tabs.filter(
     (t) => !t.isExternal && t.chromeTabId != null && Boolean(t.decision)
   ).length;
@@ -2231,11 +2234,11 @@ function renderStatsAndProgress() {
   const doneTotal = state.tabs.filter((t) => Boolean(t.decision)).length;
   const drift = rStats.categoriesChanged;
   const reverifyReviewCount = rStats.reviewOrStale.length;
-  const liveDupCount = state.tabs.filter((t) => !t.isExternal && t.chromeTabId != null && t.isDuplicate && !t.pinned).length;
+  const liveDupCount = closableCopies(state.tabs).length;
   const liveClassifiedCount = state.tabs.filter((t) => !t.isExternal && t.chromeTabId != null && Boolean(t.decision)).length;
   const sourceStats = getSourceStats(state.tabs);
 
-  el.statsStrip?.classList.toggle("hidden", total === 0);
+  el.statsStrip?.classList.toggle("hidden", total === 0 || state.viewMode === "bookmarks");
   el.statTotal.textContent = String(total);
   el.statUnique.textContent = String(uniqueCount);
   el.statDup.textContent = String(dupCount);
@@ -2344,6 +2347,10 @@ function renderStatsAndProgress() {
       el.islandQuickClassifyBtn.textContent = "暂停";
       el.islandQuickClassifyBtn.title = "暂停当前分类任务（进度自动保存）";
       el.islandQuickClassifyBtn.classList.add("running");
+    } else if (state.viewMode === "bookmarks") {
+      state.quickActionMode = "bookmarkFiles";
+      el.islandQuickClassifyBtn.textContent = "导入导出";
+      el.islandQuickClassifyBtn.title = "导入书签文件或导出当前书签库";
     } else if (!hasTabs) {
       state.quickActionMode = "classify";
       el.islandQuickClassifyBtn.textContent = "分类";
@@ -2466,7 +2473,7 @@ function renderCategoryNav() {
     __all__: visibleTabs.length,
     __review__: 0,
     __high_value__: 0,
-    __duplicates__: 0,
+    __duplicates__: duplicateGroups(visibleTabs, t => t.cleanUrl).reduce((n, group) => n + group.length, 0),
     __temp__: 0,
     __unclassified__: 0
   };
@@ -2479,7 +2486,7 @@ function renderCategoryNav() {
   }
 
   for (const t of visibleTabs) {
-    if (t.isDuplicate) counts.__duplicates__ += 1;
+
     const fc = resolveEffectiveCategoryKey(t.decision, catMap);
     if (fc === "__unclassified__") {
       counts.__unclassified__ += 1;
@@ -2704,9 +2711,9 @@ function renderCategoryNav() {
   el.categoryNav.replaceChildren(smartCol.col, catCol.col);
 }
 
-function getFilteredTabs() {
+function getFilteredTabs(filterKey = state.activeFilter) {
   const q = state.searchQuery.trim().toLowerCase();
-  const parsedFilter = parseActiveFilter(state.activeFilter);
+  const parsedFilter = parseActiveFilter(filterKey);
   const catMap = getCategoryMap();
 
   const list = state.tabs.filter((t) => {
@@ -2739,16 +2746,14 @@ function getFilteredTabs() {
     }
 
     if (q) {
-      const srcStr = Array.isArray(t.sources) ? t.sources.join(" ") : t.sourceLabel || "";
+      const srcStr = t.sourceLabel || "";
       const hay = `${t.title} ${t.domain} ${t.url} ${(t.manualTags || []).join(" ")} ${t.description || ""} ${t.decision?.reason || ""} ${srcStr} ${t.existingGroupTitle || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
-  if (state.activeFilter === "__duplicates__") {
-    list.sort((a, b) => a.cleanUrl.localeCompare(b.cleanUrl) || Number(a.isDuplicate) - Number(b.isDuplicate));
-  } else if (state.sortBy === "value_desc") {
+  if (state.sortBy === "value_desc") {
     list.sort((a, b) => (b.decision?.valueScore ?? -1) - (a.decision?.valueScore ?? -1));
   } else if (state.sortBy === "conf_asc") {
     list.sort(
@@ -2963,7 +2968,10 @@ function renderSplitControls() {
   }
 }
 
+let comparisonFilter = null;
+
 function resetListFilters(filter = "__all__") {
+  comparisonFilter = null;
   state.activeFilter = filter;
   state.activeSourceFilter = "__all__";
   state.searchQuery = el.searchInput.value = "";
@@ -3024,27 +3032,47 @@ async function editTabTags(tab) {
   dialog.showModal();
 }
 
-async function removeListEntries(tab, keepGroup = false) {
-  const group = state.tabs.filter(t => t.cleanUrl === tab.cleanUrl);
-  const remove = new Set(keepGroup ? group.filter(t => t !== tab) : [tab]);
-  if (!remove.size || state.isRunning) return;
-  const ok = await showConfirmDialog({
-    title: keepGroup ? "只保留这一条？" : "从清单删除？",
-    message: [tab.title, tab.url, keepGroup ? `合并手动标签，移除同组其余 ${remove.size} 条（含筛选外记录）。` : "",
-      "仅修改工作台清单，不会关闭网页或删除原始书签。重新扫描时，仍打开的网页会再次出现。"].filter(Boolean).join("\n"),
-    confirmLabel: keepGroup ? "保留此条" : "从清单删除",
-    danger: true
-  });
-  if (!ok) return;
-  if (keepGroup) tab.manualTags = [...new Set(group.flatMap(t => t.manualTags || []))];
-  state.tabs = state.tabs.filter(t => !remove.has(t));
+async function refreshTabCollection() {
   recomputeDuplicatesAndSources(state.tabs);
-  await saveSession();
+  const saved = await saveSession();
   renderStatsAndProgress();
   renderSourcesUi();
   renderCategoryNav();
   renderTabsList();
   syncSortingStage({ resetState: true });
+  return saved;
+}
+
+async function removeListEntries(tab, group = null) {
+  const remove = new Set(group ? group.filter(t => t !== tab) : [tab]);
+  if (!remove.size || state.isRunning) return;
+  const before = state.tabs;
+  const ok = await showConfirmDialog({
+    title: group ? "在当前组保留这一条？" : "从清单移除？",
+    message: [tab.title, tab.url, group ? `合并手动标签，移除当前筛选内同组的 ${remove.size} 条副本。` : "",
+      "只修改清单，浏览器标签页和原始书签不受影响。重扫时仍打开的页面会再次出现。"].filter(Boolean).join("\n"),
+    confirmLabel: group ? "保留此条" : "从清单移除",
+    danger: true
+  });
+  if (!ok || state.isRunning || state.tabs !== before) return;
+  const previousTags = tab.manualTags;
+  if (group) tab.manualTags = [...new Set(group.flatMap(t => t.manualTags || []))];
+  const mergedTags = tab.manualTags;
+  const after = before.filter(t => !remove.has(t));
+  state.tabs = after;
+  const saved = await refreshTabCollection();
+  showToast(`已从清单移除 ${remove.size} 条${saved ? "" : "，本地保存失败"}`, saved ? "info" : "warning", 8000, {
+    label: "撤销",
+    onUndo: async () => {
+      if (state.tabs !== after || state.isRunning) {
+        showToast("清单已变化，无法撤销此次移除", "warning");
+        return;
+      }
+      if (group && tab.manualTags === mergedTags) tab.manualTags = previousTags;
+      state.tabs = before;
+      if (await refreshTabCollection()) showToast("已恢复清单记录", "success");
+    }
+  });
 }
 
 function tabIcon(tab) {
@@ -3075,13 +3103,28 @@ function tabIcon(tab) {
 function renderTabsList() {
   const comparing = state.activeFilter === "__duplicates__";
   const toggle = document.getElementById("duplicateListBtn");
-  const copies = state.tabs.filter(t => t.isDuplicate).length;
-  toggle.textContent = comparing ? "返回全部" : `重复对比 · ${copies}`;
+  if (!comparing) comparisonFilter = null;
+  const matches = getFilteredTabs(comparisonFilter || state.activeFilter);
+  const groups = duplicateGroups(matches, t => t.cleanUrl);
+  if (comparing) {
+    groups.sort((a, b) => a[0].cleanUrl.localeCompare(b[0].cleanUrl));
+    for (const group of groups) group.sort((a, b) => Number(a.isDuplicate) - Number(b.isDuplicate));
+  }
+  const filtered = comparing ? groups.flat() : matches;
+  toggle.textContent = comparing ? "退出对比" : `重复对比 · ${groups.length} 组`;
+  toggle.disabled = !comparing && !groups.length;
   toggle.setAttribute("aria-pressed", String(comparing));
-  el.sortSelect.disabled = comparing;
-  document.getElementById("listCloseCopies").hidden = !comparing || el.closeDuplicatesBtn.disabled;
-  const filtered = getFilteredTabs();
-  el.currentFilterTitle.textContent = getFilterLabel(state.activeFilter);
+  el.sortSelect.classList.toggle("hidden", comparing);
+  const close = document.getElementById("listCloseCopies");
+  const candidates = comparing ? closableCopies(filtered) : [];
+  close.hidden = !candidates.length;
+  close.disabled = state.isRunning;
+  close.textContent = `关闭筛选内副本（${candidates.length}）`;
+  close.onclick = () => confirmCloseCopies(candidates, "当前筛选的所有页");
+  document.getElementById("clearListFilters").hidden = !state.searchQuery && (!comparisonFilter || comparisonFilter === "__all__") &&
+    state.activeSourceFilter === "__all__" && ["__all__", "__duplicates__"].includes(state.activeFilter);
+  el.currentFilterTitle.textContent = comparing && comparisonFilter && comparisonFilter !== "__all__"
+    ? getFilterLabel(comparisonFilter) + " · 重复" : getFilterLabel(state.activeFilter);
   el.currentFilterCount.textContent = String(filtered.length);
 
   renderSplitControls();
@@ -3202,7 +3245,12 @@ function renderTabsList() {
     engineBtn.dataset.emptyAction = "engine";
     engineBtn.textContent = engineConfigured ? "2. AI 已就绪" : "2. 配置 AI";
 
-    actions.append(scanBtn, importBtn, engineBtn);
+    const bookmarksBtn = document.createElement("button");
+    bookmarksBtn.type = "button";
+    bookmarksBtn.className = "btn btn-subtle";
+    bookmarksBtn.textContent = "扫描书签";
+    bookmarksBtn.onclick = () => document.getElementById("scanBookmarksBtn").click();
+    actions.append(scanBtn, bookmarksBtn, importBtn, engineBtn);
     card.append(title, lead, ol, actions);
     el.tabsList.replaceChildren(card);
     return;
@@ -3235,9 +3283,9 @@ function renderTabsList() {
     iconWrap.appendChild(svg);
 
     const emptyHeading = document.createElement("h2");
-    emptyHeading.textContent = "当前筛选下没有标签页";
+    emptyHeading.textContent = comparing ? "当前范围没有重复组" : "当前筛选下没有标签页";
     const p = document.createElement("p");
-    p.textContent = "切换顶部灵动岛分类视图、来源筛选或清空搜索关键词试试。";
+    p.textContent = comparing ? "仅显示当前范围内至少有两条记录的网址。可退出对比或清空筛选。" : "试试切换分类、来源或清空搜索。";
 
     empty.append(iconWrap, emptyHeading, p);
     if (hasActiveQuery) {
@@ -3256,16 +3304,25 @@ function renderTabsList() {
     return;
   }
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const pages = comparing ? comparisonPages(groups, PAGE_SIZE) : null;
+  const totalPages = pages?.length || Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   if (state.page > totalPages) state.page = totalPages;
   const start = (state.page - 1) * PAGE_SIZE;
-  const pageItems = filtered.slice(start, start + PAGE_SIZE);
+  const pageItems = pages ? pages[state.page - 1] : filtered.slice(start, start + PAGE_SIZE);
+  const byUrl = comparing && new Map(groups.map((items, i) => [items[0].cleanUrl, { items, number: i + 1 }]));
 
   const catMap = getCategoryMap();
   const multiSourceActive = getSourceStats(state.tabs).length > 1 || state.tabs.some((t) => t.isExternal);
   const frag = document.createDocumentFragment();
 
   for (const tab of pageItems) {
+    const group = comparing && byUrl.get(tab.cleanUrl);
+    if (group && tab === group.items[0]) {
+      const header = document.createElement("div");
+      header.className = "comparison-group";
+      header.textContent = `第 ${group.number} / ${groups.length} 组 · ${group.items.length} 条 · ${tab.domain}　保留此条只整理清单，不关闭网页`;
+      frag.appendChild(header);
+    }
     const row = document.createElement("div");
     const effectiveCat = resolveEffectiveCategoryKey(tab.decision, catMap);
     const isReview = effectiveCat === "__review__";
@@ -3334,10 +3391,10 @@ function renderTabsList() {
       }
     }
 
-    if (tab.isDuplicate || tab.duplicateCount > 1) {
+    if (group || tab.isDuplicate || tab.duplicateCount > 1) {
       const dupPill = document.createElement("span");
       dupPill.className = "mac-pill is-neutral";
-      dupPill.textContent = tab.isDuplicate ? "重复" : `×${tab.duplicateCount}`;
+      dupPill.textContent = group ? (tab.isDuplicate ? "副本" : "主记录") : tab.isDuplicate ? "重复" : `×${tab.duplicateCount}`;
       titleLine.appendChild(dupPill);
     }
 
@@ -3356,10 +3413,7 @@ function renderTabsList() {
       metaParts.push(tab.sourceLabel, tab.isExternal ? "导入" : `窗口 ${tab.windowIndex} · 第 ${tab.index + 1} 页`);
       if (tab.pinned) metaParts.push("已固定");
     } else if (multiSourceActive) {
-      const srcs = Array.isArray(tab.sources) && tab.sources.length > 0
-        ? tab.sources
-        : [tab.sourceLabel || "Chrome-当前"];
-      metaParts.push(srcs.join(" / "));
+      metaParts.push(tab.sourceLabel || "Chrome-当前");
     } else if (!tab.isExternal) {
       metaParts.push(`窗口 ${tab.windowIndex}${tab.discarded ? " · 休眠" : ""}`);
     }
@@ -3528,8 +3582,8 @@ function renderTabsList() {
       controls.appendChild(btn);
     };
     action(tab.manualTags?.length ? "编辑标签" : "+ 标签", () => editTabTags(tab));
-    if (comparing) action("保留此条", () => removeListEntries(tab, true));
-    action("删除", () => removeListEntries(tab), "tab-remove");
+    if (group) action("保留此条", () => removeListEntries(tab, group.items));
+    action("移出清单", () => removeListEntries(tab), "tab-remove");
     row.appendChild(main);
     row.appendChild(controls);
     frag.appendChild(row);
@@ -5797,16 +5851,33 @@ async function handleImportFiles(fileList) {
   }
 
   if (incomingAll.length > 0) {
-    const mergeRes = mergeTabCollections(state.tabs, incomingAll);
+    if (state.isRunning) {
+      showToast("请先暂停分类再导入文件", "warning");
+      return;
+    }
+    // 在副本上计算预览，取消时原会话的决策、来源与重复计数保持不变。
+    const before = state.tabs;
+    const mergeRes = mergeTabCollections(before.map(t => ({ ...t })), incomingAll);
+    const accepted = await showConfirmDialog({
+      title: "导入到标签页清单？",
+      message: [
+        `${loadedFiles} 份文件，共 ${mergeRes.addedTotal} 条。新增网址 ${mergeRes.newUniqueAdded} 个，保留副本 ${mergeRes.crossDuplicateCount} 条，跳过无效项 ${skipped} 条。`,
+        errors.length ? `以下文件解析失败：${errors.join("；")}` : "",
+        "导入后可在清单中对比副本。不会写入书签库或打开网页。"
+      ].filter(Boolean).join("\n"),
+      confirmLabel: "导入清单"
+    });
+    if (!accepted || state.isRunning || before !== state.tabs) return;
     state.tabs = mergeRes.tabs;
     resetListFilters();
-    await saveSession();
+    const saved = await saveSession();
     renderStatsAndProgress();
     renderSourcesUi();
     renderCategoryNav();
     renderTabsList();
-    if (state.viewMode === "bookmarks") setWorkspaceMode("sorting");
-    syncSortingStage({ resetState: true });
+    closeIsland();
+    setWorkspaceMode("list");
+    if (!saved) return;
 
     showToast(
       `📂 成功导入 ${loadedFiles} 份文件（共 ${mergeRes.addedTotal} 条：新增唯一 ${mergeRes.newUniqueAdded} 条，保留重复 ${mergeRes.crossDuplicateCount} 条，跳过无效项 ${skipped} 条）！`,
@@ -5815,8 +5886,8 @@ async function handleImportFiles(fileList) {
     );
   }
 
-  if (errors.length > 0) {
-    showToast(`部分文件解析失败：${errors.join("；")}`, "error", 7000);
+  if (!incomingAll.length && errors.length > 0) {
+    showToast(`文件解析失败：${errors.join("；")}`, "error", 7000);
   }
 }
 
@@ -6592,12 +6663,24 @@ async function sendArchitectMessage(rawText) {
 
 function bindEvents() {
   document.getElementById("duplicateListBtn").onclick = () => {
-    resetListFilters(state.activeFilter === "__duplicates__" ? "__all__" : "__duplicates__");
+    if (state.activeFilter === "__duplicates__") {
+      state.activeFilter = comparisonFilter || "__all__";
+      comparisonFilter = null;
+    } else {
+      comparisonFilter = state.activeFilter;
+      state.activeFilter = "__duplicates__";
+    }
+    state.page = 1;
+    el.tabsList.scrollTop = 0;
+    renderCategoryNav();
+    renderTabsList();
+  };
+  document.getElementById("clearListFilters").onclick = () => {
+    resetListFilters(state.activeFilter === "__duplicates__" ? "__duplicates__" : "__all__");
     renderSourcesUi();
     renderCategoryNav();
     renderTabsList();
   };
-  document.getElementById("listCloseCopies").onclick = () => el.closeDuplicatesBtn.click();
   window.addEventListener("pagehide", flushPendingSaves);
 
   // 灵动岛导航标签与展开/收起控制
@@ -6625,6 +6708,7 @@ function bindEvents() {
 
   const ISLAND_SHORTCUT_PANELS = ["import", "engine", "architect", "classify", "output", "views", "categories"];
   document.addEventListener("keydown", (e) => {
+    if (document.querySelector("dialog[open]")) return;
     const tag = e.target?.tagName;
     const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable;
 
@@ -6682,12 +6766,17 @@ function bindEvents() {
 
   // 灵动岛快捷分段按钮（智能流转：扫描 → 配 AI → 分类 / 继续 → 暂停 → 复核 → 保存）
   el.islandQuickScanBtn.addEventListener("click", () => {
-    el.scanBtn.click();
+    if (state.viewMode === "bookmarks") bookmarksWorkspace.scanBookmarks();
+    else el.scanBtn.click();
   });
 
   el.islandQuickClassifyBtn.addEventListener("click", () => {
     if (state.quickActionMode === "pause" || state.isRunning) {
       el.pauseClassifyBtn.click();
+      return;
+    }
+    if (state.quickActionMode === "bookmarkFiles") {
+      bookmarksWorkspace.openImportExportModal();
       return;
     }
     if (state.quickActionMode === "engine") {
@@ -7066,6 +7155,7 @@ function bindEvents() {
     openBookmarksWorkspace();
   };
   el.scanBtn.addEventListener("click", async () => {
+    if (state.isRunning) return;
     if (typeof chrome === "undefined" || !chrome?.tabs?.query) {
       openIslandPanel("import");
       showToast("当前为本地预览环境，请作为 Chrome 扩展加载以扫描窗口，或直接拖入书签文件导入", "info", 4800);
@@ -7085,6 +7175,10 @@ function bindEvents() {
       const scan = await scanAllChromeTabs({
         sourceLabel: state.currentSourceLabel || "Chrome-当前"
       });
+      if (!scan.totalScanned && previous.size) {
+        showToast("未扫描到可用网页，已保留原清单。可在保存面板手动清空。", "warning", 5000);
+        return;
+      }
       let reusedCount = 0;
       for (const t of scan.tabs) {
         const old = previous.get(t.chromeTabId);
@@ -7101,14 +7195,15 @@ function bindEvents() {
       state.windowCount = scan.windowCount;
       resetListFilters();
 
-      await saveSession();
+      const saved = await saveSession();
       renderStatsAndProgress();
       renderSourcesUi();
       renderCategoryNav();
       renderTabsList();
-      if (state.viewMode === "bookmarks") setWorkspaceMode("sorting");
+      if (state.viewMode !== "list" && state.viewMode !== "sorting") setWorkspaceMode("list");
       syncSortingStage({ resetState: true });
       closeIsland();
+      if (!saved) return;
 
       if (scan.totalScanned === 0 && scan.skippedInternalCount > 0) {
         showToast(
@@ -7744,42 +7839,37 @@ function bindEvents() {
     showToast("已清空当前会话记录", "info");
   });
 
-  el.closeDuplicatesBtn.addEventListener("click", async () => {
-    const dupCount = state.tabs.filter(
-      (t) => !t.isExternal && t.chromeTabId != null && t.isDuplicate && !t.pinned
-    ).length;
-    if (dupCount === 0) return;
-    const ok = await showConfirmDialog({
-      title: "关闭重复标签页",
-      message: `确认仅关闭当前浏览器中 ${dupCount} 个规范化网址相同的副本标签页吗？此操作包含筛选范围外的副本。每个网址都会保留至少 1 个存活主标签页，且不会关闭任何固定（Pinned）标签页或影响外部导入记录。`,
-      confirmLabel: "安全关闭重复项",
-      danger: true
-    });
-    if (!ok) {
-      return;
-    }
-    try {
-      const { closedCount, closedTabIds } = await closeDuplicateTabs(state.tabs);
-      const closedSet = new Set(closedTabIds);
-      state.tabs = state.tabs.filter(
-        (t) => !(!t.isExternal && t.chromeTabId != null && closedSet.has(t.chromeTabId))
-      );
-      recomputeDuplicatesAndSources(state.tabs);
-      await saveSession();
-      renderStatsAndProgress();
-      renderSourcesUi();
-      renderCategoryNav();
-      renderTabsList();
-      syncSortingStage({ resetState: true });
-      if (closedCount === 0) {
-        showToast("没有需要关闭的重复标签页（可能已被手动关闭、已固定或仅剩最后一个有效副本）", "warning", 5200);
-      } else {
-        showToast(`已安全关闭 ${closedCount} 个重复标签页，所有主页面均完好保留。`, "success");
-      }
-    } catch (err) {
-      showToast(`关闭重复标签页失败：${err.message}`, "error");
-    }
+  el.closeDuplicatesBtn.addEventListener("click", () => {
+    confirmCloseCopies(closableCopies(state.tabs), "全部来源（含筛选外记录）");
   });
+}
+
+async function confirmCloseCopies(candidates, scope) {
+  if (state.isRunning) return;
+  const dupCount = candidates.length;
+  if (dupCount === 0) return;
+  const ok = await showConfirmDialog({
+    title: "关闭重复标签页",
+    message: `范围：${scope}。将实际关闭最多 ${dupCount} 个浏览器标签页，保留固定页和每个网址的最后一页。此操作无法在清单中撤销。`,
+    confirmLabel: "安全关闭重复项",
+    danger: true
+  });
+  if (!ok || state.isRunning) return;
+  try {
+    const { closedCount, closedTabIds } = await closeDuplicateTabs(candidates);
+    const closedSet = new Set(closedTabIds);
+    state.tabs = state.tabs.filter(
+      (t) => !(!t.isExternal && t.chromeTabId != null && closedSet.has(t.chromeTabId))
+    );
+    if (!await refreshTabCollection()) return;
+    if (closedCount === 0) {
+      showToast("没有需要关闭的重复标签页（可能已被手动关闭、已固定或仅剩最后一个有效副本）", "warning", 5200);
+    } else {
+      showToast(`已安全关闭 ${closedCount} 个重复标签页，所有主页面均完好保留。`, "success");
+    }
+  } catch (err) {
+    showToast(`关闭重复标签页失败：${err.message}`, "error");
+  }
 }
 
 async function init() {

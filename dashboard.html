@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
   <meta name="description" content="webss — Chrome 标签页与多浏览器书签 AI 批量分类整理工作台" />
-  <title>webss</title>
+  <title>webss Beta · 标签页与书签</title>
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="bookmarks.css" />
 </head>
@@ -127,8 +127,8 @@
 
           <div id="importDropzone" class="import-dropzone">
             <div class="import-dropzone-text">
-              <strong>导入其他浏览器书签（.html / .json）</strong>
-              <span class="micro-hint">支持拖拽多份文件，自动跨来源规范化去重</span>
+              <strong>导入文件到清单（HTML / JSON）</strong>
+              <span class="micro-hint">支持拖入多个文件。要恢复书签库，请前往「书签 → 导入 / 导出」。</span>
             </div>
             <div class="btn-inline-group">
               <input type="file" id="importFileInput" class="hidden" multiple accept=".json,.html,.htm" />
@@ -559,6 +559,7 @@
     <div class="window-topbar" aria-label="状态栏">
       <div class="topbar-left">
         <h1 class="sr-only">webss 标签页整理工作台</h1>
+        <span class="beta-label" title="分支测试版">Beta</span>
         <button type="button" id="workspaceEngineBadge" class="engine-status-btn" title="第 2 步：连接或实测 AI 模型引擎">
           <span class="status-led" aria-hidden="true"></span>
           <span id="workspaceEngineLabel">gemini-decision-1</span>
@@ -639,6 +640,7 @@
               <option value="__all__">全部来源</option>
             </select>
             <button type="button" id="duplicateListBtn" class="btn btn-subtle btn-sm">重复对比</button>
+            <button type="button" id="clearListFilters" class="btn btn-ghost btn-sm" hidden>清空筛选</button>
             <button type="button" id="listCloseCopies" class="btn btn-ghost btn-sm" hidden>关闭全部可关闭副本</button>
             <select id="sortSelect" aria-label="排序方式">
               <option value="value_desc" selected>按价值降序</option>

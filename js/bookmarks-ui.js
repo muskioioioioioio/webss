@@ -624,6 +624,7 @@ export function createBookmarksWorkspace({
       sideScroll,
       scopeLeft,
       selectTop20Btn,
+      sortBtn,
       dragCue,
       contextStrip,
       contextText,
@@ -1273,19 +1274,20 @@ export function createBookmarksWorkspace({
     }
 
     if (ui.view === "duplicates" && list.length > 0) {
+      const groupCount = new Set(list.map(b => b.normalizedUrl)).size;
+      const scope = new Set(list.map(b => b.id));
       refs.contextStrip.classList.add("is-show");
       refs.contextText.textContent =
-        "按网址分组。选「保留此条」合并同组标签和备注，其他副本进入回收站。";
+        `当前范围共 ${groupCount} 组，${list.length - groupCount} 条副本。选「保留此条」可逐组处理。`;
       refs.contextActions.replaceChildren(
         elNode("button", {
           type: "button",
           className: "bm-btn is-primary bm-btn-compact",
-          text: "合并全部重复组",
-          disabled: Boolean(ui.search.trim()),
+          text: `合并当前 ${groupCount} 组`,
           onclick: async () => {
-            if (!await showConfirmDialog({ title: "合并全部重复组？", message: "每组自动保留一条，合并标签与备注（最多 240 字）。副本移入工作台回收站，不改动浏览器。", confirmLabel: "合并全部" })) return;
+            if (!await showConfirmDialog({ title: `合并当前 ${groupCount} 组？`, message: `每组自动保留一条，合并标签与备注（最多 240 字）。将 ${list.length - groupCount} 条副本移入工作台回收站。筛选外记录和浏览器书签不受影响。`, confirmLabel: "确认合并" })) return;
             const snap = cloneSnapshot();
-            const res = mergeAllDuplicates(store);
+            const res = mergeAllDuplicates(store, Date.now(), null, scope);
             if (res.movedToTrashCount === 0) return;
             refreshAfterMutation({ resetScroll: true });
             notify(
@@ -1306,10 +1308,10 @@ export function createBookmarksWorkspace({
         elNode("button", {
           type: "button",
           className: "bm-btn bm-btn-compact",
-          text: "全部还原",
+          text: `还原当前 ${list.length} 条`,
           onclick: () => {
             const snap = cloneSnapshot();
-            const restored = restoreBookmarksFromTrash(store);
+            const restored = restoreBookmarksFromTrash(store, list.map(b => b.id));
             if (restored.length === 0) return;
             refreshAfterMutation({ resetScroll: true });
             notify(`已还原 ${restored.length} 条书签`, "success", snap);
@@ -1437,10 +1439,14 @@ export function createBookmarksWorkspace({
       sort: ui.sort
     });
 
+    const visible = new Set(ui.filtered.map(b => b.id));
+    for (const id of ui.picked) if (!visible.has(id)) ui.picked.delete(id);
+    if (!visible.has(ui.lastPickedId)) ui.lastPickedId = null;
+    refs.sortBtn.disabled = ui.view === "duplicates" || ui.view === "trash";
     refs.searchClearBtn.classList.toggle("is-show", ui.search.length > 0);
     refs.groupOpenBtn.disabled = ui.filtered.length === 0 || ui.view === "trash";
     refs.selectTop20Btn.style.display = ui.view === "trash" ? "none" : "inline-flex";
-    syncSelectionControls();
+    syncDock();
 
     renderScopeBar();
     renderContextStrip(ui.filtered);
@@ -1485,14 +1491,14 @@ export function createBookmarksWorkspace({
         type: "button", className: "bm-op-btn is-on", text: "保留此条",
         onclick: async event => {
           event.stopPropagation();
-          const copies = store.bookmarks.filter(x => !x.deletedAt && x.normalizedUrl === b.normalizedUrl && x.id !== b.id);
+          const copies = ui.filtered.filter(x => x.normalizedUrl === b.normalizedUrl && x.id !== b.id);
           if (!copies.length || !await showConfirmDialog({
             title: `保留「${b.title}」？`,
-            message: `合并同网址的全部 ${copies.length} 条副本（含筛选外），保留标签及最多 240 字备注。副本移入工作台回收站。`,
+            message: `合并当前筛选内的 ${copies.length} 条同网址副本，保留标签及最多 240 字备注。副本移入工作台回收站。`,
             confirmLabel: "合并这组"
           })) return;
           const snap = cloneSnapshot();
-          mergeAllDuplicates(store, Date.now(), b.id);
+          mergeAllDuplicates(store, Date.now(), b.id, new Set([b.id, ...copies.map(x => x.id)]));
           for (const copy of copies) ui.picked.delete(copy.id);
           refreshAfterMutation();
           notify("已合并这组重复书签", "success", snap);
@@ -1788,7 +1794,7 @@ export function createBookmarksWorkspace({
         elNode(
           "div",
           { className: "bm-empty-state" },
-          elNode("h2", { className: "bm-empty-title", text: "这里暂时没有匹配的书签" }),
+          elNode("h2", { className: "bm-empty-title", text: ui.view === "duplicates" ? "当前范围没有重复组" : "这里暂时没有匹配的书签" }),
           elNode("p", {
             className: "bm-empty-desc",
             text:
@@ -2330,7 +2336,7 @@ export function createBookmarksWorkspace({
 
   function openImportExportModal() {
     let tab = "import";
-    let exportScope = "all";
+    let exportScope = ui.picked.size ? "selected" : "filtered";
 
     openModalSurface();
     refs.modalTitle.textContent = "导入与导出书签";
@@ -2340,28 +2346,30 @@ export function createBookmarksWorkspace({
       if (!file) return;
       try {
         const text = await file.text();
-        const snap = cloneSnapshot();
-        if (/\.json$/i.test(file.name) || text.trim().startsWith("{") || text.trim().startsWith("[")) {
-          const res = importBookmarksJson(store, text);
-          scheduleSave();
-          closeModal();
-          renderAll();
-          notify(
-            `已导入备份「${file.name}」：新增 ${res.addedBookmarks} 条、更新 ${res.updatedBookmarks} 条、跳过 ${res.skippedCount} 条、新增标签 ${res.addedTags} 个`,
-            "success",
-            snap
-          );
-        } else {
-          const res = importNetscapeHtmlIntoState(store, text, { folderNamesToTags });
-          scheduleSave();
-          closeModal();
-          renderAll();
-          notify(
-            `已导入书签文件「${file.name}」：新增 ${res.addedCount} 条、更新 ${res.updatedCount} 条、跳过 ${res.skippedCount} 条`,
-            "success",
-            snap
-          );
+        const next = cloneSnapshot();
+        const json = /\.json$/i.test(file.name) || /^[{\[]/.test(text.trimStart());
+        const res = json ? importBookmarksJson(next, text) : importNetscapeHtmlIntoState(next, text, { folderNamesToTags });
+        const added = res.addedBookmarks ?? res.addedCount;
+        const updated = res.updatedBookmarks ?? res.updatedCount;
+        const summary = `新增 ${added} 条，更新 ${updated} 条，跳过 ${res.skippedCount} 条`;
+        if (!added && !updated && !res.addedTags && !res.addedGroups && !res.createdTagsCount) {
+          notify(`没有可新增或更新的书签。已存在的记录不会重复导入。跳过 ${res.skippedCount} 条。`, "info");
+          return;
         }
+        if (!await showConfirmDialog({
+          title: "确认导入书签？",
+          message: `${file.name}\n${summary}。\n仅写入工作台书签库，保留原浏览器书签。`,
+          confirmLabel: "导入书签"
+        })) return;
+        const snap = store;
+        store = next;
+        closeModal();
+        Object.assign(ui, { view: "all", folderPath: "", selectedTags: [], search: "" });
+        refs.searchInput.value = "";
+        ui.picked.clear();
+        renderAll();
+        const saved = await flushSave();
+        notify(saved === false ? "本地保存失败，请导出备份" : `已导入「${file.name}」：${summary}`, saved === false ? "error" : "success", snap);
       } catch (err) {
         notify(err.message || "读取文件失败", "error");
       }
@@ -2509,10 +2517,12 @@ export function createBookmarksWorkspace({
           dropzone
         );
       } else {
-        const targetItems = () =>
-          exportScope === "filtered"
-            ? ui.filtered.filter((b) => !b.deletedAt)
-            : store.bookmarks.filter((b) => !b.deletedAt);
+        const scopes = {
+          all: store.bookmarks.filter(b => !b.deletedAt),
+          filtered: ui.filtered.filter(b => !b.deletedAt),
+          selected: ui.filtered.filter(b => !b.deletedAt && ui.picked.has(b.id))
+        };
+        const targetItems = () => scopes[exportScope];
 
         refs.modalBody.replaceChildren(
           tabSwitch,
@@ -2523,24 +2533,19 @@ export function createBookmarksWorkspace({
             elNode(
               "div",
               { className: "bm-seg-group" },
-              elNode("button", {
-                type: "button",
-                className: `bm-seg-btn ${exportScope === "all" ? "is-active" : ""}`,
-                text: "全部书签",
-                onclick: () => {
-                  exportScope = "all";
-                  draw();
-                }
-              }),
-              elNode("button", {
-                type: "button",
-                className: `bm-seg-btn ${exportScope === "filtered" ? "is-active" : ""}`,
-                text: "仅当前筛选",
-                onclick: () => {
-                  exportScope = "filtered";
-                  draw();
-                }
-              })
+              Object.entries({ selected: "已选", filtered: "当前筛选", all: "全部" }).map(([key, label]) =>
+                elNode("button", {
+                  type: "button",
+                  className: `bm-seg-btn ${exportScope === key ? "is-active" : ""}`,
+                  text: `${label} (${scopes[key].length})`,
+                  disabled: !scopes[key].length,
+                  "aria-pressed": String(exportScope === key),
+                  onclick: () => {
+                    exportScope = key;
+                    draw();
+                  }
+                })
+              )
             )
           ),
           elNode(
@@ -4106,6 +4111,7 @@ export function createBookmarksWorkspace({
     focusSearch,
     flushSave,
     markExternalSyncPending,
+    openImportExportModal,
     scanBookmarks: () => performChromeSync({ folderNamesToTags: false }),
     async getTagNames() {
       await ensureInitialLoad();
