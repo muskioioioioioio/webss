@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "webss — Chrome 标签页 AI 批量分类整理器",
-  "version": "2.9.0",
+  "version": "2.9.1",
   "description": "只读扫描全窗口标签页与多浏览器书签，去重后通过 AI 分类并一键保存为多级书签与标签组，内置书签标签化管理与无限级目录工作台。",
   "permissions": [
     "tabs",

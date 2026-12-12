@@ -11,7 +11,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Chrome-Manifest%20V3-4f8cff?style=flat-square" alt="Chrome Manifest V3" />
-  <img src="https://img.shields.io/badge/Version-2.9.0-22c55e?style=flat-square" alt="Version 2.9.0" />
+  <img src="https://img.shields.io/badge/Version-2.9.1-22c55e?style=flat-square" alt="Version 2.9.1" />
   <img src="https://img.shields.io/badge/Zero%20Build-Vanilla%20ESM-a855f7?style=flat-square" alt="Zero Build Vanilla ESM" />
   <img src="https://img.shields.io/badge/License-MIT-94a3b8?style=flat-square" alt="MIT License" />
 </p>
@@ -36,7 +36,7 @@
 
 ---
 
-## 扫描、对比与备份
+## v2.9.1 扫描、对比与备份
 
 - **扫描标签页**读取当前浏览器配置内已打开的窗口。**扫描书签**读取同一配置中的书签树，包含子文件夹。其他浏览器或其他用户配置的书签需导出为 HTML 或 JSON 再导入。
 - 扫描统计中的总数包含不支持的链接，书签库仅收录 HTTP 和 HTTPS。书签库还可能包含手动添加、历史同步和文件导入的记录。重扫按浏览器书签 ID 更新，回收站中的副本不会因重扫被还原。选择父文件夹可同时查看子目录内容。
@@ -106,7 +106,7 @@
 
 ---
 
-## 已实现功能清单（v2.9.0）
+## 已实现功能清单（v2.9.1）
 
 | 模块 | 核心实现能力 | 对应文件 |
 |---|---|---|
@@ -119,7 +119,7 @@
 | **全屏多会话 AI 对话工作台** | 独立全屏两栏聊天工作室（左侧多会话管理与删除 + 上下文卡片，右侧自适应 `field-sizing` 输入框、`停止` 生成控制、思考动效、错误行内重试及 Diff 预览撤回），严格使用对话模型与独立对话密钥。 | [`dashboard.html`](dashboard.html) [`js/taxonomy-architect.js`](js/taxonomy-architect.js) [`js/app.js`](js/app.js) |
 | **18 页打包决策、40K TPM 限流与 Key 诊断** | `gemini-decision-1` 与聊天批量统一按 18 页/批复用共享输入，内置 60s 滑动窗口限流（40K TPM / 120 RPM）、`429` 倒计时恢复、缺失补跑、安全拦截二分及 `401/403` 可读中文快速诊断。 | [`js/decisions-api.js`](js/decisions-api.js) [`js/rate-limiter.js`](js/rate-limiter.js) [`js/llm-providers.js`](js/llm-providers.js) |
 | **多级子目录拆分与安全回写** | 单类超过 50 条自动提示拆分（≥ 6 条可手动触发）；`resolveEffectiveCategoryKey` 防止旧目录 key 导出丢数据；支持多级 Chrome 书签树、Tab Groups、Netscape HTML / Markdown / JSON 导出及基于存活状态的安全关闭重复页。 | [`js/categories.js`](js/categories.js) [`js/organizer.js`](js/organizer.js) |
-| **本地 Codex CLI 只读桥接与打包** | 零依赖 Node.js 本地服务（仅监听 `127.0.0.1:18765`、空体 204、优雅停机）；提供发布打包脚本 `scripts/package.mjs`，一键运行全量单测并校验 MV3 清单、图标与 CSP 后输出纯净的 `dist/webss-v2.9.0.zip`。 | [`local-codex-bridge/`](local-codex-bridge/) [`scripts/package.mjs`](scripts/package.mjs) |
+| **本地 Codex CLI 只读桥接与打包** | 零依赖 Node.js 本地服务（仅监听 `127.0.0.1:18765`、空体 204、优雅停机）；提供发布打包脚本 `scripts/package.mjs`，一键运行全量单测并校验 MV3 清单、图标与 CSP 后输出纯净的 `dist/webss-v2.9.1.zip`。 | [`local-codex-bridge/`](local-codex-bridge/) [`scripts/package.mjs`](scripts/package.mjs) |
 
 ---
 
@@ -147,7 +147,7 @@
 方式 A — 构建纯净发布包后解压加载（推荐）：
 ```bash
 node scripts/package.mjs
-# 生成纯净安装包 dist/webss-v2.9.0.zip，解压后在 chrome://extensions/ 加载即可
+# 生成纯净安装包 dist/webss-v2.9.1.zip，解压后在 chrome://extensions/ 加载即可
 ```
 
 方式 B — 直接克隆仓库开发加载：
@@ -193,7 +193,7 @@ node scripts/package.mjs
 
 ```text
 webss/
-├── manifest.json                 # Chrome Extension Manifest V3 清单 (v2.9.0)
+├── manifest.json                 # Chrome Extension Manifest V3 清单 (v2.9.1)
 ├── background.js                 # 扩展后台脚本：点击图标打开/聚焦工作台标签页
 ├── dashboard.html                # 全屏工作台页面（可拖动灵动岛 + 分拣/清单/AI对话/逐轮分类/书签五视图 + 原生 <dialog>）
 ├── styles.css                    # 主工作台样式表（浅色/黑岛/深色三主题 + Bento 分拣 + AI 对话 + 逐轮分类 + 主从目录工作台）

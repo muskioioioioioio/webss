@@ -617,7 +617,7 @@ test("v2.7 production static integrity: zero dev junk, zero innerHTML clears, ze
   }
 
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
-  assert.equal(manifest.version, "2.9.0");
+  assert.equal(manifest.version, "2.9.1");
   assert.ok(Array.isArray(manifest.optional_host_permissions) && manifest.optional_host_permissions.length > 0);
   assert.ok(manifest.description.length <= 132);
   assert.ok(manifest.name.includes("webss"), "manifest.name must identify webss");
