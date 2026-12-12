@@ -122,15 +122,14 @@
 }
 
 .bm-btn.is-primary {
-  background: var(--mac-blue);
+  background: #0066D6;
   color: #FFFFFF;
   border-color: transparent;
   font-weight: 600;
 }
 
 .bm-btn.is-primary:hover {
-  filter: brightness(0.94);
-  background: var(--mac-blue);
+  background: #0055B8;
 }
 
 .bm-btn.is-active {
@@ -153,6 +152,18 @@
 
 .bm-btn.is-danger:hover {
   background: var(--mac-red);
+  color: #FFFFFF;
+  border-color: transparent;
+}
+
+[data-theme="dark"] .bm-btn.is-danger,
+[data-theme="dark"] .bm-op-btn.is-del {
+  color: #FF8078;
+}
+
+[data-theme="dark"] .bm-btn.is-danger:hover,
+[data-theme="dark"] .bm-op-btn.is-del:hover {
+  background: #C91D14;
   color: #FFFFFF;
   border-color: transparent;
 }
@@ -257,14 +268,25 @@
 }
 
 @media (max-width: 780px) {
-  .bm-hide-md {
-    display: none;
+  .bm-subbar {
+    height: auto;
+    min-height: 44px;
+    padding: 7px 12px;
+    flex-wrap: wrap;
+    row-gap: 6px;
   }
-}
-
-@media (max-width: 640px) {
-  .bm-hide-sm {
-    display: none;
+  .bm-subbar-left {
+    flex: 1 1 100%;
+  }
+  .bm-search-box {
+    max-width: none;
+  }
+  .bm-subbar-right {
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 }
 
@@ -601,7 +623,11 @@
   padding-bottom: 6px;
 }
 
-@media (max-width: 680px) {
+.bm-v-row.is-single {
+  grid-template-columns: 1fr;
+}
+
+@media (max-width: 820px) {
   .bm-v-row {
     grid-template-columns: 1fr;
   }
@@ -609,15 +635,15 @@
 
 .bm-card {
   position: relative;
-  height: 112px;
-  padding: 11px 13px;
+  height: 138px;
+  padding: 10px 13px;
   border-radius: var(--mac-radius-card);
   background: var(--mac-surface-card);
   border: 0.5px solid var(--mac-sep-soft);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px;
   cursor: pointer;
   overflow: hidden;
   transition: background-color 120ms ease, border-color 120ms ease;
@@ -645,12 +671,13 @@
   height: 24px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .bm-card-pills {
+  flex: 1;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -678,48 +705,44 @@
   color: var(--mac-label);
 }
 
-.bm-card-top-right {
-  position: relative;
+.bm-card-foot {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  flex-shrink: 0;
-  min-width: 140px;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
   height: 24px;
+  flex-shrink: 0;
 }
 
 .bm-card-domain {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--mac-font-sans);
   font-size: var(--mac-size-callout);
   line-height: var(--mac-lh-callout);
   color: var(--mac-label-2);
   white-space: nowrap;
-  transition: opacity 110ms ease;
-}
-
-.bm-card:hover .bm-card-domain,
-.bm-card:focus-within .bm-card-domain {
-  opacity: 0;
-  pointer-events: none;
+  opacity: 1;
 }
 
 .bm-card-ops {
-  position: absolute;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
+  position: static;
+  transform: none;
   display: flex;
   align-items: center;
-  gap: 3px;
-  opacity: 0;
-  pointer-events: none;
+  gap: 4px;
+  flex-shrink: 0;
+  opacity: 0.84;
+  pointer-events: auto;
   transition: opacity 110ms ease;
 }
 
 .bm-card:hover .bm-card-ops,
 .bm-card:focus-within .bm-card-ops {
   opacity: 1;
-  pointer-events: auto;
 }
 
 .bm-op-btn {
@@ -747,9 +770,13 @@
 }
 
 .bm-op-btn.is-on {
-  background: var(--mac-blue);
+  background: #0066D6;
   color: #FFFFFF;
   border-color: transparent;
+}
+
+.bm-op-btn.is-on:hover {
+  background: #0055B8;
 }
 
 .bm-op-btn.is-del {
@@ -773,6 +800,25 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+.bm-card-title-link,
+.bm-list-title-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.bm-card-title-link:hover,
+.bm-list-title-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.bm-card-title-link:focus-visible,
+.bm-list-title-link:focus-visible {
+  outline: 2px solid var(--mac-blue);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .bm-card-title mark,
@@ -801,7 +847,7 @@
 }
 
 .bm-list-row {
-  height: 54px;
+  height: 58px;
   padding: 0 12px;
   border-radius: var(--mac-radius-card);
   background: var(--mac-surface-card);
@@ -869,12 +915,16 @@
   opacity: 1;
 }
 
+@media (hover: none), (pointer: coarse), (max-width: 820px) {
+  .bm-card-ops,
+  .bm-list-ops {
+    opacity: 1;
+  }
+}
+
 @media (max-width: 720px) {
   .bm-list-note {
     display: none;
-  }
-  .bm-list-ops {
-    opacity: 1;
   }
 }
 
@@ -906,7 +956,7 @@
 
 .bm-inline-scroll {
   overflow-y: auto;
-  max-height: 66px;
+  max-height: 92px;
 }
 
 .bm-inline-scroll-row {
@@ -963,6 +1013,7 @@
   left: 50%;
   transform: translateX(-50%) translateY(18px);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   z-index: 25;
   height: 38px;
@@ -976,13 +1027,15 @@
   align-items: center;
   gap: 6px;
   white-space: nowrap;
-  transition: opacity 150ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 150ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 150ms;
 }
 
 .bm-staging-dock.is-open {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
   transform: translateX(-50%) translateY(0);
+  transition: opacity 150ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s;
 }
 
 .bm-dock-label {
@@ -1037,13 +1090,16 @@
   justify-content: center;
   padding: 14px;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 150ms ease;
+  transition: opacity 150ms ease, visibility 0s linear 150ms;
 }
 
 .bm-mask.is-open {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
+  transition: opacity 150ms ease, visibility 0s;
 }
 
 .bm-modal {
@@ -1404,6 +1460,10 @@
   user-select: none;
 }
 
+[data-theme="dark"] .bm-slide-knob {
+  color: #1D1D1F;
+}
+
 .bm-slide-hint {
   font-family: var(--mac-font-sans);
   font-size: var(--mac-size-callout);
@@ -1424,6 +1484,11 @@
 .bm-guard-cover {
   position: absolute;
   inset: 0;
+  width: 100%;
+  border: none;
+  text-align: left;
+  color: inherit;
+  font-family: inherit;
   z-index: 4;
   background: repeating-linear-gradient(
     -45deg,
@@ -1521,7 +1586,7 @@
   padding: 0 8px;
   border-radius: 999px;
   border: none;
-  background: var(--island-accent);
+  background: var(--island-primary-bg, #0066D6);
   color: #FFFFFF;
   font-family: var(--mac-font-sans);
   font-size: var(--mac-size-callout);

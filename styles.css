@@ -83,8 +83,8 @@
   --island-glider-bg: #FFFFFF;
   --island-glider-border: rgba(0, 0, 0, 0.06);
   --island-glider-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 0.5px 1px rgba(0, 0, 0, 0.06);
-  --island-primary-bg: #007AFF;
-  --island-primary-hover: #0066D6;
+  --island-primary-bg: #0066D6;
+  --island-primary-hover: #0055B8;
   --island-primary-ink: #FFFFFF;
   --island-ghost-bg: #F5F5F7;
   --island-ghost-hover: #EBEBF0;
@@ -146,8 +146,8 @@
   --island-glider-bg: #323238;
   --island-glider-border: rgba(255, 255, 255, 0.12);
   --island-glider-shadow: 0 2px 6px rgba(0, 0, 0, 0.34);
-  --island-primary-bg: #0A84FF;
-  --island-primary-hover: #2E96FF;
+  --island-primary-bg: #0066D6;
+  --island-primary-hover: #0055B8;
   --island-primary-ink: #FFFFFF;
   --island-ghost-bg: rgba(255, 255, 255, 0.09);
   --island-ghost-hover: rgba(255, 255, 255, 0.16);
@@ -271,8 +271,8 @@
   --island-glider-bg: #323238;
   --island-glider-border: rgba(255, 255, 255, 0.12);
   --island-glider-shadow: 0 2px 6px rgba(0, 0, 0, 0.34);
-  --island-primary-bg: #0A84FF;
-  --island-primary-hover: #2E96FF;
+  --island-primary-bg: #0066D6;
+  --island-primary-hover: #0055B8;
   --island-primary-ink: #FFFFFF;
   --island-ghost-bg: rgba(255, 255, 255, 0.08);
   --island-ghost-hover: rgba(255, 255, 255, 0.15);

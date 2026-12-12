@@ -29,6 +29,7 @@ import {
   importBookmarksJson,
   importClassifiedTabsIntoState,
   importNetscapeHtmlIntoState,
+  isSafeHttpUrl,
   mergeAllDuplicates,
   mergeTags,
   moveBookmarksToTrash,
@@ -204,6 +205,8 @@ export function createBookmarksWorkspace({
   let scrollRaf = 0;
   let holdRaf = 0;
   let activeOpenAbortController = null;
+  let activeModalOnCancel = null;
+  let lastModalTriggerEl = null;
 
   function notify(message, type = "info", undoSnapshot = null, undoLabel = "撤回") {
     if (typeof showToast !== "function") return;
@@ -269,8 +272,11 @@ export function createBookmarksWorkspace({
 
     const searchInput = elNode("input", {
       type: "text",
+      id: "bmSearchInput",
+      name: "bmSearch",
       className: "bm-search-input",
       placeholder: "搜索标题、网址、备注或标签",
+      "aria-label": "搜索书签标题、网址、备注或标签",
       autocomplete: "off",
       oninput: () => {
         clearTimeout(searchDebounceTimer);
@@ -295,8 +301,8 @@ export function createBookmarksWorkspace({
     });
 
     const searchLabel = elNode(
-      "label",
-      { className: "bm-search-box" },
+      "div",
+      { className: "bm-search-box", role: "search" },
       createSearchSvg(),
       searchInput,
       searchClearBtn
@@ -318,7 +324,7 @@ export function createBookmarksWorkspace({
 
     const groupOpenBtn = elNode("button", {
       type: "button",
-      className: "bm-btn bm-hide-sm",
+      className: "bm-btn",
       text: "安全打开整组",
       onclick: () => {
         const title = resolveCurrentScopeTitle();
@@ -331,11 +337,14 @@ export function createBookmarksWorkspace({
     const viewCardBtn = elNode("button", {
       type: "button",
       className: "bm-seg-btn is-active",
+      "aria-pressed": "true",
       text: "卡片",
       onclick: () => {
         ui.viewMode = "card";
         viewCardBtn.classList.add("is-active");
         viewListBtn.classList.remove("is-active");
+        viewCardBtn.setAttribute("aria-pressed", "true");
+        viewListBtn.setAttribute("aria-pressed", "false");
         refs.scrollArea.scrollTop = 0;
         renderItems();
       }
@@ -344,11 +353,14 @@ export function createBookmarksWorkspace({
     const viewListBtn = elNode("button", {
       type: "button",
       className: "bm-seg-btn",
+      "aria-pressed": "false",
       text: "列表",
       onclick: () => {
         ui.viewMode = "list";
         viewListBtn.classList.add("is-active");
         viewCardBtn.classList.remove("is-active");
+        viewListBtn.setAttribute("aria-pressed", "true");
+        viewCardBtn.setAttribute("aria-pressed", "false");
         refs.scrollArea.scrollTop = 0;
         renderItems();
       }
@@ -356,7 +368,7 @@ export function createBookmarksWorkspace({
 
     const viewSwitch = elNode(
       "div",
-      { className: "bm-seg-group bm-hide-md", role: "group", "aria-label": "展示样式" },
+      { className: "bm-seg-group", role: "group", "aria-label": "展示样式" },
       viewCardBtn,
       viewListBtn
     );
@@ -491,7 +503,7 @@ export function createBookmarksWorkspace({
 
     const stagingDock = elNode(
       "div",
-      { className: "bm-staging-dock" },
+      { className: "bm-staging-dock", "aria-hidden": "true" },
       elNode("span", { className: "bm-dock-label", text: "已挑出书签" }),
       elNode("button", {
         type: "button",
@@ -525,9 +537,10 @@ export function createBookmarksWorkspace({
         }
       })
     );
+    stagingDock.inert = true;
 
-    const modalTitle = elNode("h2", { className: "bm-modal-title" });
-    const modalSub = elNode("p", { className: "bm-modal-sub" });
+    const modalTitle = elNode("h2", { id: "bmModalTitle", className: "bm-modal-title" });
+    const modalSub = elNode("p", { id: "bmModalSub", className: "bm-modal-sub" });
     const modalBody = elNode("div", { className: "bm-modal-body" });
     const modalFoot = elNode("div", { className: "bm-modal-foot" });
     const modalCloseBtn = elNode("button", {
@@ -550,12 +563,16 @@ export function createBookmarksWorkspace({
         className: "bm-mask",
         role: "dialog",
         "aria-modal": "true",
+        "aria-labelledby": "bmModalTitle",
+        "aria-describedby": "bmModalSub",
+        "aria-hidden": "true",
         onclick: (e) => {
           if (e.target === mask) closeModal();
         }
       },
       modalBox
     );
+    mask.inert = true;
 
     container.replaceChildren(subbar, pinnedStrip, workspace, stagingDock, mask);
 
@@ -851,20 +868,32 @@ export function createBookmarksWorkspace({
         return;
       }
 
+      const openLink = e.target.closest("[data-open-bm]");
+      if (openLink) {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        await openBookmarkById(openLink.dataset.openBm);
+        return;
+      }
+
       if (e.target.closest("[data-stop]")) return;
 
       const card = e.target.closest("[data-bid]");
       if (card) {
-        const bm = store.bookmarks.find((x) => x.id === card.dataset.bid);
-        if (!bm || bm.deletedAt) return;
-        try {
-          await openSingleBookmark(bm.url);
-          notify(`已在后台单开：${bm.domain}`, "success");
-        } catch (err) {
-          notify(err.message || "打开失败", "error");
-        }
+        await openBookmarkById(card.dataset.bid);
       }
     });
+  }
+
+  async function openBookmarkById(bid) {
+    const bm = store.bookmarks.find((x) => x.id === bid);
+    if (!bm || bm.deletedAt) return;
+    try {
+      await openSingleBookmark(bm.url);
+      notify(`已在后台单开：${bm.domain}`, "success");
+    } catch (err) {
+      notify(err.message || "打开失败", "error");
+    }
   }
 
   function closeMobileSidebarIfOpen() {
@@ -1300,7 +1329,10 @@ export function createBookmarksWorkspace({
 
   function syncDock() {
     if (!refs) return;
-    refs.stagingDock.classList.toggle("is-open", ui.picked.size > 0);
+    const open = ui.picked.size > 0;
+    refs.stagingDock.classList.toggle("is-open", open);
+    refs.stagingDock.setAttribute("aria-hidden", open ? "false" : "true");
+    refs.stagingDock.inert = !open;
   }
 
   function createActionButtons(b) {
@@ -1447,7 +1479,16 @@ export function createBookmarksWorkspace({
       );
     }
 
-    const titleEl = elNode("div", { className: "bm-card-title", title: b.title });
+    const safeHref = isSafeHttpUrl(b.url) ? b.url : "#";
+    const titleEl =
+      ui.view !== "trash"
+        ? elNode("a", {
+            href: safeHref,
+            className: "bm-card-title bm-card-title-link",
+            dataset: { openBm: b.id, stop: "1" },
+            title: b.title
+          })
+        : elNode("div", { className: "bm-card-title", title: b.title });
     appendHighlightedText(titleEl, b.title, ui.search);
 
     const noteEl = elNode("div", { className: "bm-card-note", title: b.note || b.url });
@@ -1457,6 +1498,7 @@ export function createBookmarksWorkspace({
       noteEl.textContent = b.url;
     }
 
+    const domainText = `${b.pinned ? "已置顶 · " : ""}${b.domain}`;
     return elNode(
       "article",
       {
@@ -1467,23 +1509,24 @@ export function createBookmarksWorkspace({
       elNode(
         "div",
         { className: "bm-card-top" },
-        elNode("div", { className: "bm-card-pills", dataset: { stop: "1" } }, pills),
-        elNode(
-          "div",
-          { className: "bm-card-top-right" },
-          elNode("span", {
-            className: "bm-card-domain",
-            text: `${b.pinned ? "已置顶 · " : ""}${b.domain}`
-          }),
-          elNode(
-            "div",
-            { className: "bm-card-ops", dataset: { stop: "1" } },
-            createActionButtons(b)
-          )
-        )
+        elNode("div", { className: "bm-card-pills", dataset: { stop: "1" } }, pills)
       ),
       titleEl,
       noteEl,
+      elNode(
+        "div",
+        { className: "bm-card-foot" },
+        elNode("span", {
+          className: "bm-card-domain",
+          title: domainText,
+          text: domainText
+        }),
+        elNode(
+          "div",
+          { className: "bm-card-ops", dataset: { stop: "1" } },
+          createActionButtons(b)
+        )
+      ),
       ui.inlineTagId === b.id ? createInlineOverlay(b, false) : null
     );
   }
@@ -1498,7 +1541,16 @@ export function createBookmarksWorkspace({
       }
     }
 
-    const titleEl = elNode("div", { className: "bm-list-title", title: b.title });
+    const safeHref = isSafeHttpUrl(b.url) ? b.url : "#";
+    const titleEl =
+      ui.view !== "trash"
+        ? elNode("a", {
+            href: safeHref,
+            className: "bm-list-title bm-list-title-link",
+            dataset: { openBm: b.id, stop: "1" },
+            title: b.title
+          })
+        : elNode("div", { className: "bm-list-title", title: b.title });
     appendHighlightedText(titleEl, b.title, ui.search);
 
     return elNode(
@@ -1658,8 +1710,8 @@ export function createBookmarksWorkspace({
 
     const isList = ui.viewMode === "list";
     const width = refs.scrollArea.clientWidth || 760;
-    const cols = isList || width < 680 ? 1 : 2;
-    const rowHeight = isList ? 60 : 122;
+    const cols = isList || width < 820 ? 1 : 2;
+    const rowHeight = isList ? 64 : 148;
     const totalRows = Math.ceil(total / cols);
     refs.spacer.style.height = `${totalRows * rowHeight}px`;
 
@@ -1671,7 +1723,7 @@ export function createBookmarksWorkspace({
     const frag = document.createDocumentFragment();
     for (let r = startRow; r < endRow; r += 1) {
       const rowEl = elNode("div", {
-        className: `bm-v-row ${isList ? "is-list" : ""}`,
+        className: `bm-v-row ${isList ? "is-list" : ""} ${cols === 1 ? "is-single" : ""}`,
         style: { top: `${r * rowHeight}px` }
       });
       const idx1 = r * cols;
@@ -1716,19 +1768,23 @@ export function createBookmarksWorkspace({
       return;
     }
     const snap = cloneSnapshot();
-    const tree = await chrome.bookmarks.getTree();
-    const flat = flattenChromeBookmarkTree(tree);
-    const res = syncChromeBookmarksIntoState(store, flat, {
-      folderNamesToTags,
-      applyRules: true
-    });
-    scheduleSave();
-    renderAll();
-    notify(
-      `已只读同步 Chrome 书签：新增 ${res.addedCount} 条，已有标签与备注完整保留`,
-      "success",
-      snap
-    );
+    try {
+      const tree = await chrome.bookmarks.getTree();
+      const flat = flattenChromeBookmarkTree(tree);
+      const res = syncChromeBookmarksIntoState(store, flat, {
+        folderNamesToTags,
+        applyRules: true
+      });
+      scheduleSave();
+      renderAll();
+      notify(
+        `已只读同步 Chrome 书签：新增 ${res.addedCount} 条，已有标签与备注完整保留`,
+        "success",
+        snap
+      );
+    } catch (err) {
+      notify(`同步 Chrome 书签失败：${err?.message || "请检查扩展书签权限"}`, "error");
+    }
   }
 
   function performWebssBridgeImport() {
@@ -1752,14 +1808,44 @@ export function createBookmarksWorkspace({
     );
   }
 
-  function closeModal() {
+  function openModalSurface({ onCancel = null } = {}) {
+    if (!refs?.mask) return;
+    if (!refs.mask.classList.contains("is-open")) {
+      lastModalTriggerEl =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+    activeModalOnCancel = typeof onCancel === "function" ? onCancel : null;
+    refs.mask.classList.add("is-open");
+    refs.mask.setAttribute("aria-hidden", "false");
+    refs.mask.inert = false;
+  }
+
+  function closeModal({ force = false } = {}) {
     cancelAnimationFrame(holdRaf);
     holdRaf = 0;
     if (activeOpenAbortController) {
       activeOpenAbortController.abort();
       activeOpenAbortController = null;
     }
-    refs?.mask.classList.remove("is-open");
+    if (!force && typeof activeModalOnCancel === "function") {
+      const restore = activeModalOnCancel;
+      activeModalOnCancel = null;
+      restore();
+      return;
+    }
+    activeModalOnCancel = null;
+    if (refs?.mask) {
+      refs.mask.classList.remove("is-open");
+      refs.mask.setAttribute("aria-hidden", "true");
+      refs.mask.inert = true;
+    }
+    const triggerEl = lastModalTriggerEl;
+    lastModalTriggerEl = null;
+    if (triggerEl && triggerEl.isConnected && typeof triggerEl.focus === "function") {
+      setTimeout(() => {
+        if (triggerEl.isConnected) triggerEl.focus();
+      }, 0);
+    }
   }
 
   function openBookmarkModal(existing = null, draftOverride = null) {
@@ -1779,7 +1865,7 @@ export function createBookmarksWorkspace({
         : []
     };
 
-    refs.mask.classList.add("is-open");
+    openModalSurface();
     refs.modalTitle.textContent = isEdit ? "编辑书签" : "添加新书签";
     refs.modalSub.textContent = isEdit
       ? "修改标题、个人备注或彩色标签"
@@ -1789,6 +1875,7 @@ export function createBookmarksWorkspace({
     const urlInput = elNode("input", {
       type: "text",
       id: "bmFieldUrl",
+      name: "url",
       className: "bm-input",
       placeholder: "https://...",
       value: formState.url,
@@ -1799,6 +1886,7 @@ export function createBookmarksWorkspace({
     const titleInput = elNode("input", {
       type: "text",
       id: "bmFieldTitle",
+      name: "title",
       className: "bm-input",
       placeholder: "输入清晰好认的标题",
       value: formState.title,
@@ -1809,6 +1897,7 @@ export function createBookmarksWorkspace({
     const noteInput = elNode("input", {
       type: "text",
       id: "bmFieldNote",
+      name: "note",
       className: "bm-input",
       placeholder: "例如：每周报销入口 / 免费好用",
       value: formState.note,
@@ -1819,6 +1908,7 @@ export function createBookmarksWorkspace({
     const folderInput = elNode("input", {
       type: "text",
       id: "bmFieldFolder",
+      name: "folderPath",
       className: "bm-input",
       list: "bmFolderSuggestions",
       placeholder: "可选：输入或选择一个归类文件夹名称",
@@ -1925,10 +2015,17 @@ export function createBookmarksWorkspace({
             className: "bm-btn bm-btn-compact",
             text: "+ 新建标签",
             onclick: () => {
-              openTagEditorModal(null, null, (created) => {
-                if (created) formState.chosenTags.push(created.id);
-                openBookmarkModal(existing, formState);
-              });
+              openTagEditorModal(
+                null,
+                null,
+                (created) => {
+                  if (created && !formState.chosenTags.includes(created.id)) {
+                    formState.chosenTags.push(created.id);
+                  }
+                  openBookmarkModal(existing, formState);
+                },
+                () => openBookmarkModal(existing, formState)
+              );
             }
           })
         ),
@@ -1944,7 +2041,7 @@ export function createBookmarksWorkspace({
           className: "bm-btn is-danger",
           text: "移入回收站",
           onclick: () => {
-            closeModal();
+            closeModal({ force: true });
             performMoveToTrash([existing.id]);
           }
         })
@@ -1969,7 +2066,7 @@ export function createBookmarksWorkspace({
                 tags: formState.chosenTags
               });
               scheduleSave();
-              closeModal();
+              closeModal({ force: true });
               renderAll();
               notify("已保存书签修改", "success");
             } else {
@@ -1981,7 +2078,7 @@ export function createBookmarksWorkspace({
                 tagIds: formState.chosenTags
               });
               scheduleSave();
-              closeModal();
+              closeModal({ force: true });
               renderAll();
               notify(
                 res.duplicateExisting ? "已添加书签（提醒：库里已有相同网址）" : "已添加新书签",
@@ -2003,7 +2100,7 @@ export function createBookmarksWorkspace({
     let tab = "import";
     let exportScope = "all";
 
-    refs.mask.classList.add("is-open");
+    openModalSurface();
     refs.modalTitle.textContent = "导入与导出书签";
     refs.modalSub.textContent = "零破坏同步 Chrome 原有书签、导入其他浏览器，或完整备份带标签书签";
 
@@ -2063,10 +2160,18 @@ export function createBookmarksWorkspace({
       );
 
       if (tab === "import") {
-        const folderToTagChk = elNode("input", { type: "checkbox", checked: true });
+        const folderToTagChk = elNode("input", {
+          type: "checkbox",
+          id: "bmImportFolderToTag",
+          name: "folderToTag",
+          checked: true
+        });
         const fileInput = elNode("input", {
           type: "file",
+          id: "bmImportFileInput",
+          name: "importFile",
           className: "bm-hidden-file",
+          "aria-label": "选择要导入的书签文件",
           accept: ".html,.htm,.json",
           onchange: () => {
             const f = fileInput.files?.[0];
@@ -2142,7 +2247,7 @@ export function createBookmarksWorkspace({
             ),
             elNode(
               "label",
-              { className: "bm-checkbox-row" },
+              { className: "bm-checkbox-row", for: "bmImportFolderToTag" },
               folderToTagChk,
               elNode("span", { text: "将原有文件夹名字直接转为初始彩色标签" })
             )
@@ -2357,7 +2462,12 @@ export function createBookmarksWorkspace({
     );
   }
 
-  function openTagEditorModal(tagObj = null, defaultGroupId = null, onDoneCallback = null) {
+  function openTagEditorModal(
+    tagObj = null,
+    defaultGroupId = null,
+    onDoneCallback = null,
+    onCancelCallback = null
+  ) {
     const isEdit = Boolean(tagObj);
     const draft = {
       name: tagObj?.name || "",
@@ -2371,7 +2481,7 @@ export function createBookmarksWorkspace({
       newGroupName: ""
     };
 
-    refs.mask.classList.add("is-open");
+    openModalSurface({ onCancel: onCancelCallback });
     refs.modalTitle.textContent = isEdit ? "编辑标签" : "新建自定义标签";
     refs.modalSub.textContent = "自由设定标签名称、彩色药丸颜色和所属分组";
 
@@ -2391,6 +2501,7 @@ export function createBookmarksWorkspace({
     const nameInput = elNode("input", {
       type: "text",
       id: "bmTagNameInput",
+      name: "tagName",
       className: "bm-input",
       maxlength: "24",
       placeholder: "例如：高薪副业 / 装修参考",
@@ -2404,6 +2515,7 @@ export function createBookmarksWorkspace({
     const descInput = elNode("input", {
       type: "text",
       id: "bmTagDescInput",
+      name: "tagDesc",
       className: "bm-input",
       placeholder: "记录这类书签用来放什么",
       value: draft.desc,
@@ -2414,6 +2526,8 @@ export function createBookmarksWorkspace({
 
     const pinCheckbox = elNode("input", {
       type: "checkbox",
+      id: "bmTagPinCheckbox",
+      name: "tagPinned",
       checked: draft.pinned,
       onchange: () => {
         draft.pinned = pinCheckbox.checked;
@@ -2424,6 +2538,8 @@ export function createBookmarksWorkspace({
     const renderSwatches = () => {
       const colorInp = elNode("input", {
         type: "color",
+        id: "bmTagColorInput",
+        name: "tagColor",
         className: "bm-color-input",
         value: draft.color,
         oninput: () => {
@@ -2450,6 +2566,7 @@ export function createBookmarksWorkspace({
             dataset: { sw: preset.hex },
             style: { background: preset.hex },
             title: preset.name,
+            "aria-label": `颜色预设：${preset.name}`,
             onclick: () => {
               draft.color = preset.hex;
               refreshPreview();
@@ -2457,14 +2574,22 @@ export function createBookmarksWorkspace({
             }
           })
         ),
-        elNode("label", { className: "bm-color-picker-label" }, colorInp, elNode("span", { text: "自选颜色" }))
+        elNode(
+          "label",
+          { className: "bm-color-picker-label", for: "bmTagColorInput" },
+          colorInp,
+          elNode("span", { text: "自选颜色" })
+        )
       );
     };
     renderSwatches();
 
     const newGroupInput = elNode("input", {
       type: "text",
+      id: "bmNewGroupNameInput",
+      name: "newGroupName",
       className: "bm-input",
+      "aria-label": "新分组名称",
       style: { marginTop: "6px", display: draft.groupId === "__new__" ? "block" : "none" },
       placeholder: "输入新分组名称",
       value: draft.newGroupName,
@@ -2477,6 +2602,7 @@ export function createBookmarksWorkspace({
       "select",
       {
         id: "bmTagGroupSelect",
+        name: "tagGroupId",
         className: "bm-select",
         onchange: () => {
           draft.groupId = groupSelect.value;
@@ -2498,7 +2624,7 @@ export function createBookmarksWorkspace({
         previewPill
       ),
       elNode("div", {}, elNode("label", { className: "bm-field-label", for: "bmTagNameInput", text: "标签名称" }), nameInput),
-      elNode("div", {}, elNode("label", { className: "bm-field-label", text: "药丸颜色（可选预设或自由挑色）" }), swatchesRow),
+      elNode("div", {}, elNode("span", { className: "bm-field-label", text: "药丸颜色（可选预设或自由挑色）" }), swatchesRow),
       elNode(
         "div",
         {},
@@ -2509,7 +2635,7 @@ export function createBookmarksWorkspace({
       elNode("div", {}, elNode("label", { className: "bm-field-label", for: "bmTagDescInput", text: "说明备注（可选）" }), descInput),
       elNode(
         "label",
-        { className: "bm-checkbox-row is-primary-text" },
+        { className: "bm-checkbox-row is-primary-text", for: "bmTagPinCheckbox" },
         pinCheckbox,
         elNode("span", { text: "固定到常用标签（置顶显示，一点即筛）" })
       )
@@ -2555,8 +2681,9 @@ export function createBookmarksWorkspace({
               scheduleSave();
               renderSidebarAndPinned();
               applyFilter(false);
+              activeModalOnCancel = null;
               if (typeof onDoneCallback === "function") onDoneCallback(savedTag);
-              else closeModal();
+              else closeModal({ force: true });
             } catch (err) {
               notify(err.message || "保存标签失败", "error");
             }
@@ -2572,7 +2699,7 @@ export function createBookmarksWorkspace({
     let tagQuery = "";
     let mergeOpen = false;
 
-    refs.mask.classList.add("is-open");
+    openModalSurface();
     refs.modalTitle.textContent = "管理标签、分组与自动规则";
     refs.modalSub.textContent = "可自由新建、改名换色、合并标签或设置网站自动贴标规则";
 
@@ -2632,7 +2759,13 @@ export function createBookmarksWorkspace({
             type: "button",
             className: "bm-btn is-primary",
             text: "+ 新建标签",
-            onclick: () => openTagEditorModal(null, null, () => openTagManagerModal("tags"))
+            onclick: () =>
+              openTagEditorModal(
+                null,
+                null,
+                () => openTagManagerModal("tags"),
+                () => openTagManagerModal("tags")
+              )
           })
         );
       } else if (tab === "groups") {
@@ -2700,7 +2833,13 @@ export function createBookmarksWorkspace({
                     type: "button",
                     className: "bm-op-btn",
                     text: "编辑",
-                    onclick: () => openTagEditorModal(t, null, () => openTagManagerModal("tags"))
+                    onclick: () =>
+                      openTagEditorModal(
+                        t,
+                        null,
+                        () => openTagManagerModal("tags"),
+                        () => openTagManagerModal("tags")
+                      )
                   }),
                   elNode("button", {
                     type: "button",
@@ -2730,14 +2869,24 @@ export function createBookmarksWorkspace({
         if (mergeOpen && store.tags.length >= 2) {
           const srcSel = elNode(
             "select",
-            { className: "bm-select bm-flex-fill" },
+            {
+              id: "bmMergeSrcTag",
+              name: "mergeSrcTag",
+              className: "bm-select bm-flex-fill",
+              "aria-label": "待合并的源标签"
+            },
             store.tags.map((t, idx) =>
               elNode("option", { value: t.id, selected: idx === 0, text: t.name })
             )
           );
           const dstSel = elNode(
             "select",
-            { className: "bm-select bm-flex-fill" },
+            {
+              id: "bmMergeDstTag",
+              name: "mergeDstTag",
+              className: "bm-select bm-flex-fill",
+              "aria-label": "合并目标标签"
+            },
             store.tags.map((t, idx) =>
               elNode("option", { value: t.id, selected: idx === 1, text: t.name })
             )
@@ -2782,8 +2931,11 @@ export function createBookmarksWorkspace({
 
         const searchInp = elNode("input", {
           type: "text",
+          id: "bmTagManagerSearch",
+          name: "tagSearch",
           className: "bm-input",
           placeholder: "查找标签名称…",
+          "aria-label": "查找标签名称",
           value: tagQuery,
           oninput: () => {
             tagQuery = searchInp.value;
@@ -2798,13 +2950,17 @@ export function createBookmarksWorkspace({
         const rows = store.tagGroups.map((g, idx) => {
           const inp = elNode("input", {
             type: "text",
+            id: `bmGroupEdit_${g.id}`,
+            name: `groupName_${idx}`,
             className: "bm-input bm-input-compact bm-flex-fill",
+            "aria-label": `分组名称：${g.name}`,
             dataset: { grpEdit: g.id },
             value: g.name,
             onchange: () => {
               const val = inp.value.trim();
               if (val) {
                 renameTagGroup(store, g.id, val);
+                inp.setAttribute("aria-label", `分组名称：${val}`);
                 scheduleSave();
                 renderSidebarAndPinned();
               } else {
@@ -2874,12 +3030,21 @@ export function createBookmarksWorkspace({
       } else {
         const kwInput = elNode("input", {
           type: "text",
+          id: "bmRuleKeywordInput",
+          name: "ruleKeyword",
           className: "bm-input bm-flex-fill",
-          placeholder: "网址或关键词（如 feishu.cn）"
+          placeholder: "网址或关键词（如 feishu.cn）",
+          "aria-label": "网址或关键词"
         });
         const tagSelect = elNode(
           "select",
-          { className: "bm-select", style: { width: "136px" } },
+          {
+            id: "bmRuleTagSelect",
+            name: "ruleTagId",
+            className: "bm-select",
+            "aria-label": "自动贴入的标签",
+            style: { width: "136px" }
+          },
           store.tags.length > 0
             ? store.tags.map((t) => elNode("option", { value: t.id, text: t.name }))
             : elNode("option", { value: "", text: "请先新建标签" })
@@ -3002,7 +3167,7 @@ export function createBookmarksWorkspace({
     const snap = cloneSnapshot();
     let changed = false;
 
-    refs.mask.classList.add("is-open");
+    openModalSurface();
     refs.modalTitle.textContent = "为所选书签批量贴标签";
     refs.modalSub.textContent = "点选彩色标签即可加上或取消，也可把卡片直接拖到左侧标签上";
 
@@ -3017,7 +3182,13 @@ export function createBookmarksWorkspace({
               type: "button",
               className: "bm-btn is-primary",
               text: "+ 新建标签",
-              onclick: () => openTagEditorModal(null, null, () => openBatchTagModal())
+              onclick: () =>
+                openTagEditorModal(
+                  null,
+                  null,
+                  () => openBatchTagModal(),
+                  () => openBatchTagModal()
+                )
             })
           )
         );
@@ -3065,7 +3236,9 @@ export function createBookmarksWorkspace({
   }
 
   function openPerfSettingsModal(returnToVaultArgs = null) {
-    refs.mask.classList.add("is-open");
+    openModalSurface({
+      onCancel: Array.isArray(returnToVaultArgs) ? () => openSafetyVault(...returnToVaultArgs) : null
+    });
     refs.modalTitle.textContent = "零损耗与批量打开保护设置";
     refs.modalSub.textContent = "不预加载任何网页，不在后台测死链，切走或关页即零内存负担";
 
@@ -3113,10 +3286,7 @@ export function createBookmarksWorkspace({
         type: "button",
         className: "bm-btn is-primary",
         text: returnToVaultArgs ? "返回" : "知道了",
-        onclick: () => {
-          if (returnToVaultArgs) openSafetyVault(...returnToVaultArgs);
-          else closeModal();
-        }
+        onclick: () => closeModal()
       })
     );
   }
@@ -3149,7 +3319,7 @@ export function createBookmarksWorkspace({
         type: "button",
         className: "bm-btn",
         text: "收起并取消剩余",
-        onclick: () => closeModal()
+        onclick: () => closeModal({ force: true })
       })
     );
 
@@ -3176,7 +3346,7 @@ export function createBookmarksWorkspace({
       scheduleSave();
     }
 
-    refs.mask.classList.remove("is-open");
+    closeModal({ force: true });
 
     if (res.aborted) {
       notify(`已中断，已安全打开前 ${res.openedCount} 个网页`, "info");
@@ -3193,12 +3363,17 @@ export function createBookmarksWorkspace({
     if (total === 0) return;
 
     const tier = classifyOpenTier(total);
-    refs.mask.classList.add("is-open");
+    openModalSurface();
 
-    const collapseCheckbox = elNode("input", { type: "checkbox", checked: true });
+    const collapseCheckbox = elNode("input", {
+      type: "checkbox",
+      id: "bmVaultCollapseGroup",
+      name: "collapseGroup",
+      checked: true
+    });
     const collapseOption = elNode(
       "label",
-      { className: "bm-checkbox-row" },
+      { className: "bm-checkbox-row", for: "bmVaultCollapseGroup" },
       collapseCheckbox,
       elNode("span", { text: "自动折叠为彩色标签组，后台逐个打开" })
     );
@@ -3226,8 +3401,11 @@ export function createBookmarksWorkspace({
         "div",
         { className: "bm-check-list" },
         items.map((b, idx) => {
+          const itemInputId = `bmVaultItem_${b.id}`;
           const chk = elNode("input", {
             type: "checkbox",
+            id: itemInputId,
+            name: "vaultItems",
             checked: true,
             onchange: () => {
               if (chk.checked) checkedSet.add(b.id);
@@ -3238,7 +3416,7 @@ export function createBookmarksWorkspace({
           });
           return elNode(
             "label",
-            { className: "bm-check-item" },
+            { className: "bm-check-item", for: itemInputId },
             elNode(
               "span",
               { className: "bm-check-item-left" },
@@ -3403,8 +3581,11 @@ export function createBookmarksWorkspace({
       "div",
       { className: "bm-check-list" },
       batch.slice.map((b, i) => {
+        const itemInputId = `bmVaultItem_${b.id}`;
         const chk = elNode("input", {
           type: "checkbox",
+          id: itemInputId,
+          name: "vaultItems",
           checked: true,
           onchange: () => {
             if (chk.checked) checkedBatchIds.add(b.id);
@@ -3415,7 +3596,7 @@ export function createBookmarksWorkspace({
         });
         return elNode(
           "label",
-          { className: "bm-check-item" },
+          { className: "bm-check-item", for: itemInputId },
           elNode(
             "span",
             { className: "bm-check-item-left" },
@@ -3428,10 +3609,16 @@ export function createBookmarksWorkspace({
     );
 
     const guardCover = elNode(
-      "div",
+      "button",
       {
+        type: "button",
         className: "bm-guard-cover",
-        onclick: () => guardCover.classList.add("is-lifted")
+        onclick: () => {
+          guardCover.classList.add("is-lifted");
+          guardCover.disabled = true;
+          guardCover.setAttribute("aria-hidden", "true");
+          holdBtn.focus();
+        }
       },
       elNode("span", {
         style: { fontSize: "12px", fontWeight: "600" },
@@ -3631,7 +3818,7 @@ export function createBookmarksWorkspace({
   function unmount() {
     if (!mounted) return;
     mounted = false;
-    closeModal();
+    closeModal({ force: true });
     clearTimeout(searchDebounceTimer);
     searchDebounceTimer = null;
     if (scrollRaf) {
@@ -3652,7 +3839,7 @@ export function createBookmarksWorkspace({
       refs.sideScroll.replaceChildren();
       refs.pinnedStrip.replaceChildren();
       refs.scopeLeft.replaceChildren();
-      refs.stagingDock.classList.remove("is-open");
+      syncDock();
     }
   }
 

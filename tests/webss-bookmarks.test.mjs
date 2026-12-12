@@ -329,6 +329,168 @@ test("bookmarks-store: query filtering, AND/OR tags, search, auto-rules, recycle
   assert.ok(writeRes.createdBookmarks >= 10);
 });
 
+test("bookmarks-store: auto-rule boundary precision, domain matching & fallback tag precision", () => {
+  const store = Store.createEmptyBookmarksState();
+  const aiTag = Store.createTag(store, { name: "AI", color: "#AF52DE" });
+  const feishuTag = Store.createTag(store, { name: "飞书文档", color: "#007AFF" });
+  Store.addAutoRule(store, { match: "ai", tagId: aiTag.id });
+  Store.addAutoRule(store, { match: "feishu.cn", tagId: feishuTag.id });
+
+  const gmail = Store.addBookmark(store, {
+    url: "https://mail.google.com/inbox",
+    title: "Gmail 收件箱"
+  }).bookmark;
+  assert.deepEqual(gmail.tags, [], "rule 'ai' must not false-match 'mail' / 'Gmail'");
+
+  const claude = Store.addBookmark(store, {
+    url: "https://claude.ai/chat",
+    title: "Claude"
+  }).bookmark;
+  assert.ok(claude.tags.includes(aiTag.id));
+
+  const cnTitle = Store.addBookmark(store, {
+    url: "https://example.com/post/1",
+    title: "深度AI评测"
+  }).bookmark;
+  assert.ok(cnTitle.tags.includes(aiTag.id));
+
+  const cnSpaceTitle = Store.addBookmark(store, {
+    url: "https://example.com/post/2",
+    title: "AI 工具"
+  }).bookmark;
+  assert.ok(cnSpaceTitle.tags.includes(aiTag.id));
+
+  const folderAi = Store.addBookmark(store, {
+    url: "https://example.org/doc",
+    title: "收藏文章",
+    folderPath: "AI 资料"
+  }).bookmark;
+  assert.ok(folderAi.tags.includes(aiTag.id));
+
+  const feishuDocs = Store.addBookmark(store, {
+    url: "https://docs.feishu.cn/wiki/abc",
+    title: "项目周报"
+  }).bookmark;
+  assert.ok(feishuDocs.tags.includes(feishuTag.id));
+
+  const fakeFeishu = Store.addBookmark(store, {
+    url: "https://notfeishu.cn/page",
+    title: "无关网站"
+  }).bookmark;
+  assert.deepEqual(fakeFeishu.tags, []);
+
+  // autoTagUntaggedBookmarks must also avoid substring false match for 2-char tag "AI"
+  const store2 = Store.createEmptyBookmarksState();
+  Store.createTag(store2, { name: "AI", color: "#007AFF" });
+  const gmail2 = Store.addBookmark(store2, {
+    url: "https://mail.google.com/mail/u/0/",
+    title: "Gmail"
+  }).bookmark;
+  const res = Store.autoTagUntaggedBookmarks(store2);
+  assert.equal(res.taggedCount, 0);
+  assert.deepEqual(gmail2.tags, []);
+});
+
+test("bookmarks-store: WCAG AA contrast (>= 4.5:1) for all preset tag colors across all 4 modes", () => {
+  function parseColor(cssColor) {
+    if (cssColor.startsWith("#")) return Store.hexToRgb(cssColor);
+    const m = cssColor.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+    assert.ok(m, `Unrecognized color format: ${cssColor}`);
+    return {
+      r: Number(m[1]),
+      g: Number(m[2]),
+      b: Number(m[3]),
+      a: m[4] !== undefined ? Number(m[4]) : 1
+    };
+  }
+  function blendOver(fg, bg) {
+    const a = fg.a ?? 1;
+    return {
+      r: Math.round(fg.r * a + bg.r * (1 - a)),
+      g: Math.round(fg.g * a + bg.g * (1 - a)),
+      b: Math.round(fg.b * a + bg.b * (1 - a))
+    };
+  }
+
+  for (const hex of Store.PRESET_TAG_COLORS) {
+    const lightUnsel = Store.computeTagPillColors(hex, { selected: false, isDark: false });
+    const luFg = parseColor(lightUnsel.color);
+    const luBgRaw = parseColor(lightUnsel.background);
+    assert.ok(Store.contrastRatio(luFg, blendOver(luBgRaw, { r: 238, g: 238, b: 242 })) >= 4.5);
+    assert.ok(Store.contrastRatio(luFg, blendOver(luBgRaw, { r: 255, g: 255, b: 255 })) >= 4.5);
+
+    const lightSel = Store.computeTagPillColors(hex, { selected: true, isDark: false });
+    assert.ok(Store.contrastRatio(parseColor(lightSel.color), parseColor(lightSel.background)) >= 4.5);
+
+    const darkUnsel = Store.computeTagPillColors(hex, { selected: false, isDark: true });
+    const duFg = parseColor(darkUnsel.color);
+    const duBgRaw = parseColor(darkUnsel.background);
+    assert.ok(Store.contrastRatio(duFg, blendOver(duBgRaw, { r: 50, g: 50, b: 56 })) >= 4.5);
+    assert.ok(Store.contrastRatio(duFg, blendOver(duBgRaw, { r: 44, g: 44, b: 48 })) >= 4.5);
+
+    const darkSel = Store.computeTagPillColors(hex, { selected: true, isDark: true });
+    assert.ok(Store.contrastRatio(parseColor(darkSel.color), parseColor(darkSel.background)) >= 4.5);
+  }
+});
+
+test("bookmarks-store: category fallback, webss session JSON import & safe Markdown escaping", () => {
+  // Missing category falls back to "其他参考" instead of dropping tag
+  const store1 = Store.createEmptyBookmarksState();
+  const bridge = Store.importClassifiedTabsIntoState(
+    store1,
+    [
+      {
+        title: "Unknown Cat Page",
+        url: "https://example.org/unknown-cat",
+        decision: { finalCategory: "removed_cat_key", valueLevel: 2 }
+      }
+    ],
+    []
+  );
+  assert.equal(bridge.addedCount, 1);
+  assert.ok(Store.getTagByNameInsensitive(store1, "其他参考"));
+
+  // importBookmarksJson with webss session export { version, categories, tabs }
+  const store2 = Store.createEmptyBookmarksState();
+  const sessionJson = JSON.stringify({
+    version: "2.8.2",
+    categories: [
+      { key: "dev", label: "开发工程", color: "blue", children: [{ key: "perf", label: "性能优化" }] }
+    ],
+    tabs: [
+      {
+        title: "Web Vitals [Guide]\nPart (1)",
+        url: "https://web.dev/articles/vitals?utm_source=s",
+        cleanUrl: "https://web.dev/articles/vitals",
+        decision: { finalCategory: "dev", finalSubcategory: "perf", valueLevel: 3, reason: "核心性能\n指标" }
+      },
+      {
+        title: "Dup Web Vitals",
+        url: "https://web.dev/articles/vitals",
+        isDuplicate: true
+      }
+    ]
+  });
+  const imp = Store.importBookmarksJson(store2, sessionJson, 1_800_000_000_000);
+  assert.equal(imp.addedBookmarks, 1);
+  assert.equal(imp.addedTags, 2);
+  assert.equal(store2.bookmarks.length, 1);
+  assert.equal(store2.bookmarks[0].pinned, true);
+  assert.ok(store2.bookmarks[0].note.includes("核心性能"));
+  assert.ok(Store.getTagByNameInsensitive(store2, "开发工程"));
+  assert.ok(Store.getTagByNameInsensitive(store2, "性能优化"));
+
+  // Safe Markdown escaping for titles with [] / newlines and URLs with ()
+  const store3 = Store.createEmptyBookmarksState();
+  Store.addBookmark(store3, {
+    url: "https://en.wikipedia.org/wiki/Cache_(computing)",
+    title: "Cache [Info]\nLine2",
+    note: "Note\nLine2"
+  });
+  const md = Store.exportBookmarksMarkdown(store3);
+  assert.ok(md.includes("- [Cache \\[Info\\] Line2](https://en.wikipedia.org/wiki/Cache_%28computing%29) — Note Line2"));
+});
+
 test("static & zero-intrusion integrity: bookmarks modules avoid innerHTML, banned patterns, and integrate cleanly", () => {
   const files = [
     "bookmarks.css",
@@ -346,8 +508,12 @@ test("static & zero-intrusion integrity: bookmarks modules avoid innerHTML, bann
   const html = fs.readFileSync(path.join(ROOT, "dashboard.html"), "utf8");
   assert.ok(html.includes('href="bookmarks.css"'));
   assert.ok(html.includes('id="islandTabBookmarks"'));
+  assert.ok(html.includes('id="modeBookmarksBtn"'));
   assert.ok(html.includes('id="bookmarksToolbarTitle"'));
   assert.ok(html.includes('id="bookmarksSection"'));
+
+  const uiJs = fs.readFileSync(path.join(ROOT, "js/bookmarks-ui.js"), "utf8");
+  assert.ok(uiJs.includes("aria-labelledby"));
 
   const css = fs.readFileSync(path.join(ROOT, "bookmarks.css"), "utf8");
   assert.ok(css.includes(".results-pane.is-bookmarks-mode"));

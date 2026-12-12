@@ -123,38 +123,107 @@ export function hexToRgb(hex) {
   };
 }
 
+function relativeLuminance(r, g, b) {
+  const toLinear = (c) => {
+    const s = c / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+
+export function contrastRatio(rgb1, rgb2) {
+  const l1 = relativeLuminance(rgb1.r, rgb1.g, rgb1.b);
+  const l2 = relativeLuminance(rgb2.r, rgb2.g, rgb2.b);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function blendRgbOver(fg, alpha, bg) {
+  return {
+    r: Math.round(fg.r * alpha + bg.r * (1 - alpha)),
+    g: Math.round(fg.g * alpha + bg.g * (1 - alpha)),
+    b: Math.round(fg.b * alpha + bg.b * (1 - alpha))
+  };
+}
+
 export function computeTagPillColors(hex, { selected = false, isDark = false } = {}) {
   const cleanHex = sanitizeHexColor(hex);
-  const { r, g, b } = hexToRgb(cleanHex);
-  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  const rgb = hexToRgb(cleanHex);
+  const { r, g, b } = rgb;
 
   if (selected) {
+    const white = { r: 255, g: 255, b: 255 };
+    const ink = { r: 29, g: 29, b: 31 };
+    if (contrastRatio(white, rgb) >= 4.5) {
+      return {
+        background: cleanHex,
+        color: "#FFFFFF",
+        borderColor: cleanHex,
+        fontWeight: "600"
+      };
+    }
+    if (contrastRatio(ink, rgb) >= 4.5) {
+      return {
+        background: cleanHex,
+        color: "#1D1D1F",
+        borderColor: cleanHex,
+        fontWeight: "600"
+      };
+    }
+    let bgRgb = rgb;
+    for (let scale = 0.95; scale >= 0.35; scale -= 0.02) {
+      const cand = {
+        r: Math.round(r * scale),
+        g: Math.round(g * scale),
+        b: Math.round(b * scale)
+      };
+      bgRgb = cand;
+      if (contrastRatio(white, cand) >= 4.6) break;
+    }
+    const bgStr = `rgb(${bgRgb.r}, ${bgRgb.g}, ${bgRgb.b})`;
     return {
-      background: cleanHex,
-      color: lum > 0.72 ? "#1D1D1F" : "#FFFFFF",
-      borderColor: cleanHex,
+      background: bgStr,
+      color: "#FFFFFF",
+      borderColor: bgStr,
       fontWeight: "600"
     };
   }
 
   if (isDark) {
-    const lr = Math.min(255, Math.round(r + (255 - r) * 0.45));
-    const lg = Math.min(255, Math.round(g + (255 - g) * 0.45));
-    const lb = Math.min(255, Math.round(b + (255 - b) * 0.45));
+    const effHover = blendRgbOver(rgb, 0.22, { r: 50, g: 50, b: 56 });
+    const effCard = blendRgbOver(rgb, 0.22, { r: 44, g: 44, b: 48 });
+    let textRgb = { r: 245, g: 245, b: 247 };
+    for (let mix = 0.45; mix <= 0.941; mix += 0.03) {
+      const cand = {
+        r: Math.min(255, Math.round(r + (255 - r) * mix)),
+        g: Math.min(255, Math.round(g + (255 - g) * mix)),
+        b: Math.min(255, Math.round(b + (255 - b) * mix))
+      };
+      textRgb = cand;
+      if (Math.min(contrastRatio(cand, effHover), contrastRatio(cand, effCard)) >= 4.8) break;
+    }
     return {
       background: `rgba(${r}, ${g}, ${b}, 0.22)`,
-      color: `rgb(${lr}, ${lg}, ${lb})`,
+      color: `rgb(${textRgb.r}, ${textRgb.g}, ${textRgb.b})`,
       borderColor: `rgba(${r}, ${g}, ${b}, 0.34)`,
       fontWeight: "500"
     };
   }
 
-  const dr = Math.round(r * 0.62);
-  const dg = Math.round(g * 0.62);
-  const db = Math.round(b * 0.62);
+  const effLightCard = blendRgbOver(rgb, 0.12, { r: 238, g: 238, b: 242 });
+  const effWhite = blendRgbOver(rgb, 0.12, { r: 255, g: 255, b: 255 });
+  let textRgb = { r: 29, g: 29, b: 31 };
+  for (let scale = 0.62; scale >= 0.079; scale -= 0.02) {
+    const cand = {
+      r: Math.round(r * scale),
+      g: Math.round(g * scale),
+      b: Math.round(b * scale)
+    };
+    textRgb = cand;
+    if (Math.min(contrastRatio(cand, effLightCard), contrastRatio(cand, effWhite)) >= 4.8) break;
+  }
   return {
     background: `rgba(${r}, ${g}, ${b}, 0.12)`,
-    color: `rgb(${dr}, ${dg}, ${db})`,
+    color: `rgb(${textRgb.r}, ${textRgb.g}, ${textRgb.b})`,
     borderColor: `rgba(${r}, ${g}, ${b}, 0.22)`,
     fontWeight: "500"
   };
@@ -576,14 +645,64 @@ function ensureTagForName(store, name, { colorHex = null, groupId = null } = {})
   return { tag: createdTag, created: true };
 }
 
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildBoundaryKeywordRegex(pattern) {
+  const escaped = escapeRegExp(pattern);
+  const prefix = /^[a-z0-9]/i.test(pattern) ? "(?:^|[^a-z0-9])" : "";
+  const suffix = /[a-z0-9]$/i.test(pattern) ? "(?:$|[^a-z0-9])" : "";
+  return new RegExp(`${prefix}${escaped}${suffix}`, "i");
+}
+
+export function matchesAutoRulePattern(bookmark, rawPattern) {
+  if (!bookmark) return false;
+  const pattern = String(rawPattern || "").trim().toLowerCase();
+  if (!pattern) return false;
+
+  const urlLower = String(bookmark.url || "").toLowerCase();
+  const domainLower = String(bookmark.domain || "").toLowerCase().replace(/^www\./, "");
+  let urlHost = "";
+  try {
+    urlHost = new URL(bookmark.url).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    urlHost = "";
+  }
+
+  // URL / path segment rule
+  if (!/\s/.test(pattern) && (pattern.includes("://") || pattern.includes("/"))) {
+    return urlLower.includes(pattern);
+  }
+
+  // Domain rule (e.g. feishu.cn, v8.dev, github.com)
+  if (!/\s/.test(pattern) && pattern.includes(".")) {
+    const normPat = pattern.replace(/^www\./, "");
+    if (normPat) {
+      if (
+        domainLower === normPat ||
+        domainLower.endsWith(`.${normPat}`) ||
+        urlHost === normPat ||
+        urlHost.endsWith(`.${normPat}`)
+      ) {
+        return true;
+      }
+      const metaText = `${bookmark.title || ""} ${bookmark.note || ""} ${bookmark.folderPath || ""}`;
+      return buildBoundaryKeywordRegex(normPat).test(metaText);
+    }
+  }
+
+  // Keyword rule with ASCII alphanumeric word-boundary awareness (includes folderPath)
+  const hay = `${bookmark.url || ""} ${bookmark.domain || ""} ${bookmark.title || ""} ${bookmark.note || ""} ${bookmark.folderPath || ""}`;
+  return buildBoundaryKeywordRegex(pattern).test(hay);
+}
+
 export function applyAutoRulesToBookmark(store, bookmark) {
   if (!bookmark || bookmark.deletedAt) return 0;
-  const hay = `${bookmark.url} ${bookmark.domain} ${bookmark.title} ${bookmark.note}`.toLowerCase();
   let added = 0;
   for (const rule of store.autoRules) {
-    const m = String(rule.match || "").trim().toLowerCase();
-    if (!m) continue;
-    if (hay.includes(m) && getTagById(store, rule.tagId) && !bookmark.tags.includes(rule.tagId)) {
+    if (!getTagById(store, rule.tagId) || bookmark.tags.includes(rule.tagId)) continue;
+    if (matchesAutoRulePattern(bookmark, rule.match)) {
       bookmark.tags.push(rule.tagId);
       added += 1;
     }
@@ -771,7 +890,11 @@ export function importClassifiedTabsIntoState(
     const fc = tab.decision?.finalCategory;
     if (fc && fc !== "__review__" && fc !== "__unclassified__") {
       const cat = catMap.get(fc);
-      const label = cat?.label || (fc === "other" ? "其他参考" : "");
+      const label =
+        cat?.label ||
+        tab.decision?.categoryLabel ||
+        catMap.get("other")?.label ||
+        "其他参考";
       if (label) {
         const hex = WEBSS_COLOR_TO_HEX[cat?.color] || null;
         const res = ensureTagForName(store, label, { colorHex: hex });
@@ -783,8 +906,9 @@ export function importClassifiedTabsIntoState(
           subKey && Array.isArray(cat?.children)
             ? cat.children.find((s) => s.key === subKey)
             : null;
-        if (subObj?.label) {
-          const subRes = ensureTagForName(store, subObj.label, { colorHex: hex });
+        const subLabel = subObj?.label || tab.decision?.subcategoryLabel || "";
+        if (subLabel) {
+          const subRes = ensureTagForName(store, subLabel, { colorHex: hex });
           if (subRes.created) createdTagsCount += 1;
           if (subRes.tag && !assignedTagIds.includes(subRes.tag.id)) {
             assignedTagIds.push(subRes.tag.id);
@@ -1228,10 +1352,10 @@ export function autoTagUntaggedBookmarks(store) {
 
     applyAutoRulesToBookmark(store, b);
     if (b.tags.length === 0) {
-      const hay = `${b.title} ${b.domain} ${b.folderPath}`.toLowerCase();
+      const hay = `${b.title} ${b.domain} ${b.folderPath}`;
       for (const t of store.tags) {
         const cleanName = t.name.trim().toLowerCase();
-        if (cleanName.length >= 2 && hay.includes(cleanName)) {
+        if (cleanName.length >= 2 && buildBoundaryKeywordRegex(cleanName).test(hay)) {
           b.tags.push(t.id);
         }
       }
@@ -1467,6 +1591,14 @@ export function importBookmarksJson(store, jsonText, now = Date.now()) {
     }
   }
 
+  const isWebssSessionTabs =
+    Array.isArray(parsed?.tabs) && !Array.isArray(parsed?.bookmarks);
+  const catMap = new Map(
+    (Array.isArray(parsed?.categories) ? parsed.categories : [])
+      .filter((c) => c && c.key)
+      .map((c) => [c.key, c])
+  );
+
   const byNormUrl = new Map();
   for (const b of store.bookmarks) {
     if (!b.deletedAt && b.normalizedUrl && !byNormUrl.has(b.normalizedUrl)) {
@@ -1479,20 +1611,58 @@ export function importBookmarksJson(store, jsonText, now = Date.now()) {
   const newlyAdded = [];
 
   for (const rawB of rawBookmarks) {
-    if (rawB?.deletedAt) continue;
+    if (rawB?.deletedAt || (isWebssSessionTabs && rawB?.isDuplicate)) continue;
     const url = normalizeUserUrlInput(rawB?.url);
     if (!url) continue;
-    const normUrl = normalizeUrl(url);
+    const normUrl = (isWebssSessionTabs && rawB?.cleanUrl) || normalizeUrl(url);
     const domain = extractCleanDomain(url);
     const title = String(rawB?.title || "").trim() || domain || url;
-    const note = String(rawB?.note || "").trim().slice(0, 240);
-    const folderPath = String(rawB?.folderPath || "").trim().slice(0, 120);
+    const note = String(rawB?.note || rawB?.decision?.reason || "").trim().slice(0, 240);
+    const folderPath = String(
+      rawB?.folderPath || rawB?.existingGroupTitle || rawB?.sourceLabel || ""
+    )
+      .trim()
+      .slice(0, 120);
 
     const mappedTagIds = [];
     if (Array.isArray(rawB?.tags)) {
       for (const oldTid of rawB.tags) {
         const tid = tagIdMap.get(oldTid) || (getTagById(store, oldTid)?.id || "");
         if (tid && !mappedTagIds.includes(tid)) mappedTagIds.push(tid);
+      }
+    }
+
+    if (isWebssSessionTabs) {
+      const fc = rawB.decision?.finalCategory;
+      if (fc && fc !== "__review__" && fc !== "__unclassified__") {
+        const cat = catMap.get(fc);
+        const label =
+          cat?.label ||
+          rawB.decision?.categoryLabel ||
+          catMap.get("other")?.label ||
+          "其他参考";
+        if (label) {
+          const hex = WEBSS_COLOR_TO_HEX[cat?.color] || null;
+          const res = ensureTagForName(store, label, { colorHex: hex });
+          if (res.created) addedTags += 1;
+          if (res.tag && !mappedTagIds.includes(res.tag.id)) {
+            mappedTagIds.push(res.tag.id);
+          }
+
+          const subKey = rawB.decision?.finalSubcategory;
+          const subObj =
+            subKey && Array.isArray(cat?.children)
+              ? cat.children.find((s) => s.key === subKey)
+              : null;
+          const subLabel = subObj?.label || rawB.decision?.subcategoryLabel || "";
+          if (subLabel) {
+            const subRes = ensureTagForName(store, subLabel, { colorHex: hex });
+            if (subRes.created) addedTags += 1;
+            if (subRes.tag && !mappedTagIds.includes(subRes.tag.id)) {
+              mappedTagIds.push(subRes.tag.id);
+            }
+          }
+        }
       }
     }
 
@@ -1523,7 +1693,7 @@ export function importBookmarksJson(store, jsonText, now = Date.now()) {
       note,
       folderPath,
       tags: mappedTagIds,
-      pinned: Boolean(rawB?.pinned),
+      pinned: Boolean(rawB?.pinned || rawB?.decision?.valueLevel >= 3),
       deletedAt: null,
       addedAt: Number.isFinite(rawB?.addedAt) && rawB.addedAt > 0 ? Number(rawB.addedAt) : now
     };
@@ -1611,16 +1781,32 @@ export function exportBookmarksNetscapeHtml(store, items = null) {
   return lines.join("\n");
 }
 
+function escapeMarkdownText(str) {
+  return String(str || "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/[\\[\]]/g, "\\$&")
+    .trim();
+}
+
+function escapeMarkdownUrl(url) {
+  return String(url || "")
+    .trim()
+    .replace(/\s+/g, "%20")
+    .replace(/\(/g, "%28")
+    .replace(/\)/g, "%29");
+}
+
 export function exportBookmarksMarkdown(store, items = null) {
   const { groupNodes, untagged } = groupBookmarksByTagHierarchy(store, items);
   const lines = [`# webss 书签清单 (${new Date().toLocaleDateString("zh-CN")})`, ""];
 
   for (const { group, tagEntries } of groupNodes) {
-    lines.push(`## ${group.name}`, "");
+    lines.push(`## ${escapeMarkdownText(group.name)}`, "");
     for (const { tag, bookmarks } of tagEntries) {
-      lines.push(`### ${tag.name}`, "");
+      lines.push(`### ${escapeMarkdownText(tag.name)}`, "");
       for (const b of bookmarks) {
-        lines.push(`- [${b.title}](${b.url})${b.note ? ` — ${b.note}` : ""}`);
+        const noteText = b.note ? ` — ${escapeMarkdownText(b.note)}` : "";
+        lines.push(`- [${escapeMarkdownText(b.title)}](${escapeMarkdownUrl(b.url)})${noteText}`);
       }
       lines.push("");
     }
@@ -1629,7 +1815,8 @@ export function exportBookmarksMarkdown(store, items = null) {
   if (untagged.length > 0) {
     lines.push("## 未贴标签", "");
     for (const b of untagged) {
-      lines.push(`- [${b.title}](${b.url})${b.note ? ` — ${b.note}` : ""}`);
+      const noteText = b.note ? ` — ${escapeMarkdownText(b.note)}` : "";
+      lines.push(`- [${escapeMarkdownText(b.title)}](${escapeMarkdownUrl(b.url)})${noteText}`);
     }
     lines.push("");
   }
