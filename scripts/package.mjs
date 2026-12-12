@@ -54,7 +54,7 @@ function readPngDimensions(filePath) {
 }
 
 function collectRuntimeFiles(manifest) {
-  const relFiles = ["manifest.json", "background.js", "dashboard.html", "rounds.html", "rounds.css", "styles.css", "LICENSE"];
+  const relFiles = ["manifest.json", "background.js", "dashboard.html", "rounds.html", "rounds.css", "styles.css", "bookmarks.css", "LICENSE"];
 
   for (const rel of relFiles) {
     const abs = path.join(ROOT, rel);

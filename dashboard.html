@@ -7,6 +7,7 @@
   <meta name="description" content="webss — Chrome 标签页与多浏览器书签 AI 批量分类整理工作台" />
   <title>webss</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="bookmarks.css" />
 </head>
 <body class="mac-root">
   <!-- 灵动岛展开遮罩（双向平滑淡入淡出） -->
@@ -85,6 +86,7 @@
           <button type="button" id="islandTabViews" class="island-tab" data-island-panel="views">视图</button>
           <button type="button" id="toggleCatsEditorBtn" class="island-tab" data-island-panel="categories">目录</button>
           <a href="rounds.html" target="_blank" rel="noopener" id="openRoundsLink" class="island-tab" title="逐轮分类：未分类池、多级目录、验证与增量新增">逐轮分类</a>
+          <button type="button" id="islandTabBookmarks" class="island-tab" data-island-panel="bookmarks" title="书签与标签化管理（独立工作区，零后台开销）">书签</button>
         </nav>
 
         <div class="island-drawer-meta">
@@ -493,6 +495,10 @@
               <span class="color-dot dot-purple" aria-hidden="true"></span>
               <strong>AI 信息架构师 · 多轮对话</strong>
             </div>
+            <div id="bookmarksToolbarTitle" class="bm-toolbar-title hidden">
+              <span class="color-dot dot-blue" aria-hidden="true"></span>
+              <strong>书签管理</strong>
+            </div>
             <button type="button" id="toolbarViewTriggerBtn" class="toolbar-view-trigger" title="切换筛选队列与分类目录">
               <span id="toolbarViewDot" class="color-dot dot-grey" aria-hidden="true"></span>
               <h2 id="currentFilterTitle">全部标签页</h2>
@@ -677,6 +683,9 @@
             </div>
           </div>
         </section>
+
+        <!-- 新增独立书签与标签管理区（与 #architectSection 同级并列，关闭即释放） -->
+        <section id="bookmarksSection" class="bm-section hidden" aria-label="书签与标签管理工作台"></section>
       </section>
     </main>
   </div>

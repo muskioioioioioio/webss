@@ -1,0 +1,1719 @@
+// webss 书签与标签化管理 · 纯数据与存储引擎
+// 职责：
+// - 只读解析并增量同步 Chrome 原有书签树（绝不自动打开或后台嗅探）
+// - 多标签分组、彩色药丸计算、自动贴标规则、个人备注与置顶管理
+// - 重复网址合并保留全部标签与备注、30 天软删除回收站
+// - 与 webss 已分类标签页互通、完整备份导入/导出与安全回写 Chrome 书签
+
+import { extractUrlParts, isSystemOrInternalUrl, normalizeUrl } from "./scanner.js";
+import { parseNetscapeBookmarkHtml } from "./importer.js";
+
+export const BOOKMARKS_STORAGE_KEY = "webss_bookmarks_v1";
+export const HARD_MAX_BATCH_OPEN = 20;
+export const BATCH_SIZE_OPTIONS = [5, 8, 10];
+export const TRASH_RETENTION_DAYS = 30;
+export const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+export const PRESET_TAG_COLORS = [
+  "#007AFF",
+  "#AF52DE",
+  "#34C759",
+  "#FF9500",
+  "#FF3B30",
+  "#5AC8FA",
+  "#FF2D55",
+  "#8E8E93"
+];
+
+export const PRESET_TAG_COLOR_OPTIONS = [
+  { name: "苹果蓝", hex: "#007AFF" },
+  { name: "罗兰紫", hex: "#AF52DE" },
+  { name: "翠绿", hex: "#34C759" },
+  { name: "活力橙", hex: "#FF9500" },
+  { name: "珊瑚红", hex: "#FF3B30" },
+  { name: "天青", hex: "#5AC8FA" },
+  { name: "洋红", hex: "#FF2D55" },
+  { name: "石墨灰", hex: "#8E8E93" }
+];
+
+export const CHROME_ROOT_FOLDER_NAMES = new Set([
+  "",
+  "书签栏",
+  "其他书签",
+  "移动设备书签",
+  "Bookmarks Bar",
+  "Bookmarks bar",
+  "Other Bookmarks",
+  "Other bookmarks",
+  "Mobile Bookmarks",
+  "Mobile bookmarks",
+  "Favorites",
+  "Favorites Bar"
+]);
+
+const WEBSS_COLOR_TO_HEX = {
+  blue: "#007AFF",
+  purple: "#AF52DE",
+  green: "#34C759",
+  orange: "#FF9500",
+  red: "#FF3B30",
+  cyan: "#5AC8FA",
+  pink: "#FF2D55",
+  yellow: "#FF9500",
+  grey: "#8E8E93"
+};
+
+const CHROME_GROUP_PALETTE = [
+  { name: "blue", r: 0, g: 122, b: 255 },
+  { name: "purple", r: 175, g: 82, b: 222 },
+  { name: "green", r: 52, g: 199, b: 89 },
+  { name: "orange", r: 255, g: 149, b: 0 },
+  { name: "red", r: 255, g: 59, b: 48 },
+  { name: "cyan", r: 90, g: 200, b: 250 },
+  { name: "pink", r: 255, g: 45, b: 85 },
+  { name: "yellow", r: 255, g: 204, b: 0 },
+  { name: "grey", r: 142, g: 142, b: 147 }
+];
+
+let uidSeq = 0;
+function nextUid(prefix) {
+  uidSeq += 1;
+  return `${prefix}_${Date.now().toString(36)}_${uidSeq}`;
+}
+
+export function isSafeHttpUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || isSystemOrInternalUrl(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeUserUrlInput(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  if (!s) return "";
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) {
+    return isSafeHttpUrl(s) ? s : "";
+  }
+  const candidate = `https://${s}`;
+  return isSafeHttpUrl(candidate) ? candidate : "";
+}
+
+export function sanitizeHexColor(hex, fallback = "#007AFF") {
+  const raw = String(hex || "").trim();
+  if (/^#[0-9a-f]{6}$/i.test(raw)) return raw.toUpperCase();
+  if (/^#[0-9a-f]{3}$/i.test(raw)) {
+    return `#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}`.toUpperCase();
+  }
+  return fallback;
+}
+
+export function hexToRgb(hex) {
+  const clean = sanitizeHexColor(hex).slice(1);
+  const num = parseInt(clean, 16);
+  if (Number.isNaN(num)) return { r: 0, g: 122, b: 255 };
+  return {
+    r: (num >> 16) & 255,
+    g: (num >> 8) & 255,
+    b: num & 255
+  };
+}
+
+export function computeTagPillColors(hex, { selected = false, isDark = false } = {}) {
+  const cleanHex = sanitizeHexColor(hex);
+  const { r, g, b } = hexToRgb(cleanHex);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+
+  if (selected) {
+    return {
+      background: cleanHex,
+      color: lum > 0.72 ? "#1D1D1F" : "#FFFFFF",
+      borderColor: cleanHex,
+      fontWeight: "600"
+    };
+  }
+
+  if (isDark) {
+    const lr = Math.min(255, Math.round(r + (255 - r) * 0.45));
+    const lg = Math.min(255, Math.round(g + (255 - g) * 0.45));
+    const lb = Math.min(255, Math.round(b + (255 - b) * 0.45));
+    return {
+      background: `rgba(${r}, ${g}, ${b}, 0.22)`,
+      color: `rgb(${lr}, ${lg}, ${lb})`,
+      borderColor: `rgba(${r}, ${g}, ${b}, 0.34)`,
+      fontWeight: "500"
+    };
+  }
+
+  const dr = Math.round(r * 0.62);
+  const dg = Math.round(g * 0.62);
+  const db = Math.round(b * 0.62);
+  return {
+    background: `rgba(${r}, ${g}, ${b}, 0.12)`,
+    color: `rgb(${dr}, ${dg}, ${db})`,
+    borderColor: `rgba(${r}, ${g}, ${b}, 0.22)`,
+    fontWeight: "500"
+  };
+}
+
+export function mapHexToChromeTabGroupColor(hex) {
+  const { r, g, b } = hexToRgb(hex);
+  let best = "blue";
+  let bestDist = Infinity;
+  for (const item of CHROME_GROUP_PALETTE) {
+    const dist = (r - item.r) ** 2 + (g - item.g) ** 2 + (b - item.b) ** 2;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = item.name;
+    }
+  }
+  return best;
+}
+
+function extractCleanDomain(url) {
+  const parts = extractUrlParts(url);
+  return (parts.domain || "").replace(/^www\./, "") || url;
+}
+
+export function createEmptyBookmarksState() {
+  return {
+    version: 1,
+    hasSyncedChrome: false,
+    folderPromptDismissed: false,
+    defaultBatchSize: 5,
+    batchOffsets: {},
+    tagGroups: [
+      { id: "g_work", name: "工作与项目", collapsed: false },
+      { id: "g_learn", name: "学习与资料", collapsed: false },
+      { id: "g_life", name: "生活与灵感", collapsed: false }
+    ],
+    tags: [],
+    autoRules: [],
+    bookmarks: []
+  };
+}
+
+export function normalizeBookmarksState(raw, now = Date.now()) {
+  const base = createEmptyBookmarksState();
+  if (!raw || typeof raw !== "object") return base;
+
+  const rawGroups = Array.isArray(raw.tagGroups) ? raw.tagGroups : [];
+  const cleanGroups = [];
+  const seenGroupIds = new Set();
+  for (const g of rawGroups) {
+    const id = String(g?.id || "").trim();
+    const name = String(g?.name || "").trim();
+    if (!id || !name || seenGroupIds.has(id)) continue;
+    seenGroupIds.add(id);
+    cleanGroups.push({
+      id,
+      name: name.slice(0, 32),
+      collapsed: Boolean(g.collapsed)
+    });
+  }
+  const tagGroups = cleanGroups.length > 0 ? cleanGroups : base.tagGroups;
+  const fallbackGroupId = tagGroups[0].id;
+  const validGroupIds = new Set(tagGroups.map((g) => g.id));
+
+  const rawTags = Array.isArray(raw.tags) ? raw.tags : [];
+  const tags = [];
+  const validTagIds = new Set();
+  for (let i = 0; i < rawTags.length; i += 1) {
+    const t = rawTags[i];
+    const id = String(t?.id || "").trim();
+    const name = String(t?.name || "").trim();
+    if (!id || !name || validTagIds.has(id)) continue;
+    validTagIds.add(id);
+    tags.push({
+      id,
+      name: name.slice(0, 24),
+      color: sanitizeHexColor(t.color, PRESET_TAG_COLORS[i % PRESET_TAG_COLORS.length]),
+      groupId: validGroupIds.has(t.groupId) ? t.groupId : fallbackGroupId,
+      pinned: Boolean(t.pinned),
+      desc: String(t.desc || "").trim().slice(0, 120)
+    });
+  }
+
+  const rawRules = Array.isArray(raw.autoRules) ? raw.autoRules : [];
+  const autoRules = [];
+  const seenRuleIds = new Set();
+  for (const r of rawRules) {
+    const id = String(r?.id || "").trim() || nextUid("rule");
+    const match = String(r?.match ?? r?.keyword ?? "").trim().slice(0, 80);
+    const tagId = String(r?.tagId || "").trim();
+    if (!match || !validTagIds.has(tagId) || seenRuleIds.has(id)) continue;
+    seenRuleIds.add(id);
+    autoRules.push({ id, match, tagId });
+  }
+
+  const rawBookmarks = Array.isArray(raw.bookmarks) ? raw.bookmarks : [];
+  const bookmarks = [];
+  const seenBmIds = new Set();
+  for (const b of rawBookmarks) {
+    const url = normalizeUserUrlInput(b?.url);
+    if (!url) continue;
+    const deletedAt =
+      Number.isFinite(b?.deletedAt) && b.deletedAt > 0 ? Number(b.deletedAt) : null;
+    if (deletedAt !== null && now - deletedAt > TRASH_RETENTION_MS) {
+      continue;
+    }
+    const id = String(b?.id || "").trim() || nextUid("bm");
+    if (seenBmIds.has(id)) continue;
+    seenBmIds.add(id);
+
+    const domain = extractCleanDomain(url);
+    const title = String(b?.title || "").trim() || domain || url;
+    const tagSet = [];
+    if (Array.isArray(b?.tags)) {
+      for (const tid of b.tags) {
+        if (validTagIds.has(tid) && !tagSet.includes(tid)) {
+          tagSet.push(tid);
+        }
+      }
+    }
+
+    bookmarks.push({
+      id,
+      chromeBookmarkId: b?.chromeBookmarkId ? String(b.chromeBookmarkId) : null,
+      title: title.slice(0, 240),
+      url,
+      normalizedUrl: normalizeUrl(url),
+      domain,
+      note: String(b?.note || "").trim().slice(0, 240),
+      folderPath: String(b?.folderPath || "").trim().slice(0, 120),
+      tags: tagSet,
+      pinned: Boolean(b?.pinned),
+      deletedAt,
+      addedAt: Number.isFinite(b?.addedAt) && b.addedAt > 0 ? Number(b.addedAt) : now
+    });
+  }
+
+  const batchSize = BATCH_SIZE_OPTIONS.includes(Number(raw.defaultBatchSize))
+    ? Number(raw.defaultBatchSize)
+    : 5;
+
+  const cleanOffsets = {};
+  if (raw.batchOffsets && typeof raw.batchOffsets === "object") {
+    for (const [k, v] of Object.entries(raw.batchOffsets)) {
+      const n = Math.max(0, Math.floor(Number(v) || 0));
+      if (k && n > 0) cleanOffsets[k] = n;
+    }
+  }
+
+  return {
+    version: 1,
+    hasSyncedChrome: Boolean(raw.hasSyncedChrome),
+    folderPromptDismissed: Boolean(raw.folderPromptDismissed),
+    defaultBatchSize: batchSize,
+    batchOffsets: cleanOffsets,
+    tagGroups,
+    tags,
+    autoRules,
+    bookmarks
+  };
+}
+
+export function createDemoBookmarksData(now = Date.now()) {
+  const tags = [
+    { id: "t_ai", name: "AI 实验室", color: "#AF52DE", groupId: "g_work", pinned: true, desc: "大模型、Agent 与提示词工作流" },
+    { id: "t_oss", name: "开源项目", color: "#34C759", groupId: "g_work", pinned: true, desc: "GitHub 宝藏仓库与开源组件" },
+    { id: "t_work", name: "工作日常", color: "#007AFF", groupId: "g_work", pinned: true, desc: "每周常用工作入口与文档" },
+    { id: "t_design", name: "设计系统", color: "#FF9500", groupId: "g_learn", pinned: false, desc: "UI 排印、色彩规范与案例" },
+    { id: "t_read", name: "深度长文", color: "#5AC8FA", groupId: "g_learn", pinned: false, desc: "系统架构与行业研究专栏" },
+    { id: "t_tools", name: "效率工具", color: "#FF3B30", groupId: "g_life", pinned: true, desc: "浏览器、命令行与在线实用工具" },
+    { id: "t_life", name: "生活灵感", color: "#FF2D55", groupId: "g_life", pinned: false, desc: "摄影、旅行与生活清单" }
+  ];
+
+  const autoRules = [
+    { id: "r_gh", match: "github.com", tagId: "t_oss" },
+    { id: "r_fig", match: "figma.com", tagId: "t_design" },
+    { id: "r_hf", match: "huggingface.co", tagId: "t_ai" }
+  ];
+
+  const seed = [
+    {
+      title: "Model Context Protocol (MCP) 官方架构规范",
+      note: "接 Agent 工具链时必看",
+      url: "https://modelcontextprotocol.io/introduction",
+      folderPath: "AI 与开发",
+      tags: ["t_ai", "t_read"],
+      pinned: true
+    },
+    {
+      title: "Apple Human Interface Guidelines — macOS Typography",
+      note: "字体字距与色彩规范参考",
+      url: "https://developer.apple.com/design/human-interface-guidelines/typography",
+      folderPath: "设计灵感",
+      tags: ["t_design", "t_read"],
+      pinned: true
+    },
+    {
+      title: "LangGraph — Stateful Multi-Agent Workflows",
+      note: "多智能体状态机编排实战",
+      url: "https://github.com/langchain-ai/langgraph",
+      folderPath: "AI 与开发",
+      tags: ["t_ai", "t_oss"],
+      pinned: false
+    },
+    {
+      title: "Ray.so — Crisp Code & UI Snippets",
+      note: "做截图演示很好用",
+      url: "https://ray.so",
+      folderPath: "常用工具",
+      tags: ["t_tools", "t_design"],
+      pinned: false
+    },
+    {
+      title: "每周报销与差旅审批工作台",
+      note: "周五提交发票报销",
+      url: "https://work.feishu.cn/expense-portal",
+      folderPath: "常用工具",
+      tags: ["t_work"],
+      pinned: true
+    },
+    {
+      title: "Chrome Extension Manifest V3 Tabs & TabGroups API",
+      note: "扩展标签页管理官方文档",
+      url: "https://developer.chrome.com/docs/extensions/reference/api/tabGroups",
+      folderPath: "AI 与开发",
+      tags: ["t_work", "t_read"],
+      pinned: false
+    },
+    {
+      title: "Figma Variables — Light & Dark Semantic Tokens",
+      note: "双模式变量命名示范",
+      url: "https://www.figma.com/best-practices/variables-in-figma",
+      folderPath: "设计灵感",
+      tags: ["t_design"],
+      pinned: false
+    },
+    {
+      title: "Hugging Face Daily Papers — 每日高赞大模型论文",
+      note: "睡前浏览今日重点论文",
+      url: "https://huggingface.co/papers",
+      folderPath: "AI 与开发",
+      tags: ["t_ai"],
+      pinned: false
+    },
+    {
+      title: "Squoosh — 本地极速图片无损压缩工具",
+      note: "传图前压一下体积",
+      url: "https://squoosh.app",
+      folderPath: "常用工具",
+      tags: ["t_tools"],
+      pinned: false
+    },
+    {
+      title: "Excalidraw — 手绘白板与架构草图工具",
+      note: "画流程图首选",
+      url: "https://excalidraw.com",
+      folderPath: "常用工具",
+      tags: ["t_tools", "t_work"],
+      pinned: false
+    },
+    {
+      title: "川西秋色环线自驾攻略与海拔住宿清单",
+      note: "十月休假备选路线",
+      url: "https://travel.example.org/western-sichuan-route",
+      folderPath: "生活与旅行",
+      tags: ["t_life"],
+      pinned: false
+    },
+    {
+      title: "V8 Engine Garbage Collection & Memory Optimization Notes",
+      note: "",
+      url: "https://v8.dev/blog/trash-talk",
+      folderPath: "AI 与开发",
+      tags: [],
+      pinned: false
+    },
+    {
+      title: "Model Context Protocol (MCP) 规范副本",
+      note: "从工作电脑书签栏导出的重复页",
+      url: "https://modelcontextprotocol.io/introduction/?utm_source=demo",
+      folderPath: "临时收藏",
+      tags: ["t_work"],
+      pinned: false
+    }
+  ];
+
+  const bookmarks = seed.map((item, idx) => ({
+    id: `demo_${idx + 1}`,
+    chromeBookmarkId: null,
+    title: item.title,
+    url: item.url,
+    normalizedUrl: normalizeUrl(item.url),
+    domain: extractCleanDomain(item.url),
+    note: item.note,
+    folderPath: item.folderPath,
+    tags: [...item.tags],
+    pinned: item.pinned,
+    deletedAt: null,
+    addedAt: now - idx * 7200000
+  }));
+
+  return normalizeBookmarksState(
+    {
+      version: 1,
+      hasSyncedChrome: true,
+      folderPromptDismissed: false,
+      defaultBatchSize: 5,
+      batchOffsets: {},
+      tagGroups: createEmptyBookmarksState().tagGroups,
+      tags,
+      autoRules,
+      bookmarks
+    },
+    now
+  );
+}
+
+export function getTagById(store, tagId) {
+  return store.tags.find((t) => t.id === tagId) || null;
+}
+
+export function getTagByNameInsensitive(store, name) {
+  const clean = String(name || "").trim().toLowerCase();
+  if (!clean) return null;
+  return store.tags.find((t) => t.name.trim().toLowerCase() === clean) || null;
+}
+
+export function extractLeafFolderName(folderPath) {
+  const clean = String(folderPath || "").trim();
+  if (!clean) return "";
+  const parts = clean
+    .split("/")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    if (!CHROME_ROOT_FOLDER_NAMES.has(parts[i])) {
+      return parts[i];
+    }
+  }
+  return "";
+}
+
+/**
+ * 扁平化 Chrome 原生 chrome.bookmarks.getTree() 返回的树结构（严格只读、不打开网页）
+ */
+export function flattenChromeBookmarkTree(treeNodes) {
+  const results = [];
+  if (!Array.isArray(treeNodes)) return results;
+
+  function walk(node, pathParts) {
+    if (!node || typeof node !== "object") return;
+    if (node.url) {
+      const cleanUrl = normalizeUserUrlInput(node.url);
+      if (!cleanUrl) return;
+      const meaningfulParts = pathParts.filter((seg, idx) => {
+        if (!seg) return false;
+        if (idx === 0 && CHROME_ROOT_FOLDER_NAMES.has(seg)) return true;
+        return true;
+      });
+      const displayParts = meaningfulParts.filter((seg) => !CHROME_ROOT_FOLDER_NAMES.has(seg));
+      const folderPath =
+        displayParts.length > 0
+          ? displayParts.join(" / ")
+          : meaningfulParts[meaningfulParts.length - 1] || "";
+
+      const domain = extractCleanDomain(cleanUrl);
+      results.push({
+        chromeBookmarkId: node.id ? String(node.id) : null,
+        title: String(node.title || "").trim() || domain || cleanUrl,
+        url: cleanUrl,
+        normalizedUrl: normalizeUrl(cleanUrl),
+        domain,
+        folderPath,
+        addedAt: Number.isFinite(node.dateAdded) && node.dateAdded > 0 ? node.dateAdded : Date.now()
+      });
+      return;
+    }
+
+    const title = String(node.title || "").trim();
+    const nextPath = title ? [...pathParts, title] : pathParts;
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) {
+        walk(child, nextPath);
+      }
+    }
+  }
+
+  for (const root of treeNodes) {
+    walk(root, []);
+  }
+  return results;
+}
+
+function ensureTagForName(store, name, { colorHex = null, groupId = null } = {}) {
+  const cleanName = String(name || "").trim().slice(0, 24);
+  if (!cleanName || CHROME_ROOT_FOLDER_NAMES.has(cleanName)) {
+    return { tag: null, created: false };
+  }
+  const existing = getTagByNameInsensitive(store, cleanName);
+  if (existing) return { tag: existing, created: false };
+
+  const targetGroupId =
+    groupId && store.tagGroups.some((g) => g.id === groupId)
+      ? groupId
+      : store.tagGroups[0]?.id || "g_work";
+  const color = sanitizeHexColor(
+    colorHex || PRESET_TAG_COLORS[store.tags.length % PRESET_TAG_COLORS.length]
+  );
+
+  const createdTag = {
+    id: nextUid("tag"),
+    name: cleanName,
+    color,
+    groupId: targetGroupId,
+    pinned: false,
+    desc: ""
+  };
+  store.tags.push(createdTag);
+  return { tag: createdTag, created: true };
+}
+
+export function applyAutoRulesToBookmark(store, bookmark) {
+  if (!bookmark || bookmark.deletedAt) return 0;
+  const hay = `${bookmark.url} ${bookmark.domain} ${bookmark.title} ${bookmark.note}`.toLowerCase();
+  let added = 0;
+  for (const rule of store.autoRules) {
+    const m = String(rule.match || "").trim().toLowerCase();
+    if (!m) continue;
+    if (hay.includes(m) && getTagById(store, rule.tagId) && !bookmark.tags.includes(rule.tagId)) {
+      bookmark.tags.push(rule.tagId);
+      added += 1;
+    }
+  }
+  return added;
+}
+
+export function applyAutoRulesToBookmarks(store, bookmarkIds = null) {
+  const idSet = bookmarkIds ? new Set(bookmarkIds) : null;
+  let updatedCount = 0;
+  for (const b of store.bookmarks) {
+    if (b.deletedAt) continue;
+    if (idSet && !idSet.has(b.id)) continue;
+    const added = applyAutoRulesToBookmark(store, b);
+    if (added > 0) updatedCount += 1;
+  }
+  return updatedCount;
+}
+
+/**
+ * 将 Chrome 书签树增量合并到书签库（自动按网址去重，完整保留已有彩色标签、置顶与备注）
+ */
+export function syncChromeBookmarksIntoState(
+  store,
+  flatEntries,
+  { folderNamesToTags = false, applyRules = true, now = Date.now() } = {}
+) {
+  if (!Array.isArray(flatEntries)) {
+    return { addedCount: 0, updatedCount: 0, createdTagsCount: 0, skippedCount: 0 };
+  }
+
+  const byNormUrl = new Map();
+  const trashedNormUrls = new Set();
+  for (const b of store.bookmarks) {
+    if (!b.normalizedUrl) continue;
+    if (b.deletedAt) {
+      trashedNormUrls.add(b.normalizedUrl);
+    } else if (!byNormUrl.has(b.normalizedUrl)) {
+      byNormUrl.set(b.normalizedUrl, b);
+    }
+  }
+
+  let addedCount = 0;
+  let updatedCount = 0;
+  let createdTagsCount = 0;
+  let skippedCount = 0;
+  const newlyAdded = [];
+
+  for (const entry of flatEntries) {
+    const url = normalizeUserUrlInput(entry?.url);
+    if (!url) {
+      skippedCount += 1;
+      continue;
+    }
+    const normUrl = entry.normalizedUrl || normalizeUrl(url);
+    const existing = byNormUrl.get(normUrl);
+    if (!existing && trashedNormUrls.has(normUrl)) {
+      skippedCount += 1;
+      continue;
+    }
+    const domain = entry.domain || extractCleanDomain(url);
+    const title = String(entry.title || "").trim() || domain || url;
+    const folderPath = String(entry.folderPath || "").trim().slice(0, 120);
+    const leafFolder = folderNamesToTags ? extractLeafFolderName(folderPath) : "";
+
+    let folderTag = null;
+    if (leafFolder) {
+      const res = ensureTagForName(store, leafFolder);
+      folderTag = res.tag;
+      if (res.created) createdTagsCount += 1;
+    }
+
+    if (existing) {
+      let touched = false;
+      if (!existing.chromeBookmarkId && entry.chromeBookmarkId) {
+        existing.chromeBookmarkId = String(entry.chromeBookmarkId);
+        touched = true;
+      }
+      if (!existing.folderPath && folderPath) {
+        existing.folderPath = folderPath;
+        touched = true;
+      }
+      if (folderTag && !existing.tags.includes(folderTag.id)) {
+        existing.tags.push(folderTag.id);
+        touched = true;
+      }
+      if (touched) updatedCount += 1;
+      continue;
+    }
+
+    const item = {
+      id: nextUid("bm"),
+      chromeBookmarkId: entry.chromeBookmarkId ? String(entry.chromeBookmarkId) : null,
+      title: title.slice(0, 240),
+      url,
+      normalizedUrl: normUrl,
+      domain,
+      note: String(entry.note || "").trim().slice(0, 240),
+      folderPath,
+      tags: folderTag ? [folderTag.id] : [],
+      pinned: Boolean(entry.pinned),
+      deletedAt: null,
+      addedAt: Number.isFinite(entry.addedAt) && entry.addedAt > 0 ? entry.addedAt : now
+    };
+    if (applyRules) applyAutoRulesToBookmark(store, item);
+    newlyAdded.push(item);
+    byNormUrl.set(normUrl, item);
+    addedCount += 1;
+  }
+
+  if (newlyAdded.length > 0) {
+    newlyAdded.sort((a, b) => b.addedAt - a.addedAt);
+    store.bookmarks.unshift(...newlyAdded);
+  }
+  store.hasSyncedChrome = true;
+
+  return { addedCount, updatedCount, createdTagsCount, skippedCount };
+}
+
+export function convertExistingFoldersToTags(store) {
+  let taggedBookmarksCount = 0;
+  let createdTagsCount = 0;
+
+  for (const b of store.bookmarks) {
+    if (b.deletedAt) continue;
+    const leaf = extractLeafFolderName(b.folderPath);
+    if (!leaf) continue;
+    const { tag, created } = ensureTagForName(store, leaf);
+    if (created) createdTagsCount += 1;
+    if (tag && !b.tags.includes(tag.id)) {
+      b.tags.push(tag.id);
+      taggedBookmarksCount += 1;
+    }
+  }
+  store.folderPromptDismissed = true;
+  return { taggedBookmarksCount, createdTagsCount };
+}
+
+/**
+ * 从 webss 主工作台转入已收集/已分类标签页，并把分类配色转为彩色标签
+ */
+export function importClassifiedTabsIntoState(
+  store,
+  tabs = [],
+  categories = [],
+  { applyRules = true, now = Date.now() } = {}
+) {
+  if (!Array.isArray(tabs) || tabs.length === 0) {
+    return { addedCount: 0, updatedCount: 0, createdTagsCount: 0, skippedCount: 0 };
+  }
+
+  const catMap = new Map();
+  for (const c of Array.isArray(categories) ? categories : []) {
+    if (c && c.key) catMap.set(c.key, c);
+  }
+
+  const byNormUrl = new Map();
+  for (const b of store.bookmarks) {
+    if (!b.deletedAt && b.normalizedUrl && !byNormUrl.has(b.normalizedUrl)) {
+      byNormUrl.set(b.normalizedUrl, b);
+    }
+  }
+
+  let addedCount = 0;
+  let updatedCount = 0;
+  let createdTagsCount = 0;
+  let skippedCount = 0;
+  const newlyAdded = [];
+
+  for (const tab of tabs) {
+    if (!tab || tab.isDuplicate) {
+      skippedCount += 1;
+      continue;
+    }
+    const url = normalizeUserUrlInput(tab.url);
+    if (!url) {
+      skippedCount += 1;
+      continue;
+    }
+    const normUrl = tab.cleanUrl || normalizeUrl(url);
+    const domain = (tab.domain || extractCleanDomain(url)).replace(/^www\./, "");
+    const title = String(tab.title || "").trim() || domain || url;
+
+    const assignedTagIds = [];
+    const fc = tab.decision?.finalCategory;
+    if (fc && fc !== "__review__" && fc !== "__unclassified__") {
+      const cat = catMap.get(fc);
+      const label = cat?.label || (fc === "other" ? "其他参考" : "");
+      if (label) {
+        const hex = WEBSS_COLOR_TO_HEX[cat?.color] || null;
+        const res = ensureTagForName(store, label, { colorHex: hex });
+        if (res.created) createdTagsCount += 1;
+        if (res.tag) assignedTagIds.push(res.tag.id);
+
+        const subKey = tab.decision?.finalSubcategory;
+        const subObj =
+          subKey && Array.isArray(cat?.children)
+            ? cat.children.find((s) => s.key === subKey)
+            : null;
+        if (subObj?.label) {
+          const subRes = ensureTagForName(store, subObj.label, { colorHex: hex });
+          if (subRes.created) createdTagsCount += 1;
+          if (subRes.tag && !assignedTagIds.includes(subRes.tag.id)) {
+            assignedTagIds.push(subRes.tag.id);
+          }
+        }
+      }
+    }
+
+    const noteParts = [];
+    if (tab.decision?.reason) noteParts.push(String(tab.decision.reason).trim());
+    const note = noteParts.join(" · ").slice(0, 240);
+
+    const existing = byNormUrl.get(normUrl);
+    if (existing) {
+      let touched = false;
+      for (const tid of assignedTagIds) {
+        if (!existing.tags.includes(tid)) {
+          existing.tags.push(tid);
+          touched = true;
+        }
+      }
+      if (!existing.note && note) {
+        existing.note = note;
+        touched = true;
+      }
+      if (touched) updatedCount += 1;
+      continue;
+    }
+
+    const item = {
+      id: nextUid("bm"),
+      chromeBookmarkId: null,
+      title: title.slice(0, 240),
+      url,
+      normalizedUrl: normUrl,
+      domain,
+      note,
+      folderPath: String(tab.existingGroupTitle || tab.sourceLabel || "webss 转存").trim().slice(0, 120),
+      tags: assignedTagIds,
+      pinned: Boolean(tab.decision?.valueLevel === 3),
+      deletedAt: null,
+      addedAt: now
+    };
+    if (applyRules) applyAutoRulesToBookmark(store, item);
+    newlyAdded.push(item);
+    byNormUrl.set(normUrl, item);
+    addedCount += 1;
+  }
+
+  if (newlyAdded.length > 0) {
+    store.bookmarks.unshift(...newlyAdded);
+  }
+  return { addedCount, updatedCount, createdTagsCount, skippedCount };
+}
+
+export function addBookmark(
+  store,
+  { url, title = "", note = "", folderPath = "", tagIds = [], pinned = false },
+  now = Date.now()
+) {
+  const cleanUrl = normalizeUserUrlInput(url);
+  if (!cleanUrl) {
+    throw new Error("请输入有效的网页地址（仅支持 http 或 https 链接）");
+  }
+  const domain = extractCleanDomain(cleanUrl);
+  const normUrl = normalizeUrl(cleanUrl);
+  const validTagIds = [];
+  for (const tid of Array.isArray(tagIds) ? tagIds : []) {
+    if (getTagById(store, tid) && !validTagIds.includes(tid)) {
+      validTagIds.push(tid);
+    }
+  }
+
+  const bookmark = {
+    id: nextUid("bm"),
+    chromeBookmarkId: null,
+    title: (String(title || "").trim() || domain || cleanUrl).slice(0, 240),
+    url: cleanUrl,
+    normalizedUrl: normUrl,
+    domain,
+    note: String(note || "").trim().slice(0, 240),
+    folderPath: String(folderPath || "").trim().slice(0, 120),
+    tags: validTagIds,
+    pinned: Boolean(pinned),
+    deletedAt: null,
+    addedAt: now
+  };
+  applyAutoRulesToBookmark(store, bookmark);
+  const duplicateExisting = store.bookmarks.some(
+    (b) => !b.deletedAt && b.normalizedUrl === normUrl
+  );
+  store.bookmarks.unshift(bookmark);
+  return { bookmark, duplicateExisting };
+}
+
+export function updateBookmark(store, id, patch = {}) {
+  const target = store.bookmarks.find((b) => b.id === id);
+  if (!target) return null;
+
+  if (patch.url !== undefined) {
+    const cleanUrl = normalizeUserUrlInput(patch.url);
+    if (!cleanUrl) {
+      throw new Error("请输入有效的网页地址（仅支持 http 或 https 链接）");
+    }
+    target.url = cleanUrl;
+    target.normalizedUrl = normalizeUrl(cleanUrl);
+    target.domain = extractCleanDomain(cleanUrl);
+  }
+  if (patch.title !== undefined) {
+    target.title = (String(patch.title || "").trim() || target.domain || target.url).slice(0, 240);
+  }
+  if (patch.note !== undefined) {
+    target.note = String(patch.note || "").trim().slice(0, 240);
+  }
+  if (patch.folderPath !== undefined) {
+    target.folderPath = String(patch.folderPath || "").trim().slice(0, 120);
+  }
+  if (Array.isArray(patch.tags)) {
+    const valid = [];
+    for (const tid of patch.tags) {
+      if (getTagById(store, tid) && !valid.includes(tid)) valid.push(tid);
+    }
+    target.tags = valid;
+  }
+  if (patch.pinned !== undefined) {
+    target.pinned = Boolean(patch.pinned);
+  }
+  return target;
+}
+
+export function togglePinBookmark(store, id) {
+  const target = store.bookmarks.find((b) => b.id === id && !b.deletedAt);
+  if (!target) return null;
+  target.pinned = !target.pinned;
+  return target;
+}
+
+export function moveBookmarksToTrash(store, ids, now = Date.now()) {
+  const idSet = new Set(ids);
+  const movedIds = [];
+  for (const b of store.bookmarks) {
+    if (idSet.has(b.id) && !b.deletedAt) {
+      b.deletedAt = now;
+      movedIds.push(b.id);
+    }
+  }
+  return movedIds;
+}
+
+export function restoreBookmarksFromTrash(store, ids = null) {
+  const idSet = ids ? new Set(ids) : null;
+  const restoredIds = [];
+  for (const b of store.bookmarks) {
+    if (b.deletedAt && (!idSet || idSet.has(b.id))) {
+      b.deletedAt = null;
+      restoredIds.push(b.id);
+    }
+  }
+  return restoredIds;
+}
+
+export function permanentlyDeleteBookmarks(store, ids) {
+  const idSet = new Set(ids);
+  const before = store.bookmarks.length;
+  store.bookmarks = store.bookmarks.filter((b) => !idSet.has(b.id));
+  return before - store.bookmarks.length;
+}
+
+export function emptyTrash(store) {
+  const before = store.bookmarks.length;
+  store.bookmarks = store.bookmarks.filter((b) => !b.deletedAt);
+  return before - store.bookmarks.length;
+}
+
+export function addTagToBookmarks(store, bookmarkIds, tagId) {
+  if (!getTagById(store, tagId)) return 0;
+  const idSet = new Set(bookmarkIds);
+  let changed = 0;
+  for (const b of store.bookmarks) {
+    if (!b.deletedAt && idSet.has(b.id) && !b.tags.includes(tagId)) {
+      b.tags.push(tagId);
+      changed += 1;
+    }
+  }
+  return changed;
+}
+
+export function removeTagFromBookmarks(store, bookmarkIds, tagId) {
+  const idSet = new Set(bookmarkIds);
+  let changed = 0;
+  for (const b of store.bookmarks) {
+    if (idSet.has(b.id) && b.tags.includes(tagId)) {
+      b.tags = b.tags.filter((x) => x !== tagId);
+      changed += 1;
+    }
+  }
+  return changed;
+}
+
+export function toggleTagOnBookmark(store, bookmarkId, tagId) {
+  if (!getTagById(store, tagId)) return false;
+  const b = store.bookmarks.find((x) => x.id === bookmarkId && !x.deletedAt);
+  if (!b) return false;
+  if (b.tags.includes(tagId)) {
+    b.tags = b.tags.filter((x) => x !== tagId);
+    return false;
+  }
+  b.tags.push(tagId);
+  return true;
+}
+
+export function createTag(
+  store,
+  { name, color = "", groupId = "", desc = "", pinned = false }
+) {
+  const cleanName = String(name || "").trim().slice(0, 24);
+  if (!cleanName) throw new Error("请先输入标签名称");
+
+  const dup = getTagByNameInsensitive(store, cleanName);
+  if (dup) throw new Error(`已存在名为「${dup.name}」的标签`);
+
+  const validGroup = store.tagGroups.some((g) => g.id === groupId)
+    ? groupId
+    : store.tagGroups[0]?.id || "g_work";
+  const tag = {
+    id: nextUid("tag"),
+    name: cleanName,
+    color: sanitizeHexColor(color || PRESET_TAG_COLORS[store.tags.length % PRESET_TAG_COLORS.length]),
+    groupId: validGroup,
+    pinned: Boolean(pinned),
+    desc: String(desc || "").trim().slice(0, 120)
+  };
+  store.tags.push(tag);
+  return tag;
+}
+
+export function updateTag(store, id, patch = {}) {
+  const tag = getTagById(store, id);
+  if (!tag) return null;
+
+  if (patch.name !== undefined) {
+    const cleanName = String(patch.name || "").trim().slice(0, 24);
+    if (!cleanName) throw new Error("标签名称不能为空");
+    const dup = store.tags.find(
+      (t) => t.id !== id && t.name.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    if (dup) throw new Error(`已存在名为「${dup.name}」的标签`);
+    tag.name = cleanName;
+  }
+  if (patch.color !== undefined) {
+    tag.color = sanitizeHexColor(patch.color, tag.color);
+  }
+  if (patch.groupId !== undefined && store.tagGroups.some((g) => g.id === patch.groupId)) {
+    tag.groupId = patch.groupId;
+  }
+  if (patch.desc !== undefined) {
+    tag.desc = String(patch.desc || "").trim().slice(0, 120);
+  }
+  if (patch.pinned !== undefined) {
+    tag.pinned = Boolean(patch.pinned);
+  }
+  return tag;
+}
+
+export function deleteTag(store, id) {
+  const idx = store.tags.findIndex((t) => t.id === id);
+  if (idx < 0) return null;
+  const [removed] = store.tags.splice(idx, 1);
+  for (const b of store.bookmarks) {
+    if (b.tags.includes(id)) {
+      b.tags = b.tags.filter((x) => x !== id);
+    }
+  }
+  store.autoRules = store.autoRules.filter((r) => r.tagId !== id);
+  return removed;
+}
+
+export function mergeTags(store, sourceTagId, targetTagId) {
+  if (!sourceTagId || !targetTagId || sourceTagId === targetTagId) {
+    throw new Error("请选择两个不同的标签进行合并");
+  }
+  const source = getTagById(store, sourceTagId);
+  const target = getTagById(store, targetTagId);
+  if (!source || !target) {
+    throw new Error("所选标签不存在");
+  }
+
+  let affectedBookmarks = 0;
+  for (const b of store.bookmarks) {
+    if (b.tags.includes(sourceTagId)) {
+      b.tags = b.tags.filter((x) => x !== sourceTagId);
+      if (!b.tags.includes(targetTagId)) {
+        b.tags.push(targetTagId);
+      }
+      affectedBookmarks += 1;
+    }
+  }
+
+  const dedupRules = [];
+  const seenKey = new Set();
+  for (const r of store.autoRules) {
+    const nextTagId = r.tagId === sourceTagId ? targetTagId : r.tagId;
+    const key = `${r.match.toLowerCase()}::${nextTagId}`;
+    if (seenKey.has(key)) continue;
+    seenKey.add(key);
+    dedupRules.push({ ...r, tagId: nextTagId });
+  }
+  store.autoRules = dedupRules;
+  store.tags = store.tags.filter((t) => t.id !== sourceTagId);
+  return { source, target, affectedBookmarks };
+}
+
+export function createTagGroup(store, name) {
+  const cleanName = String(name || "").trim().slice(0, 32) || "新建标签分组";
+  const group = {
+    id: nextUid("grp"),
+    name: cleanName,
+    collapsed: false
+  };
+  store.tagGroups.push(group);
+  return group;
+}
+
+export function renameTagGroup(store, id, name) {
+  const group = store.tagGroups.find((g) => g.id === id);
+  if (!group) return null;
+  const clean = String(name || "").trim().slice(0, 32);
+  if (!clean) return group;
+  group.name = clean;
+  return group;
+}
+
+export function moveTagGroup(store, id, delta) {
+  const idx = store.tagGroups.findIndex((g) => g.id === id);
+  const nextIdx = idx + delta;
+  if (idx < 0 || nextIdx < 0 || nextIdx >= store.tagGroups.length) return false;
+  [store.tagGroups[idx], store.tagGroups[nextIdx]] = [
+    store.tagGroups[nextIdx],
+    store.tagGroups[idx]
+  ];
+  return true;
+}
+
+export function deleteTagGroup(store, id) {
+  if (store.tagGroups.length <= 1) {
+    throw new Error("至少保留一个标签分组");
+  }
+  const idx = store.tagGroups.findIndex((g) => g.id === id);
+  if (idx < 0) return null;
+  const [removed] = store.tagGroups.splice(idx, 1);
+  const fallbackGroup = store.tagGroups[0];
+  let movedTagsCount = 0;
+  for (const t of store.tags) {
+    if (t.groupId === id) {
+      t.groupId = fallbackGroup.id;
+      movedTagsCount += 1;
+    }
+  }
+  return { removed, fallbackGroup, movedTagsCount };
+}
+
+export function addAutoRule(store, { match, tagId }) {
+  const cleanMatch = String(match || "").trim().slice(0, 80);
+  if (!cleanMatch) throw new Error("请输入网址或关键词");
+  if (!getTagById(store, tagId)) throw new Error("请选择有效标签");
+  const duplicate = store.autoRules.find(
+    (r) => r.match.toLowerCase() === cleanMatch.toLowerCase() && r.tagId === tagId
+  );
+  if (duplicate) return duplicate;
+  const rule = { id: nextUid("rule"), match: cleanMatch, tagId };
+  store.autoRules.push(rule);
+  return rule;
+}
+
+export function deleteAutoRule(store, id) {
+  const before = store.autoRules.length;
+  store.autoRules = store.autoRules.filter((r) => r.id !== id);
+  return before - store.autoRules.length;
+}
+
+export function getDuplicateGroups(store) {
+  const buckets = new Map();
+  for (const b of store.bookmarks) {
+    if (b.deletedAt) continue;
+    const key = b.normalizedUrl || normalizeUrl(b.url);
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(b);
+  }
+  return [...buckets.entries()]
+    .filter(([, arr]) => arr.length > 1)
+    .map(([normalizedUrl, items]) => ({ normalizedUrl, items }));
+}
+
+function scorePrimaryCandidate(b) {
+  return (
+    (b.pinned ? 10000 : 0) +
+    b.tags.length * 100 +
+    (b.note ? 30 : 0) +
+    (b.chromeBookmarkId ? 10 : 0)
+  );
+}
+
+export function mergeAllDuplicates(store, now = Date.now()) {
+  const groups = getDuplicateGroups(store);
+  let mergedGroupsCount = 0;
+  let movedToTrashCount = 0;
+
+  for (const { items } of groups) {
+    const sorted = [...items].sort((a, b) => {
+      const diff = scorePrimaryCandidate(b) - scorePrimaryCandidate(a);
+      return diff !== 0 ? diff : a.addedAt - b.addedAt;
+    });
+    const primary = sorted[0];
+    const duplicates = sorted.slice(1);
+    const notes = new Set();
+    if (primary.note) notes.add(primary.note);
+
+    for (const copy of duplicates) {
+      for (const tid of copy.tags) {
+        if (!primary.tags.includes(tid)) primary.tags.push(tid);
+      }
+      if (copy.note) notes.add(copy.note);
+      if (!primary.folderPath && copy.folderPath) {
+        primary.folderPath = copy.folderPath;
+      }
+      copy.deletedAt = now;
+      movedToTrashCount += 1;
+    }
+
+    primary.note = [...notes].join(" · ").slice(0, 240);
+    mergedGroupsCount += 1;
+  }
+
+  return { mergedGroupsCount, movedToTrashCount };
+}
+
+export function autoTagUntaggedBookmarks(store) {
+  let taggedCount = 0;
+  for (const b of store.bookmarks) {
+    if (b.deletedAt || b.tags.length > 0) continue;
+
+    applyAutoRulesToBookmark(store, b);
+    if (b.tags.length === 0) {
+      const hay = `${b.title} ${b.domain} ${b.folderPath}`.toLowerCase();
+      for (const t of store.tags) {
+        const cleanName = t.name.trim().toLowerCase();
+        if (cleanName.length >= 2 && hay.includes(cleanName)) {
+          b.tags.push(t.id);
+        }
+      }
+    }
+    if (b.tags.length > 0) taggedCount += 1;
+  }
+  return { taggedCount };
+}
+
+export function getFolderList(store) {
+  const set = new Set();
+  for (const b of store.bookmarks) {
+    if (!b.deletedAt && b.folderPath) {
+      set.add(b.folderPath);
+    }
+  }
+  return [...set].sort((a, b) => a.localeCompare(b, "zh-CN"));
+}
+
+export function queryBookmarks(
+  store,
+  {
+    view = "all",
+    folderPath = "",
+    selectedTags = [],
+    matchMode = "and",
+    search = "",
+    sort = "recent"
+  } = {}
+) {
+  const tagNameMap = new Map(store.tags.map((t) => [t.id, t.name.toLowerCase()]));
+  const q = String(search || "").trim().toLowerCase();
+
+  let dupIds = null;
+  if (view === "duplicates") {
+    dupIds = new Set();
+    for (const grp of getDuplicateGroups(store)) {
+      for (const item of grp.items) dupIds.add(item.id);
+    }
+  }
+
+  const out = [];
+  for (const b of store.bookmarks) {
+    if (view === "trash") {
+      if (!b.deletedAt) continue;
+    } else {
+      if (b.deletedAt) continue;
+      if (view === "pinned" && !b.pinned) continue;
+      if (view === "untagged" && b.tags.length > 0) continue;
+      if (view === "duplicates" && !dupIds.has(b.id)) continue;
+      if (view === "folder" && folderPath && b.folderPath !== folderPath) continue;
+
+      if (selectedTags.length > 0) {
+        const hit =
+          matchMode === "or"
+            ? selectedTags.some((tid) => b.tags.includes(tid))
+            : selectedTags.every((tid) => b.tags.includes(tid));
+        if (!hit) continue;
+      }
+    }
+
+    if (q) {
+      const hitTag = b.tags.some((tid) => (tagNameMap.get(tid) || "").includes(q));
+      if (
+        !b.title.toLowerCase().includes(q) &&
+        !b.url.toLowerCase().includes(q) &&
+        !b.domain.toLowerCase().includes(q) &&
+        !(b.note || "").toLowerCase().includes(q) &&
+        !hitTag
+      ) {
+        continue;
+      }
+    }
+    out.push(b);
+  }
+
+  if (view === "duplicates") {
+    out.sort(
+      (a, b) =>
+        a.normalizedUrl.localeCompare(b.normalizedUrl) || a.addedAt - b.addedAt
+    );
+  } else if (sort === "domain") {
+    out.sort(
+      (a, b) =>
+        a.domain.localeCompare(b.domain) ||
+        a.title.localeCompare(b.title, "zh-CN")
+    );
+  } else if (sort === "title") {
+    out.sort((a, b) => a.title.localeCompare(b.title, "zh-CN"));
+  } else {
+    out.sort((a, b) => b.addedAt - a.addedAt);
+  }
+
+  return out;
+}
+
+function escapeHtmlAttr(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function formatDateTag(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}_${pad(
+    date.getHours()
+  )}${pad(date.getMinutes())}`;
+}
+
+function groupBookmarksByTagHierarchy(store, items) {
+  const activeItems = (Array.isArray(items) ? items : store.bookmarks).filter(
+    (b) => b && !b.deletedAt
+  );
+  const tagMap = new Map(store.tags.map((t) => [t.id, t]));
+  const buckets = new Map();
+  const untagged = [];
+
+  for (const b of activeItems) {
+    const firstValidTag = (b.tags || []).find((tid) => tagMap.has(tid));
+    if (!firstValidTag) {
+      untagged.push(b);
+      continue;
+    }
+    if (!buckets.has(firstValidTag)) buckets.set(firstValidTag, []);
+    buckets.get(firstValidTag).push(b);
+  }
+
+  const groupNodes = [];
+  for (const grp of store.tagGroups) {
+    const tagEntries = [];
+    for (const tag of store.tags) {
+      if (tag.groupId !== grp.id) continue;
+      const list = buckets.get(tag.id);
+      if (list && list.length > 0) {
+        tagEntries.push({ tag, bookmarks: list });
+      }
+    }
+    if (tagEntries.length > 0) {
+      groupNodes.push({ group: grp, tagEntries });
+    }
+  }
+
+  return { groupNodes, untagged };
+}
+
+export function exportBookmarksJson(store, { scopeItems = null } = {}) {
+  const list = (scopeItems || store.bookmarks).filter((b) => b && !b.deletedAt);
+  const payload = {
+    format: "webss_bookmarks_backup_v1",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    defaultBatchSize: store.defaultBatchSize,
+    tagGroups: store.tagGroups,
+    tags: store.tags,
+    autoRules: store.autoRules,
+    bookmarks: list
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function importBookmarksJson(store, jsonText, now = Date.now()) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(jsonText || ""));
+  } catch {
+    throw new Error("备份文件格式无效，无法解析 JSON");
+  }
+
+  const rawBookmarks = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.bookmarks)
+    ? parsed.bookmarks
+    : Array.isArray(parsed?.tabs)
+    ? parsed.tabs
+    : null;
+
+  if (!rawBookmarks) {
+    throw new Error("备份文件中未找到有效书签数据");
+  }
+
+  const groupIdMap = new Map();
+  let addedGroups = 0;
+  if (Array.isArray(parsed?.tagGroups)) {
+    for (const rawG of parsed.tagGroups) {
+      const gName = String(rawG?.name || "").trim().slice(0, 32);
+      if (!gName) continue;
+      const existing = store.tagGroups.find(
+        (g) => g.name.trim().toLowerCase() === gName.toLowerCase()
+      );
+      if (existing) {
+        groupIdMap.set(rawG.id, existing.id);
+      } else {
+        const created = createTagGroup(store, gName);
+        groupIdMap.set(rawG.id, created.id);
+        addedGroups += 1;
+      }
+    }
+  }
+
+  const tagIdMap = new Map();
+  let addedTags = 0;
+  if (Array.isArray(parsed?.tags)) {
+    for (const rawT of parsed.tags) {
+      const tName = String(rawT?.name || "").trim().slice(0, 24);
+      if (!tName) continue;
+      const existing = getTagByNameInsensitive(store, tName);
+      if (existing) {
+        tagIdMap.set(rawT.id, existing.id);
+      } else {
+        const targetGroupId = groupIdMap.get(rawT.groupId) || store.tagGroups[0]?.id;
+        const created = createTag(store, {
+          name: tName,
+          color: rawT.color,
+          groupId: targetGroupId,
+          desc: rawT.desc || "",
+          pinned: Boolean(rawT.pinned)
+        });
+        tagIdMap.set(rawT.id, created.id);
+        addedTags += 1;
+      }
+    }
+  }
+
+  if (Array.isArray(parsed?.autoRules)) {
+    for (const rawR of parsed.autoRules) {
+      const mappedTagId = tagIdMap.get(rawR?.tagId) || (getTagById(store, rawR?.tagId)?.id || "");
+      const m = String(rawR?.match ?? rawR?.keyword ?? "").trim();
+      if (m && mappedTagId) {
+        addAutoRule(store, { match: m, tagId: mappedTagId });
+      }
+    }
+  }
+
+  const byNormUrl = new Map();
+  for (const b of store.bookmarks) {
+    if (!b.deletedAt && b.normalizedUrl && !byNormUrl.has(b.normalizedUrl)) {
+      byNormUrl.set(b.normalizedUrl, b);
+    }
+  }
+
+  let addedBookmarks = 0;
+  let updatedBookmarks = 0;
+  const newlyAdded = [];
+
+  for (const rawB of rawBookmarks) {
+    if (rawB?.deletedAt) continue;
+    const url = normalizeUserUrlInput(rawB?.url);
+    if (!url) continue;
+    const normUrl = normalizeUrl(url);
+    const domain = extractCleanDomain(url);
+    const title = String(rawB?.title || "").trim() || domain || url;
+    const note = String(rawB?.note || "").trim().slice(0, 240);
+    const folderPath = String(rawB?.folderPath || "").trim().slice(0, 120);
+
+    const mappedTagIds = [];
+    if (Array.isArray(rawB?.tags)) {
+      for (const oldTid of rawB.tags) {
+        const tid = tagIdMap.get(oldTid) || (getTagById(store, oldTid)?.id || "");
+        if (tid && !mappedTagIds.includes(tid)) mappedTagIds.push(tid);
+      }
+    }
+
+    const existing = byNormUrl.get(normUrl);
+    if (existing) {
+      let touched = false;
+      for (const tid of mappedTagIds) {
+        if (!existing.tags.includes(tid)) {
+          existing.tags.push(tid);
+          touched = true;
+        }
+      }
+      if (!existing.note && note) {
+        existing.note = note;
+        touched = true;
+      }
+      if (touched) updatedBookmarks += 1;
+      continue;
+    }
+
+    const item = {
+      id: nextUid("bm"),
+      chromeBookmarkId: null,
+      title: title.slice(0, 240),
+      url,
+      normalizedUrl: normUrl,
+      domain,
+      note,
+      folderPath,
+      tags: mappedTagIds,
+      pinned: Boolean(rawB?.pinned),
+      deletedAt: null,
+      addedAt: Number.isFinite(rawB?.addedAt) && rawB.addedAt > 0 ? Number(rawB.addedAt) : now
+    };
+    newlyAdded.push(item);
+    byNormUrl.set(normUrl, item);
+    addedBookmarks += 1;
+  }
+
+  if (newlyAdded.length > 0) {
+    store.bookmarks.unshift(...newlyAdded);
+  }
+
+  return { addedBookmarks, updatedBookmarks, addedTags, addedGroups };
+}
+
+export function importNetscapeHtmlIntoState(
+  store,
+  htmlText,
+  { folderNamesToTags = true, now = Date.now() } = {}
+) {
+  const parsed = parseNetscapeBookmarkHtml(htmlText, { sourceLabel: "书签文件导入" });
+  const parsedTabs = Array.isArray(parsed) ? parsed : parsed?.tabs || [];
+  const flatEntries = parsedTabs.map((t) => ({
+    chromeBookmarkId: null,
+    title: t.title,
+    url: t.url,
+    normalizedUrl: t.cleanUrl,
+    domain: (t.domain || "").replace(/^www\./, ""),
+    folderPath: t.existingGroupTitle || "",
+    addedAt: now
+  }));
+  return syncChromeBookmarksIntoState(store, flatEntries, {
+    folderNamesToTags,
+    applyRules: true,
+    now
+  });
+}
+
+export function exportBookmarksNetscapeHtml(store, items = null) {
+  const { groupNodes, untagged } = groupBookmarksByTagHierarchy(store, items);
+  const ts = Math.floor(Date.now() / 1000);
+  const lines = [
+    "<!DOCTYPE NETSCAPE-Bookmark-file-1>",
+    "<!-- Generated by webss Bookmark & Tag Manager -->",
+    '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
+    "<TITLE>webss 标签书签导出</TITLE>",
+    "<H1>webss 标签书签导出</H1>",
+    "<DL><p>"
+  ];
+
+  const writeLink = (indent, b) => {
+    const label = b.note ? `${b.title} — ${b.note}` : b.title;
+    const addedSec = Math.floor((b.addedAt || Date.now()) / 1000);
+    lines.push(
+      `${indent}<DT><A HREF="${escapeHtmlAttr(b.url)}" ADD_DATE="${addedSec}">${escapeHtmlAttr(
+        label
+      )}</A>`
+    );
+  };
+
+  for (const { group, tagEntries } of groupNodes) {
+    lines.push(`  <DT><H3 ADD_DATE="${ts}">${escapeHtmlAttr(group.name)}</H3>`);
+    lines.push("  <DL><p>");
+    for (const { tag, bookmarks } of tagEntries) {
+      lines.push(`    <DT><H3 ADD_DATE="${ts}">${escapeHtmlAttr(tag.name)}</H3>`);
+      lines.push("    <DL><p>");
+      for (const b of bookmarks) {
+        writeLink("      ", b);
+      }
+      lines.push("    </DL><p>");
+    }
+    lines.push("  </DL><p>");
+  }
+
+  if (untagged.length > 0) {
+    lines.push(`  <DT><H3 ADD_DATE="${ts}">未贴标签</H3>`);
+    lines.push("  <DL><p>");
+    for (const b of untagged) {
+      writeLink("    ", b);
+    }
+    lines.push("  </DL><p>");
+  }
+
+  lines.push("</DL><p>");
+  return lines.join("\n");
+}
+
+export function exportBookmarksMarkdown(store, items = null) {
+  const { groupNodes, untagged } = groupBookmarksByTagHierarchy(store, items);
+  const lines = [`# webss 书签清单 (${new Date().toLocaleDateString("zh-CN")})`, ""];
+
+  for (const { group, tagEntries } of groupNodes) {
+    lines.push(`## ${group.name}`, "");
+    for (const { tag, bookmarks } of tagEntries) {
+      lines.push(`### ${tag.name}`, "");
+      for (const b of bookmarks) {
+        lines.push(`- [${b.title}](${b.url})${b.note ? ` — ${b.note}` : ""}`);
+      }
+      lines.push("");
+    }
+  }
+
+  if (untagged.length > 0) {
+    lines.push("## 未贴标签", "");
+    for (const b of untagged) {
+      lines.push(`- [${b.title}](${b.url})${b.note ? ` — ${b.note}` : ""}`);
+    }
+    lines.push("");
+  }
+
+  return lines.join("\n").trim() + "\n";
+}
+
+export async function writeBookmarksToChrome(
+  store,
+  items = null,
+  { parentId = "1", rootFolderName = "" } = {},
+  chromeApi = globalThis.chrome
+) {
+  if (!chromeApi?.bookmarks?.create) {
+    throw new Error("当前环境不支持写入 Chrome 书签");
+  }
+  const { groupNodes, untagged } = groupBookmarksByTagHierarchy(store, items);
+  if (groupNodes.length === 0 && untagged.length === 0) {
+    throw new Error("当前范围内没有可写入的书签");
+  }
+
+  let targetParentId = parentId;
+  try {
+    if (chromeApi.bookmarks.get) {
+      await chromeApi.bookmarks.get(targetParentId);
+    }
+  } catch {
+    const tree = chromeApi.bookmarks.getTree ? await chromeApi.bookmarks.getTree() : null;
+    targetParentId = tree?.[0]?.children?.[0]?.id || "1";
+  }
+
+  const folderTitle = rootFolderName.trim() || `webss_标签书签_${formatDateTag()}`;
+  const rootNode = await chromeApi.bookmarks.create({
+    parentId: targetParentId,
+    title: folderTitle
+  });
+
+  let createdFolders = 0;
+  let createdBookmarks = 0;
+
+  for (const { group, tagEntries } of groupNodes) {
+    const groupFolder = await chromeApi.bookmarks.create({
+      parentId: rootNode.id,
+      title: group.name
+    });
+    createdFolders += 1;
+
+    for (const { tag, bookmarks } of tagEntries) {
+      const tagFolder = await chromeApi.bookmarks.create({
+        parentId: groupFolder.id,
+        title: tag.name
+      });
+      createdFolders += 1;
+      for (const b of bookmarks) {
+        await chromeApi.bookmarks.create({
+          parentId: tagFolder.id,
+          title: b.note ? `${b.title} — ${b.note}` : b.title,
+          url: b.url
+        });
+        createdBookmarks += 1;
+      }
+    }
+  }
+
+  if (untagged.length > 0) {
+    const untaggedFolder = await chromeApi.bookmarks.create({
+      parentId: rootNode.id,
+      title: "未贴标签"
+    });
+    createdFolders += 1;
+    for (const b of untagged) {
+      await chromeApi.bookmarks.create({
+        parentId: untaggedFolder.id,
+        title: b.note ? `${b.title} — ${b.note}` : b.title,
+        url: b.url
+      });
+      createdBookmarks += 1;
+    }
+  }
+
+  return {
+    rootFolderId: rootNode.id,
+    rootFolderTitle: folderTitle,
+    createdFolders,
+    createdBookmarks
+  };
+}

@@ -59,6 +59,7 @@ import {
   downloadTextFile,
   saveToChromeBookmarks
 } from "./organizer.js";
+import { createBookmarksWorkspace } from "./bookmarks-ui.js";
 
 const STORAGE_KEYS = {
   SETTINGS: "webss_settings_v2",
@@ -418,6 +419,9 @@ const el = {
   modeListBtn: document.getElementById("modeListBtn"),
   modeChatBtn: document.getElementById("modeChatBtn"),
   chatToolbarTitle: document.getElementById("chatToolbarTitle"),
+  islandTabBookmarks: document.getElementById("islandTabBookmarks"),
+  bookmarksToolbarTitle: document.getElementById("bookmarksToolbarTitle"),
+  bookmarksSection: document.getElementById("bookmarksSection"),
   sortingStageContainer: document.getElementById("sortingStageContainer"),
   acceptAllSuggestionsBtn: document.getElementById("acceptAllSuggestionsBtn"),
   tabsList: document.getElementById("tabsList"),
@@ -430,6 +434,24 @@ const el = {
 };
 
 let sortingStage = null;
+let bookmarksWorkspace = null;
+
+function ensureBookmarksWorkspace() {
+  if (bookmarksWorkspace) return bookmarksWorkspace;
+  if (!el.bookmarksSection) return null;
+  bookmarksWorkspace = createBookmarksWorkspace({
+    container: el.bookmarksSection,
+    showToast,
+    getWebssTabsSnapshot: () => ({ tabs: state.tabs, categories: state.categories }),
+    storage: { get: storageGet, set: storageSet }
+  });
+  return bookmarksWorkspace;
+}
+
+function openBookmarksWorkspace() {
+  closeIsland();
+  setWorkspaceMode("bookmarks");
+}
 
 async function openTabInBrowser(tab) {
   if (!tab?.url) return;
@@ -686,7 +708,7 @@ function ensureSortingStage() {
 }
 
 function setWorkspaceMode(mode) {
-  const next = mode === "sorting" || mode === "chat" ? mode : "list";
+  const next = mode === "sorting" || mode === "chat" || mode === "bookmarks" ? mode : "list";
   state.viewMode = next;
   el.modeSortBtn?.classList.toggle("active", next === "sorting");
   el.modeListBtn?.classList.toggle("active", next === "list");
@@ -695,17 +717,22 @@ function setWorkspaceMode(mode) {
   el.modeListBtn?.setAttribute("aria-pressed", next === "list" ? "true" : "false");
   el.modeChatBtn?.setAttribute("aria-pressed", next === "chat" ? "true" : "false");
   el.toggleArchitectBtn?.classList.toggle("active", next === "chat" && !state.activeIslandPanel);
+  el.islandTabBookmarks?.classList.toggle("active", next === "bookmarks" && !state.activeIslandPanel);
 
   el.sortingStageContainer?.classList.toggle("hidden", next !== "sorting");
   el.tabsList?.classList.toggle("hidden", next !== "list");
   el.architectSection?.classList.toggle("hidden", next !== "chat");
   el.chatToolbarTitle?.classList.toggle("hidden", next !== "chat");
+  el.bookmarksSection?.classList.toggle("hidden", next !== "bookmarks");
+  el.bookmarksToolbarTitle?.classList.toggle("hidden", next !== "bookmarks");
 
   const resultsPane = document.querySelector(".results-pane");
   resultsPane?.classList.toggle("is-sorting-mode", next === "sorting");
   resultsPane?.classList.toggle("is-chat-mode", next === "chat");
+  resultsPane?.classList.toggle("is-bookmarks-mode", next === "bookmarks");
 
   if (next === "sorting") {
+    bookmarksWorkspace?.unmount?.();
     const stage = ensureSortingStage();
     const visibleTabs = state.tabs.filter((t) => tabMatchesSourceFilter(t));
     const stats = getReverifyStats();
@@ -720,10 +747,15 @@ function setWorkspaceMode(mode) {
     if (sortingStage) {
       sortingStage.pauseReplay();
     }
-    if (next === "chat") {
-      renderArchitectControls();
-      renderArchitectChat();
-      syncArchitectEngineBadge();
+    if (next === "bookmarks") {
+      ensureBookmarksWorkspace()?.mount();
+    } else {
+      bookmarksWorkspace?.unmount?.();
+      if (next === "chat") {
+        renderArchitectControls();
+        renderArchitectChat();
+        syncArchitectEngineBadge();
+      }
     }
   }
   renderWorkflowGuideBar();
@@ -1047,6 +1079,10 @@ function openIslandPanel(panelId, { focusEl = null } = {}) {
     openArchitectWorkspace({ focusInput: true });
     return;
   }
+  if (panelId === "bookmarks") {
+    openBookmarksWorkspace();
+    return;
+  }
 
   const panels = getIslandPanelsMap();
   const tabs = getIslandTabsMap();
@@ -1065,6 +1101,7 @@ function openIslandPanel(panelId, { focusEl = null } = {}) {
       tabBtn?.classList.toggle("active", id === panelId);
     }
     el.toggleArchitectBtn?.classList.remove("active");
+    el.islandTabBookmarks?.classList.remove("active");
 
     el.islandDrawerTitle.textContent = meta.title;
     el.islandDrawerSubtitle.textContent = meta.subtitle;
@@ -1112,6 +1149,7 @@ function closeIsland() {
       tabBtn?.classList.remove("active");
     }
     el.toggleArchitectBtn?.classList.toggle("active", state.viewMode === "chat");
+    el.islandTabBookmarks?.classList.toggle("active", state.viewMode === "bookmarks");
 
     el.dynamicIsland.dataset.expanded = "false";
     el.dynamicIsland.dataset.wide = "false";
@@ -1145,10 +1183,28 @@ function isEngineConfigured() {
 
 let toastTimer = null;
 let toastHideTimer = null;
-function showToast(message, type = "info", duration = 3800) {
+function showToast(message, type = "info", duration = 3800, action = null) {
   clearTimeout(toastTimer);
   clearTimeout(toastHideTimer);
-  el.toast.textContent = message;
+
+  if (action && typeof action.onUndo === "function") {
+    const msgSpan = document.createElement("span");
+    msgSpan.textContent = message;
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "bm-toast-undo";
+    undoBtn.textContent = action.label || "撤回";
+    undoBtn.addEventListener("click", () => {
+      clearTimeout(toastTimer);
+      clearTimeout(toastHideTimer);
+      el.toast.classList.remove("is-visible");
+      action.onUndo();
+    });
+    el.toast.replaceChildren(msgSpan, undoBtn);
+  } else {
+    el.toast.textContent = message;
+  }
+
   el.toast.className = `toast ${type}`;
   requestAnimationFrame(() => {
     el.toast.classList.add("is-visible");
@@ -1277,6 +1333,7 @@ function flushPendingSaves() {
   if (sessionSaveTimer) {
     saveSession();
   }
+  bookmarksWorkspace?.flushSave?.();
 }
 
 async function saveArchitectState() {
@@ -1733,7 +1790,7 @@ function renderWorkflowGuideBar() {
       } else {
         state.activeFilter = "__review__";
         state.page = 1;
-        if (state.viewMode === "chat") setWorkspaceMode("list");
+        if (state.viewMode !== "list") setWorkspaceMode("list");
         renderCategoryNav();
         renderTabsList();
       }
@@ -4375,6 +4432,7 @@ async function handleImportFiles(fileList) {
     renderSourcesUi();
     renderCategoryNav();
     renderTabsList();
+    if (state.viewMode === "bookmarks") setWorkspaceMode("sorting");
     syncSortingStage({ resetState: true });
 
     showToast(
@@ -5138,6 +5196,7 @@ function bindEvents() {
   el.islandTabEngine.addEventListener("click", () => toggleIslandPanel("engine"));
   el.islandTabClassify.addEventListener("click", () => toggleIslandPanel("classify"));
   el.islandTabOutput.addEventListener("click", () => toggleIslandPanel("output"));
+  el.islandTabBookmarks?.addEventListener("click", () => openBookmarksWorkspace());
   el.islandViewTriggerBtn?.addEventListener("click", () => openIslandPanel("views"));
   el.toolbarViewTriggerBtn?.addEventListener("click", () => openIslandPanel("views"));
   el.islandBrandBtn.addEventListener("click", () => {
@@ -5169,6 +5228,8 @@ function bindEvents() {
     if (e.key === "Escape") {
       if (state.activeIslandPanel) {
         closeIsland();
+      } else if (state.viewMode === "bookmarks" && bookmarksWorkspace?.handleEscape?.()) {
+        return;
       } else if (document.activeElement === el.searchInput) {
         if (state.searchQuery) {
           state.searchQuery = "";
@@ -5186,6 +5247,10 @@ function bindEvents() {
     if (!isTyping && e.key === "/") {
       e.preventDefault();
       closeIsland();
+      if (state.viewMode === "bookmarks") {
+        bookmarksWorkspace?.focusSearch?.();
+        return;
+      }
       if (state.viewMode !== "list") setWorkspaceMode("list");
       requestAnimationFrame(() => {
         el.searchInput.focus();
@@ -5228,6 +5293,7 @@ function bindEvents() {
       } else {
         state.activeFilter = "__review__";
         state.page = 1;
+        if (state.viewMode !== "list") setWorkspaceMode("list");
         renderCategoryNav();
         renderTabsList();
       }
@@ -5587,6 +5653,7 @@ function bindEvents() {
       renderSourcesUi();
       renderCategoryNav();
       renderTabsList();
+      if (state.viewMode === "bookmarks") setWorkspaceMode("sorting");
       syncSortingStage({ resetState: true });
       closeIsland();
 
@@ -5865,6 +5932,7 @@ function bindEvents() {
         includeLowValue: !el.optSkipTemp?.checked,
         includeSourceTag: shouldIncludeSourcePrefix()
       });
+      bookmarksWorkspace?.markExternalSyncPending?.();
       const subText = res.createdSubFolders > 0 ? `、${res.createdSubFolders} 个二级子目录` : "";
       showToast(
         `已创建书签文件夹「${res.rootFolderTitle}」：共 ${res.createdFolders} 个一级目录${subText}、${res.createdBookmarks} 条书签。`,
