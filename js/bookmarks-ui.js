@@ -1753,7 +1753,7 @@ export function createBookmarksWorkspace({
         elNode(
           "div",
           { className: "bm-empty-state" },
-          elNode("h3", { className: "bm-empty-title", text: "这里暂时没有匹配的书签" }),
+          elNode("h2", { className: "bm-empty-title", text: "这里暂时没有匹配的书签" }),
           elNode("p", {
             className: "bm-empty-desc",
             text:
@@ -1778,7 +1778,7 @@ export function createBookmarksWorkspace({
       elNode(
         "div",
         { className: "bm-empty-state" },
-        elNode("h3", { className: "bm-empty-title", text: "开始轻松管理你的书签" }),
+        elNode("h2", { className: "bm-empty-title", text: "开始轻松管理你的书签" }),
         elNode("p", {
           className: "bm-empty-desc",
           text:

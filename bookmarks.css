@@ -512,12 +512,14 @@
 
 .bm-nav-row.is-active {
   background: rgba(0, 122, 255, 0.10);
-  color: var(--mac-blue-text);
+  color: #0055B8;
   font-weight: 600;
+  letter-spacing: var(--mac-ls-heading-cn);
 }
 
 [data-theme="dark"] .bm-nav-row.is-active {
-  background: rgba(10, 132, 255, 0.20);
+  background: rgba(10, 132, 255, 0.22);
+  color: #7CC0FF;
 }
 
 .bm-nav-label {
@@ -534,7 +536,7 @@
 }
 
 .bm-nav-row.is-active .bm-nav-count {
-  color: var(--mac-blue-text);
+  color: inherit;
 }
 
 .bm-side-footer {
@@ -1235,7 +1237,7 @@
   font-family: var(--mac-font-sans);
   font-size: var(--mac-size-callout);
   line-height: var(--mac-lh-callout);
-  color: var(--mac-label-3);
+  color: var(--mac-label-2);
 }
 
 .bm-field-label {

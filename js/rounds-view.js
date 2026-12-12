@@ -1681,7 +1681,7 @@ export function createRoundsWorkspace({
               className: `rounds-node ${ctx.sel === n.id ? "is-active" : ""}`,
               style: { paddingLeft: `${8 + depth * 14}px` },
               draggable: true,
-              dataset: { nodeId: n.id },
+              dataset: { nodeId: n.id, depth: String(depth) },
               onDragstart: (e) => {
                 if (e.target.closest(".rounds-node-op-btn, .rounds-node-chevron")) {
                   e.preventDefault();
