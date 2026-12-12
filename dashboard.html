@@ -85,7 +85,7 @@
           <span class="island-nav-sep" aria-hidden="true"></span>
           <button type="button" id="islandTabViews" class="island-tab" data-island-panel="views">视图</button>
           <button type="button" id="toggleCatsEditorBtn" class="island-tab" data-island-panel="categories">目录</button>
-          <a href="rounds.html" target="_blank" rel="noopener" id="openRoundsLink" class="island-tab" title="逐轮分类：未分类池、多级目录、验证与增量新增">逐轮分类</a>
+          <button type="button" id="openRoundsBtn" class="island-tab" title="逐轮分类：未分类池、多级目录树与全量验证">逐轮分类</button>
           <button type="button" id="islandTabBookmarks" class="island-tab" data-island-panel="bookmarks" title="书签与标签化管理（独立工作区，零后台开销）">书签</button>
         </nav>
 
@@ -156,82 +156,97 @@
           </div>
         </section>
 
-        <!-- 第 2 步：连接 AI 引擎 -->
+        <!-- 第 2 步：连接 AI 引擎（对话 Key 与决策 Key 严格独立隔离） -->
         <section id="enginePanel" class="island-panel hidden" data-panel="engine">
-          <div class="panel-row-head">
-            <span class="panel-section-label">模型服务商（实测可用后自动优选）</span>
-            <a id="providerHelpLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="island-link">
-              申请免费 API Key ↗
-            </a>
+          <div class="engine-block">
+            <div class="panel-row-head">
+              <span class="panel-section-label">1. 对话 / 生成模型（AI 对话 · 架构师 · 聚类 · 标准生成）</span>
+              <a id="providerHelpLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="island-link">
+                申请免费 API Key ↗
+              </a>
+            </div>
+
+            <div class="form-grid-2">
+              <div class="field-group">
+                <label for="providerSelect">对话服务商</label>
+                <select id="providerSelect">
+                  <option value="gemini">Google Gemini（免费 Gemini 4）</option>
+                  <option value="deepseek">DeepSeek</option>
+                  <option value="local_codex">本地 Codex CLI（免 Key）</option>
+                  <option value="groq">Groq（免费）</option>
+                  <option value="openrouter">OpenRouter（免费）</option>
+                  <option value="siliconflow">硅基流动 SiliconFlow</option>
+                  <option value="chrome_builtin">Chrome 内置 AI（离线）</option>
+                  <option value="custom_openai">自定义 OpenAI / Ollama</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label for="modelSelect">当前对话模型</label>
+                <select id="modelSelect"></select>
+              </div>
+            </div>
+
+            <div class="field-group" id="apiKeyRow">
+              <label for="apiKeyInput" id="apiKeyLabel">对话模型专用 API Key（与下方决策模型严格隔离）</label>
+              <div class="input-group">
+                <input
+                  type="password"
+                  id="apiKeyInput"
+                  placeholder="AIza... / AQ.... / sk-... / gsk_... / sk-or-v1-..."
+                  autocomplete="off"
+                />
+                <button type="button" id="toggleKeyBtn" class="btn btn-island-ghost">显示</button>
+                <button type="button" id="testKeyBtn" class="btn btn-island-primary">实测对话模型</button>
+              </div>
+            </div>
+
+            <div class="field-group hidden" id="baseUrlRow">
+              <label for="baseUrlInput" id="baseUrlLabel">接口地址（Base URL）</label>
+              <div class="input-group">
+                <input type="text" id="baseUrlInput" placeholder="http://127.0.0.1:18765" />
+                <button type="button" id="testLocalBtn" class="btn btn-island-primary">检测连接</button>
+              </div>
+            </div>
+
+            <div id="providerNoteBox" class="hint-text"></div>
+            <div id="apiTestStatus" class="hint-text"></div>
           </div>
 
-          <div class="form-grid-2">
+          <div class="engine-block">
+            <div class="panel-row-head">
+              <span class="panel-section-label">2. 分类引擎与决策模型（独立专用 Key，绝不与对话 Key 互通）</span>
+              <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="island-link">
+                申请决策 Key ↗
+              </a>
+            </div>
+
             <div class="field-group">
-              <label for="providerSelect">服务商</label>
-              <select id="providerSelect">
-                <option value="gemini">Google Gemini（免费 Gemini 4）</option>
-                <option value="deepseek">DeepSeek</option>
-                <option value="local_codex">本地 Codex CLI（免 Key）</option>
-                <option value="groq">Groq（免费）</option>
-                <option value="openrouter">OpenRouter（免费）</option>
-                <option value="siliconflow">硅基流动 SiliconFlow</option>
-                <option value="chrome_builtin">Chrome 内置 AI（离线）</option>
-                <option value="custom_openai">自定义 OpenAI / Ollama</option>
+              <label for="classifyEngineSelect">批量分类 / 逐轮聚焦引擎</label>
+              <select id="classifyEngineSelect">
+                <option value="gemini_decision">Gemini Decision 1（决策模型 · 仅用下方决策专用 Key · 18页/批）</option>
+                <option value="active_provider_batch">当前对话服务商批量模式（仅用上方对话 Key · 每批 18–25 页）</option>
               </select>
             </div>
-            <div class="field-group">
-              <label for="modelSelect">当前模型（点击实测优选）</label>
-              <select id="modelSelect"></select>
+
+            <div class="field-group" id="separateGeminiKeyBox">
+              <label for="geminiDecisionKeyInput">决策模型专用 API Key（仅给 gemini-decision-1，绝不与上方对话 Key 混用）</label>
+              <div class="input-group">
+                <input
+                  type="password"
+                  id="geminiDecisionKeyInput"
+                  placeholder="AIza...（Google AI Studio 决策模型专用 Key）"
+                  autocomplete="off"
+                />
+                <button type="button" id="toggleDecisionKeyBtn" class="btn btn-island-ghost">显示</button>
+                <button type="button" id="testDecisionKeyBtn" class="btn btn-island-primary">实测决策 Key</button>
+              </div>
+              <div id="decisionKeyTestStatus" class="hint-text"></div>
             </div>
           </div>
-
-          <div class="field-group" id="apiKeyRow">
-            <label for="apiKeyInput" id="apiKeyLabel">API Key（粘贴自动识别厂商）</label>
-            <div class="input-group">
-              <input
-                type="password"
-                id="apiKeyInput"
-                placeholder="AIza... / AQ.... / sk-... / gsk_... / sk-or-v1-..."
-                autocomplete="off"
-              />
-              <button type="button" id="toggleKeyBtn" class="btn btn-island-ghost">显示</button>
-              <button type="button" id="testKeyBtn" class="btn btn-island-primary">实测并优选</button>
-            </div>
-          </div>
-
-          <div class="field-group hidden" id="baseUrlRow">
-            <label for="baseUrlInput" id="baseUrlLabel">接口地址（Base URL）</label>
-            <div class="input-group">
-              <input type="text" id="baseUrlInput" placeholder="http://127.0.0.1:18765" />
-              <button type="button" id="testLocalBtn" class="btn btn-island-primary">检测连接</button>
-            </div>
-          </div>
-
-          <div id="providerNoteBox" class="hint-text"></div>
-          <div id="apiTestStatus" class="hint-text"></div>
 
           <details id="engineAdvancedDetails" class="panel-disclosure">
-            <summary>高级选项（批量引擎 / 网页版免 Key）</summary>
+            <summary>网页版 Gemini 免 Key 协作（剪贴板模式）</summary>
             <div class="disclosure-body">
-              <div class="form-grid-2">
-                <div class="field-group">
-                  <label for="classifyEngineSelect">批量分类引擎</label>
-                  <select id="classifyEngineSelect">
-                    <option value="gemini_decision">Gemini Decision 1（批量概率决策 · 18页/批 · 40K TPM 保护）</option>
-                    <option value="active_provider_batch">当前服务商批量模式（每批 18–25 页）</option>
-                  </select>
-                </div>
-                <div class="field-group hidden" id="separateGeminiKeyBox">
-                  <label for="geminiDecisionKeyInput">Gemini Decision 专用 Key</label>
-                  <input
-                    type="password"
-                    id="geminiDecisionKeyInput"
-                    placeholder="AIza... 或 AQ....（混搭免费决策分类）"
-                    autocomplete="off"
-                  />
-                </div>
-              </div>
-
               <div class="panel-footer-bar">
                 <button type="button" id="toggleWebGeminiBtn" class="btn btn-island-ghost btn-sm">
                   网页版 Gemini 免 Key 协作 ▾
@@ -495,6 +510,10 @@
               <span class="color-dot dot-purple" aria-hidden="true"></span>
               <strong>AI 信息架构师 · 多轮对话</strong>
             </div>
+            <div id="roundsToolbarTitle" class="chat-toolbar-title hidden">
+              <span class="color-dot dot-blue" aria-hidden="true"></span>
+              <strong>逐轮分类 · 未分类池与多级目录树</strong>
+            </div>
             <div id="bookmarksToolbarTitle" class="bm-toolbar-title hidden">
               <span class="color-dot dot-blue" aria-hidden="true"></span>
               <strong>书签管理</strong>
@@ -520,6 +539,8 @@
               <button type="button" id="modeSortBtn" class="view-mode-btn active" title="3D 实时分拣动效视图">分拣</button>
               <button type="button" id="modeListBtn" class="view-mode-btn" title="标签明细清单视图">清单</button>
               <button type="button" id="modeChatBtn" class="view-mode-btn" title="全屏多轮 AI 信息架构师对话">AI 对话</button>
+              <button type="button" id="modeRoundsBtn" class="view-mode-btn" title="逐轮聚焦分类：未分类池、多级目录树与全量验证">逐轮分类</button>
+              <button type="button" id="modeBookmarksBtn" class="view-mode-btn" title="书签与标签化管理（含安全批量打开）" aria-pressed="false">书签</button>
             </div>
             <select id="sourceFilterSelect" class="hidden" title="按浏览器来源筛选">
               <option value="__all__">全部来源</option>
@@ -684,7 +705,10 @@
           </div>
         </section>
 
-        <!-- 新增独立书签与标签管理区（与 #architectSection 同级并列，关闭即释放） -->
+        <!-- 逐轮分类工作台（未分类池 · 无限级目录树 · 聚焦轮 · 全量验证 · 双向同步） -->
+        <section id="roundsSection" class="rounds-workspace hidden" aria-label="逐轮分类工作台"></section>
+
+        <!-- 新增独立书签与标签管理区（与 #architectSection / #roundsSection 同级并列，关闭即释放） -->
         <section id="bookmarksSection" class="bm-section hidden" aria-label="书签与标签管理工作台"></section>
       </section>
     </main>
@@ -699,6 +723,9 @@
       <button type="submit" value="confirm" id="confirmDialogOkBtn" class="btn btn-primary-mono">确认</button>
     </form>
   </dialog>
+
+  <!-- 逐轮分类操作弹窗（新建/聚类/迁移/验证/备份恢复） -->
+  <dialog id="roundsDialog" class="rounds-dialog" aria-modal="true"></dialog>
 
   <script type="module" src="js/app.js"></script>
 </body>

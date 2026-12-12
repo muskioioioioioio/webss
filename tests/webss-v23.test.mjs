@@ -555,7 +555,11 @@ test("v2.6 triple-theme, custom tag composer, multi-pass reverify, default sorti
     "architectSessionsList",
     "architectEngineBadge",
     "stopArchitectBtn",
-    "chatToolbarTitle"
+    "chatToolbarTitle",
+    "modeRoundsBtn",
+    "openRoundsBtn",
+    "roundsSection",
+    "roundsDialog"
   ]) {
     assert.ok(html.includes(`id="${id}"`), `dashboard.html must contain #${id}`);
   }
@@ -588,7 +592,9 @@ test("v2.6 triple-theme, custom tag composer, multi-pass reverify, default sorti
     ".architect-workspace",
     ".architect-sidebar",
     ".architect-session-item",
-    ".hint-text.warn"
+    ".hint-text.warn",
+    ".rounds-workspace",
+    ".is-rounds-mode"
   ]) {
     assert.ok(css.includes(selector), `styles.css must define ${selector}`);
   }
@@ -606,9 +612,12 @@ test("v2.7 production static integrity: zero dev junk, zero innerHTML clears, ze
       `legacy test file for ${ver} must not exist`
     );
   }
+  for (const removedRel of ["rounds.html", "rounds.css", "js/rounds-app.js", "tests/webss-v24.test.mjs"]) {
+    assert.equal(fs.existsSync(path.join(ROOT, removedRel)), false, `${removedRel} must not exist`);
+  }
 
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
-  assert.equal(manifest.version, "2.8.1");
+  assert.equal(manifest.version, "2.8.2");
   assert.ok(Array.isArray(manifest.optional_host_permissions) && manifest.optional_host_permissions.length > 0);
   assert.ok(manifest.description.length <= 132);
   assert.ok(manifest.name.includes("webss"), "manifest.name must identify webss");
@@ -633,7 +642,10 @@ test("v2.7 production static integrity: zero dev junk, zero innerHTML clears, ze
     const src = fs.readFileSync(path.join(ROOT, "js", file), "utf8");
     assert.equal(/\.innerHTML\s*=\s*["']\s*["']/.test(src), false, `js/${file} must not clear nodes via innerHTML = ""`);
   }
-  assert.equal(/\.innerHTML\s*=/.test(appJs), false, "js/app.js must not assign innerHTML anywhere");
+  for (const pureDomFile of ["js/app.js", "js/rounds.js", "js/rounds-engine.js", "js/rounds-view.js"]) {
+    const src = fs.readFileSync(path.join(ROOT, pureDomFile), "utf8");
+    assert.equal(/\.innerHTML\s*=/.test(src), false, `${pureDomFile} must not assign innerHTML anywhere`);
+  }
 
   assert.equal(/hash\s*%/.test(sortingJs), false, "js/sorting-stage.js must not contain hash-based fake category assignment");
   assert.equal(/\.slice\(\s*0\s*,\s*5\s*\)/.test(sortingJs), false, "js/sorting-stage.js must not truncate categories to 5");

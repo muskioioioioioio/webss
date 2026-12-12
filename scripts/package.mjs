@@ -54,7 +54,7 @@ function readPngDimensions(filePath) {
 }
 
 function collectRuntimeFiles(manifest) {
-  const relFiles = ["manifest.json", "background.js", "dashboard.html", "rounds.html", "rounds.css", "styles.css", "bookmarks.css", "LICENSE"];
+  const relFiles = ["manifest.json", "background.js", "dashboard.html", "styles.css", "bookmarks.css", "LICENSE"];
 
   for (const rel of relFiles) {
     const abs = path.join(ROOT, rel);
@@ -137,6 +137,21 @@ function validateExtension() {
   }
   if (/\son[a-z]+\s*=/i.test(dashboardHtml)) {
     fail("dashboard.html must not contain inline on*= event attributes under MV3 CSP");
+  }
+
+  for (const jsRel of [
+    "js/app.js",
+    "js/rounds.js",
+    "js/rounds-engine.js",
+    "js/rounds-view.js",
+    "js/bookmarks-store.js",
+    "js/bookmarks-safe-opener.js",
+    "js/bookmarks-ui.js"
+  ]) {
+    const jsPath = path.join(ROOT, jsRel);
+    if (fs.existsSync(jsPath) && /\.innerHTML\s*=/.test(fs.readFileSync(jsPath, "utf8"))) {
+      fail(`${jsRel} must not assign innerHTML`);
+    }
   }
 
   for (const rel of collectRuntimeFiles(manifest)) {

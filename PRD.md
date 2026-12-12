@@ -1,6 +1,6 @@
 # webss — 产品需求文档（PRD）
 
-> **版本**：v2.7（全屏多会话 AI 对话工作台 · API Key 智能清洗与可读诊断 · 无限次重验与精简标签 · 三主题可拖动灵动岛）  
+> **版本**：v2.8.2（18 页/批决策引擎与 40K TPM 滑动限流 · 四视图统一工作台：`分拣 | 清单 | AI 对话 | 逐轮分类` · 无限级逐轮收敛与双向互通）  
 > **定位**：面向重度浏览器用户的 Chrome Manifest V3 AI 标签页整理扩展（零后端、零误删、多模型/本地 Codex 混合架构）  
 > **目标仓库**：`muskioioioioioio/webss`（项目名：`webss`）
 
@@ -69,10 +69,10 @@
 - URL 规范化：剥离 `utm_*`、`fbclid`、`fb_action_ids`、`gclid`、`msclkid`、`yclid`、`igshid`、`mc_cid`、`mc_eid`、`spm`、`vd_source`、`_hsenc`、`_hsmi` 等跟踪参数与末尾斜杠。
 - 重复页复用策略：仅对唯一主页面调用模型，副本自动继承分类结果，零重复 Token 消耗。
 
-### 4.2 判别式决策引擎 (`js/decisions-api.js`)
+### 4.2 判别式决策引擎与全局限流 (`js/decisions-api.js`, `js/rate-limiter.js`)
 - 接口：`POST https://generativelanguage.googleapis.com/v1beta/decisions`，模型：`gemini-decision-1`。
-- 单次请求共享 `input`（只计 1 次输入 token，输出恒为 0 token），并行评估 `category (choice)`、`keep_value (score)`、`is_useful (noul)`；二级拆分阶段采用轻量单问 `subcategory (choice)`。
-- 工程健壮性：使用 `AbortSignal.any([signal, AbortSignal.timeout(45_000)])` 区分用户主动取消与可重试超时；`429 / 5xx` 遵循 `Retry-After` 指数退避重试；`400` 安全过滤拦截优雅降级归入「待人工确认 / 其他」。
+- **18 页/批共享 input 打包**：分类定义表与评价标准只放在共享 `input`（整批只计 1 次输入，输出恒为 0 token），每条按 ID 绑定独立问题，缺失条目只重跑缺失子集，安全过滤拦截自动二分隔离；同步支持 `keep_value (score)` 与 `subcategory (choice)` 批量判别。
+- **40K TPM / 120 RPM 滑动窗口限流与 429 恢复**：`SlidingWindowRateLimiter` 限制并发 ≤ 2、60s 滑动窗口 40,000 TPM 与 120 RPM（按实际 `promptTokenCount` 校准），`429` 优先遵循 `Retry-After` 否则 `5s→10s→20s→35s` 退避并向界面回调倒计时；`401/403` 快速失败。
 
 ### 4.3 多模型引擎、Gemini 4 实测优选与按需域名权限 (`js/llm-providers.js`, `manifest.json`)
 - **API Key 前缀自动识别**：`AIza` → Google Gemini；`sk-or-v1-` → OpenRouter；`gsk_` → Groq；`sk-` → DeepSeek（可切换硅基流动/自定义）。
@@ -83,23 +83,23 @@
 ### 4.4 本地 Codex CLI 只读安全桥接 (`local-codex-bridge/`)
 - 零依赖 Node.js HTTP 服务，仅监听 `127.0.0.1:18765`，严格放行 `chrome-extension://` Origin 拒绝外部跨域（403），`OPTIONS` 204 返回空响应体并携带 `Vary: Origin`，支持 3s `SIGKILL` 兜底回收与 `SIGINT/SIGTERM` 优雅关闭。
 
-### 4.5 可拖动灵动岛 + 浅色/黑岛/深色三主题 + 默认 3D 分拣台 (`dashboard.html`, `styles.css`, `js/app.js`, `js/sorting-stage.js`)
-- 顶部 macOS 风格灵动岛支持按住把手或标题空白区自由拖动，自动边界夹紧、记住上次位置、`归位`/双击顶部居中回弹，并按 `1 收集 → 2 引擎 → 3 架构师 → 4 分类 → 5 保存` + `视图` / `目录` 组织主流程（配每步状态脚标与下一步直达按钮）。
+### 4.5 可拖动灵动岛 + 三主题 + 四视图工作台 (`dashboard.html`, `styles.css`, `js/app.js`, `js/sorting-stage.js`, `js/rounds*.js`)
+- 顶部 macOS 风格灵动岛支持按住把手或标题空白区自由拖动，自动边界夹紧、记住上次位置、`归位`/双击顶部居中回弹，并按 `1 收集 → 2 引擎 → 3 架构师 → 4 分类 → 5 保存` + `视图` / `目录` / `逐轮分类` 组织工作流。
 - 右上角三段式主题切换（**浅色**：白画布+白岛；**黑岛** `obsidian`：浅色工作台+OLED 黑曜石灵动岛/Toast；**深色** `dark`：暗色工作台+暗色灵动岛），全量写入 `chrome.storage.local`。
-- **默认进入 3D Bento 实时分拣舞台**：开始分类、点击「查看待确认」或从视图切换一级分类时均保持在分拣模式并原位打开对应坞站检视器，仅在点选清单队列或二级子目录时切换到清单模式。
-- 目录编辑器草稿隔离保存，批量操作防抖落盘并于 `pagehide` 自动刷新保存；严格使用 DOM API 与 `replaceChildren`，全量消除 `innerHTML` 与开发期遗留文件。
+- **四视图协同（`分拣 | 清单 | AI 对话 | 逐轮分类`）**：默认进入 3D Bento 实时分拣台；「逐轮分类」直接融入工作台作为第 4 主视图，支持未分类池、无限深度目录树（含每层「其他」兜底与重名校验）、18 页/批聚焦轮、显式迁移检查、当前目录直属聚类细分、单条/批量/整目录放回池子与标准收紧、只读全量验证（显式统计未返回项）、JSON 备份导出/导入恢复，以及与主工作台的目录/结果双向同步。
+- 目录编辑器草稿隔离保存，批量操作防抖落盘并于 `pagehide` 自动刷新保存；核心脚本（`app.js` / `rounds*.js`）严格使用纯 DOM API 与 `replaceChildren`，全量消除 `innerHTML` 与开发期遗留文件。
 
 ### 4.6 大分类二级拆分、多源导入与安全回写 (`js/categories.js`, `js/importer.js`, `js/organizer.js`)
 - `resolveEffectiveCategoryKey` 保障历史/已删分类数据零静默丢失；`optSkipTemp` 可选过滤低价值临时页面；`closeDuplicateTabs` 基于实时标签页状态跳过后置固定页并绝不关闭任何 URL 的最后一个存活主页面。
 
 ### 4.7 多格式测试与零依赖发布打包 (`tests/`, `scripts/package.mjs`)
-- `node scripts/package.mjs` 运行全量测试，校验 MV3 清单、版本号、描述长度、PNG 图标像素尺寸、CSP 合规及零 `dev/` 残留后，输出仅包含运行时必需文件的 `dist/webss-v2.7.1.zip`。
+- `node scripts/package.mjs` 运行全量测试，校验 MV3 清单、版本号、描述长度、PNG 图标像素尺寸、CSP 合规、核心模块零 `innerHTML` 及零 `dev/` 残留后，输出仅包含运行时必需文件的 `dist/webss-v2.8.2.zip`。
 
 ---
 
 ## 5. 后续扩展优化路线图
 
-### P0（已完成 ✅ — v2.1 – v2.7）
+### P0（已完成 ✅ — v2.1 – v2.8.2）
 - [x] **大分类一键自动拆分二级子目录（Hierarchical Split）**
 - [x] **多浏览器 / 多 Chrome Profile 合并导入**
 - [x] **信息架构师多轮对话调整目录 + 决策模型使用场景/分类法指南**
@@ -107,7 +107,9 @@
 - [x] **v2.4 交互降噪与 Gemini 4 Hydrogen 实测优选**
 - [x] **v2.5 默认 3D Bento 分拣舞台 + 浅色/黑岛/深色三主题 + 5 步连贯工作流 + 可拖动灵动岛**
 - [x] **v2.6 无限次重新验证（目录漂移检测 / 仅重验待确认 / 单组与单页重验 / 保护手动调整）+ 2–5 字精准标签命名规范 + 自定义可视化目录编辑器**
-- [x] **v2.7 全屏多会话 AI 对话工作台（`分拣 | 清单 | AI 对话` 三视图 + `field-sizing` 固定底栏 + 中断/重试/思考态）与 API Key 智能清洗、可读错误诊断**
+- [x] **v2.7 全屏多会话 AI 对话工作台（`分拣 | 清单 | AI 对话` + `field-sizing` 固定底栏 + 中断/重试/思考态）与 API Key 智能清洗、可读错误诊断**
+- [x] **v2.8.1 18 页/批 Gemini Decision 打包请求、40K TPM / 120 RPM 滑动窗口限流与 429 倒计时恢复**
+- [x] **v2.8.2 四视图统一工作台（融入「逐轮分类」纯 DOM 视图 + 18 页打包限流接入 + 显式迁移检查 + 当前目录细分 + 双向数据同步与 JSON 备份恢复 + 决策 Key 与对话 Key 严格物理隔离）**
 
 ### P1（分类准确率增强）
 1. **模糊标题正文摘要抓取（可选权限）**

@@ -60,6 +60,7 @@ import {
   saveToChromeBookmarks
 } from "./organizer.js";
 import { createBookmarksWorkspace } from "./bookmarks-ui.js";
+import { createRoundsWorkspace } from "./rounds-view.js";
 
 const STORAGE_KEYS = {
   SETTINGS: "webss_settings_v2",
@@ -202,6 +203,7 @@ const state = {
     custom_openai: { apiKey: "", baseUrl: PROVIDER_PRESETS.custom_openai.baseUrl, model: PROVIDER_PRESETS.custom_openai.defaultGenModel, models: PROVIDER_PRESETS.custom_openai.fallbackModels }
   },
   classifyEngine: "gemini_decision", // "gemini_decision" | "active_provider_batch"
+  decisionApiKey: "", // 决策模型专用 API Key（与对话模型 providerConfigs 严格物理隔离）
   confidenceThreshold: 0.7,
   concurrency: 2,
   currentSourceLabel: "Chrome-当前",
@@ -308,6 +310,9 @@ const el = {
   classifyEngineSelect: document.getElementById("classifyEngineSelect"),
   separateGeminiKeyBox: document.getElementById("separateGeminiKeyBox"),
   geminiDecisionKeyInput: document.getElementById("geminiDecisionKeyInput"),
+  toggleDecisionKeyBtn: document.getElementById("toggleDecisionKeyBtn"),
+  testDecisionKeyBtn: document.getElementById("testDecisionKeyBtn"),
+  decisionKeyTestStatus: document.getElementById("decisionKeyTestStatus"),
   engineToArchitectBtn: document.getElementById("engineToArchitectBtn"),
   engineToClassifyBtn: document.getElementById("engineToClassifyBtn"),
 
@@ -418,22 +423,29 @@ const el = {
   modeSortBtn: document.getElementById("modeSortBtn"),
   modeListBtn: document.getElementById("modeListBtn"),
   modeChatBtn: document.getElementById("modeChatBtn"),
+  modeRoundsBtn: document.getElementById("modeRoundsBtn"),
+  modeBookmarksBtn: document.getElementById("modeBookmarksBtn"),
+  openRoundsBtn: document.getElementById("openRoundsBtn"),
   chatToolbarTitle: document.getElementById("chatToolbarTitle"),
+  roundsToolbarTitle: document.getElementById("roundsToolbarTitle"),
   islandTabBookmarks: document.getElementById("islandTabBookmarks"),
   bookmarksToolbarTitle: document.getElementById("bookmarksToolbarTitle"),
-  bookmarksSection: document.getElementById("bookmarksSection"),
   sortingStageContainer: document.getElementById("sortingStageContainer"),
   acceptAllSuggestionsBtn: document.getElementById("acceptAllSuggestionsBtn"),
   tabsList: document.getElementById("tabsList"),
+  roundsSection: document.getElementById("roundsSection"),
+  bookmarksSection: document.getElementById("bookmarksSection"),
 
   confirmDialog: document.getElementById("confirmDialog"),
   confirmDialogTitle: document.getElementById("confirmDialogTitle"),
   confirmDialogMessage: document.getElementById("confirmDialogMessage"),
   confirmDialogCancelBtn: document.getElementById("confirmDialogCancelBtn"),
-  confirmDialogOkBtn: document.getElementById("confirmDialogOkBtn")
+  confirmDialogOkBtn: document.getElementById("confirmDialogOkBtn"),
+  roundsDialog: document.getElementById("roundsDialog")
 };
 
 let sortingStage = null;
+let roundsWorkspace = null;
 let bookmarksWorkspace = null;
 
 function ensureBookmarksWorkspace() {
@@ -698,7 +710,7 @@ function ensureSortingStage() {
     onRequestPause: () => state.abortController?.abort(),
     onRequestScan: () => el.scanBtn.click(),
     onRequestImport: () => openIslandPanel("import"),
-    onRequestEngine: () => openIslandPanel("engine", { focusEl: el.apiKeyInput }),
+    onRequestEngine: () => openIslandPanel("engine", { focusEl: getEngineFocusTarget() }),
     onRequestSplitCategory: (catKey) => runSubcategorySplit(catKey, { forceRegenerate: false }),
     onSpeedChange: (speed) => {
       state.sortingSpeed = Number(speed) || 1;
@@ -707,28 +719,129 @@ function ensureSortingStage() {
   return sortingStage;
 }
 
+function ensureRoundsWorkspace() {
+  if (!roundsWorkspace && el.roundsSection) {
+    roundsWorkspace = createRoundsWorkspace({
+      rootEl: el.roundsSection,
+      dialogEl: el.roundsDialog,
+      getAppContext: () => ({
+        tabs: state.tabs,
+        categories: state.categories,
+        settings: {
+          providerId: state.providerId,
+          providerConfigs: state.providerConfigs,
+          classifyEngine: state.classifyEngine,
+          decisionApiKey: state.decisionApiKey,
+          confidenceThreshold: state.confidenceThreshold,
+          concurrency: state.concurrency
+        }
+      }),
+      onToast: (msg, type, ms) => showToast(msg, type, ms),
+      requestCustomOriginPermission: (baseUrl) => requestCustomOriginPermissionIfNeeded("custom_openai", baseUrl),
+      onSyncToMain: async ({ categories, assignmentsByKey }) => {
+        state.categories = normalizeCategories(categories);
+        state.editorDraftCategories = structuredClone(state.categories);
+        const currentFp = computeCategoriesFingerprint(state.categories);
+        let updatedCount = 0;
+
+        for (const tab of getUniqueTabs()) {
+          const k = tab.cleanUrl || tab.url || "";
+          const mapped = assignmentsByKey?.[k];
+          if (!mapped) continue;
+          const conf = Number(mapped.confidence) || 0;
+          const isManual = Boolean(mapped.manualOverride);
+          const nextDec = {
+            ...(tab.decision || {
+              topCandidates: [],
+              valueScore: 2,
+              valueLevel: 2,
+              usefulProb: 0.9,
+              usefulConfidence: 0.9,
+              likelyTemporary: false,
+              inputTokens: 0
+            }),
+            predictedCategory: mapped.finalCategory,
+            finalCategory: mapped.finalCategory,
+            categoryConfidence: conf || (isManual ? 1 : 0),
+            needsReview: false,
+            status: "done",
+            errorMessage: "",
+            manualOverride: isManual,
+            categoriesFingerprint: currentFp
+          };
+          if (mapped.finalSubcategory) {
+            nextDec.predictedSubcategory = mapped.finalSubcategory;
+            nextDec.finalSubcategory = mapped.finalSubcategory;
+            nextDec.subcategoryConfidence = conf || (isManual ? 1 : 0);
+            nextDec.subTopCandidates = [];
+            nextDec.subNeedsReview = false;
+            nextDec.subManualOverride = isManual;
+          } else {
+            delete nextDec.predictedSubcategory;
+            delete nextDec.finalSubcategory;
+            delete nextDec.subcategoryConfidence;
+            delete nextDec.subTopCandidates;
+            delete nextDec.subNeedsReview;
+            delete nextDec.subManualOverride;
+          }
+          tab.decision = nextDec;
+          updatedCount += 1;
+        }
+
+        syncDuplicateDecisions();
+        state.lastClassifiedFingerprint = currentFp;
+        validateActiveFilter();
+        await saveSettings();
+        await saveSession();
+        renderCategoriesEditor();
+        renderStatsAndProgress();
+        renderCategoryNav();
+        renderTabsList();
+        syncSortingStage({ resetState: true });
+        showToast(
+          `已同步回主工作台：${state.categories.length} 个目录、${updatedCount} 条已分类网页`,
+          "success",
+          5000
+        );
+      }
+    });
+  }
+  return roundsWorkspace;
+}
+
 function setWorkspaceMode(mode) {
-  const next = mode === "sorting" || mode === "chat" || mode === "bookmarks" ? mode : "list";
+  const next =
+    mode === "sorting" || mode === "chat" || mode === "rounds" || mode === "bookmarks"
+      ? mode
+      : "list";
   state.viewMode = next;
   el.modeSortBtn?.classList.toggle("active", next === "sorting");
   el.modeListBtn?.classList.toggle("active", next === "list");
   el.modeChatBtn?.classList.toggle("active", next === "chat");
+  el.modeRoundsBtn?.classList.toggle("active", next === "rounds");
+  el.modeBookmarksBtn?.classList.toggle("active", next === "bookmarks");
   el.modeSortBtn?.setAttribute("aria-pressed", next === "sorting" ? "true" : "false");
   el.modeListBtn?.setAttribute("aria-pressed", next === "list" ? "true" : "false");
   el.modeChatBtn?.setAttribute("aria-pressed", next === "chat" ? "true" : "false");
+  el.modeRoundsBtn?.setAttribute("aria-pressed", next === "rounds" ? "true" : "false");
+  el.modeBookmarksBtn?.setAttribute("aria-pressed", next === "bookmarks" ? "true" : "false");
   el.toggleArchitectBtn?.classList.toggle("active", next === "chat" && !state.activeIslandPanel);
+  el.openRoundsBtn?.classList.toggle("active", next === "rounds" && !state.activeIslandPanel);
   el.islandTabBookmarks?.classList.toggle("active", next === "bookmarks" && !state.activeIslandPanel);
 
   el.sortingStageContainer?.classList.toggle("hidden", next !== "sorting");
   el.tabsList?.classList.toggle("hidden", next !== "list");
   el.architectSection?.classList.toggle("hidden", next !== "chat");
-  el.chatToolbarTitle?.classList.toggle("hidden", next !== "chat");
+  el.roundsSection?.classList.toggle("hidden", next !== "rounds");
   el.bookmarksSection?.classList.toggle("hidden", next !== "bookmarks");
+  el.chatToolbarTitle?.classList.toggle("hidden", next !== "chat");
+  el.roundsToolbarTitle?.classList.toggle("hidden", next !== "rounds");
   el.bookmarksToolbarTitle?.classList.toggle("hidden", next !== "bookmarks");
 
   const resultsPane = document.querySelector(".results-pane");
   resultsPane?.classList.toggle("is-sorting-mode", next === "sorting");
   resultsPane?.classList.toggle("is-chat-mode", next === "chat");
+  resultsPane?.classList.toggle("is-rounds-mode", next === "rounds");
   resultsPane?.classList.toggle("is-bookmarks-mode", next === "bookmarks");
 
   if (next === "sorting") {
@@ -755,6 +868,8 @@ function setWorkspaceMode(mode) {
         renderArchitectControls();
         renderArchitectChat();
         syncArchitectEngineBadge();
+      } else if (next === "rounds") {
+        ensureRoundsWorkspace()?.activate();
       }
     }
   }
@@ -1101,6 +1216,7 @@ function openIslandPanel(panelId, { focusEl = null } = {}) {
       tabBtn?.classList.toggle("active", id === panelId);
     }
     el.toggleArchitectBtn?.classList.remove("active");
+    el.openRoundsBtn?.classList.remove("active");
     el.islandTabBookmarks?.classList.remove("active");
 
     el.islandDrawerTitle.textContent = meta.title;
@@ -1149,6 +1265,7 @@ function closeIsland() {
       tabBtn?.classList.remove("active");
     }
     el.toggleArchitectBtn?.classList.toggle("active", state.viewMode === "chat");
+    el.openRoundsBtn?.classList.toggle("active", state.viewMode === "rounds");
     el.islandTabBookmarks?.classList.toggle("active", state.viewMode === "bookmarks");
 
     el.dynamicIsland.dataset.expanded = "false";
@@ -1167,9 +1284,15 @@ function toggleIslandPanel(panelId) {
   }
 }
 
+function getEngineFocusTarget() {
+  return state.classifyEngine === "gemini_decision"
+    ? el.geminiDecisionKeyInput
+    : el.apiKeyInput;
+}
+
 function isEngineConfigured() {
   if (state.classifyEngine === "gemini_decision") {
-    return Boolean((state.providerConfigs.gemini?.apiKey || "").trim());
+    return Boolean((state.decisionApiKey || "").trim());
   }
   const pid = state.providerId;
   if (pid === "local_codex" || pid === "chrome_builtin") {
@@ -1284,6 +1407,7 @@ async function saveSettings() {
       providerId: state.providerId,
       providerConfigs: state.providerConfigs,
       classifyEngine: state.classifyEngine,
+      decisionApiKey: state.decisionApiKey,
       confidenceThreshold: state.confidenceThreshold,
       concurrency: state.concurrency,
       currentSourceLabel: state.currentSourceLabel,
@@ -1310,6 +1434,7 @@ async function saveSession() {
   if (!ok) {
     showToast("保存工作台会话缓存失败（可能已超出存储配额）", "error");
   }
+  roundsWorkspace?.syncFromApp();
 }
 
 function scheduleSaveSettings() {
@@ -1334,6 +1459,7 @@ function flushPendingSaves() {
     saveSession();
   }
   bookmarksWorkspace?.flushSave?.();
+  roundsWorkspace?.flushSave();
 }
 
 async function saveArchitectState() {
@@ -1406,6 +1532,7 @@ async function loadState() {
       state.providerConfigs.gemini.model = "gemini-4-hydrogen";
     }
     state.classifyEngine = settings.classifyEngine || "gemini_decision";
+    state.decisionApiKey = String(settings.decisionApiKey || "").trim();
     state.confidenceThreshold = Number(settings.confidenceThreshold ?? 0.7);
     state.concurrency = Number(settings.concurrency ?? 2);
     state.currentSourceLabel = String(settings.currentSourceLabel || "Chrome-当前").trim() || "Chrome-当前";
@@ -1492,7 +1619,9 @@ function renderProviderControls() {
 
   if (el.apiKeyLabel) {
     el.apiKeyLabel.textContent =
-      pid === "custom_openai" ? "API Key（本地 Ollama 可留空）" : "API Key（粘贴自动识别厂商）";
+      pid === "custom_openai"
+        ? "对话模型专用 API Key（本地 Ollama 可留空）"
+        : "对话模型专用 API Key（与决策模型严格隔离）";
   }
 
   if (pid === "chrome_builtin") {
@@ -1530,15 +1659,12 @@ function renderProviderControls() {
     state.providerConfigs[pid].model = models[0].id;
   }
 
-  // 阶段二执行引擎联动
+  // 物理隔离：分类引擎与决策模型 Key 始终独立展示并独立绑定
   el.classifyEngineSelect.value = state.classifyEngine;
-  const showSeparateGeminiKey =
-    state.classifyEngine === "gemini_decision" && pid !== "gemini";
-  el.separateGeminiKeyBox.classList.toggle("hidden", !showSeparateGeminiKey);
-  if (showSeparateGeminiKey && el.engineAdvancedDetails) {
-    el.engineAdvancedDetails.open = true;
+  if (el.separateGeminiKeyBox) {
+    el.separateGeminiKeyBox.classList.remove("hidden");
   }
-  el.geminiDecisionKeyInput.value = state.providerConfigs.gemini.apiKey || "";
+  el.geminiDecisionKeyInput.value = state.decisionApiKey || "";
 }
 
 function getCategoryMap() {
@@ -1690,7 +1816,7 @@ function renderSourcesUi() {
 function renderWorkflowGuideBar() {
   if (!el.workflowGuideBar) return;
   const total = state.tabs.length;
-  if (total === 0 || state.isRunning) {
+  if (total === 0 || state.isRunning || state.viewMode === "rounds" || state.viewMode === "bookmarks") {
     el.workflowGuideBar.classList.add("hidden");
     el.workflowGuideBar.replaceChildren();
     return;
@@ -1726,7 +1852,12 @@ function renderWorkflowGuideBar() {
     primaryBtn.className = "btn btn-primary-mono btn-sm";
     primaryBtn.textContent = "配置 AI 引擎";
     primaryBtn.addEventListener("click", () => {
-      openIslandPanel("engine", { focusEl: el.apiKeyInput });
+      openIslandPanel("engine", {
+        focusEl:
+          state.classifyEngine === "gemini_decision"
+            ? el.geminiDecisionKeyInput
+            : el.apiKeyInput
+      });
     });
     actions.append(primaryBtn);
   } else if (!allClassified && engineReady) {
@@ -3549,7 +3680,6 @@ async function handleProbeAndTest() {
     if (detected.suggestedBaseUrl) {
       state.providerConfigs[pid].baseUrl = detected.suggestedBaseUrl;
     }
-    state.classifyEngine = pid === "gemini" ? "gemini_decision" : "active_provider_batch";
     renderProviderControls();
     showToast(detected.reason, "info", 4200);
   }
@@ -3581,22 +3711,6 @@ async function handleProbeAndTest() {
       state.providerConfigs[pid].baseUrl = probeRes.resolvedBaseUrl;
     }
 
-    let extraMsg = "";
-    if (pid === "gemini") {
-      if (probeRes.surface === "vertex_express" || probeRes.supportsDecisionApi === false) {
-        state.classifyEngine = "active_provider_batch";
-        extraMsg = " | 已自动适配批量生成模式";
-      } else {
-        try {
-          const decTest = await testDecisionApiKey(cfg.apiKey);
-          extraMsg = ` | gemini-decision-1 ${decTest.latencyMs}ms`;
-        } catch {
-          state.classifyEngine = "active_provider_batch";
-          extraMsg = " | gemini-decision-1 暂不可用，已自动切为当前模型批量模式";
-        }
-      }
-    }
-
     await saveSettings();
     renderProviderControls();
     renderStatsAndProgress();
@@ -3604,7 +3718,7 @@ async function handleProbeAndTest() {
     if (state.tabs.length === 0) renderTabsList();
 
     el.apiTestStatus.className = "hint-text ok";
-    el.apiTestStatus.textContent = `${probeRes.message}${extraMsg}`;
+    el.apiTestStatus.textContent = probeRes.message;
     showToast(`✓ 已实测优选模型：${probeRes.recommendedModel}`, "success", 4200);
   } catch (err) {
     el.apiTestStatus.className = "hint-text err";
@@ -3613,6 +3727,47 @@ async function handleProbeAndTest() {
   } finally {
     el.testKeyBtn.disabled = false;
     el.testLocalBtn.disabled = false;
+  }
+}
+
+async function handleTestDecisionKey() {
+  const cleanKey = sanitizeApiKey(el.geminiDecisionKeyInput?.value || state.decisionApiKey);
+  if (el.geminiDecisionKeyInput && cleanKey !== el.geminiDecisionKeyInput.value) {
+    el.geminiDecisionKeyInput.value = cleanKey;
+  }
+  state.decisionApiKey = cleanKey;
+  await saveSettings();
+
+  if (!cleanKey) {
+    if (el.decisionKeyTestStatus) {
+      el.decisionKeyTestStatus.className = "hint-text err";
+      el.decisionKeyTestStatus.textContent = "请先填写决策模型专用 API Key";
+    }
+    showToast("请先填写决策模型专用 API Key", "error");
+    el.geminiDecisionKeyInput?.focus();
+    return;
+  }
+
+  if (el.testDecisionKeyBtn) el.testDecisionKeyBtn.disabled = true;
+  if (el.decisionKeyTestStatus) {
+    el.decisionKeyTestStatus.className = "hint-text";
+    el.decisionKeyTestStatus.textContent = "正在实测 gemini-decision-1 决策接口...";
+  }
+  try {
+    const decTest = await testDecisionApiKey(cleanKey);
+    if (el.decisionKeyTestStatus) {
+      el.decisionKeyTestStatus.className = "hint-text ok";
+      el.decisionKeyTestStatus.textContent = `✓ gemini-decision-1 实测通过（${decTest.latencyMs}ms · 已与对话模型彻底隔离）`;
+    }
+    showToast(`✓ 决策模型测试通过（${decTest.latencyMs}ms）`, "success", 3600);
+  } catch (err) {
+    if (el.decisionKeyTestStatus) {
+      el.decisionKeyTestStatus.className = "hint-text err";
+      el.decisionKeyTestStatus.textContent = `✗ 决策接口测试失败：${err.message}`;
+    }
+    showToast(`决策接口测试失败：${err.message}`, "error", 5500);
+  } finally {
+    if (el.testDecisionKeyBtn) el.testDecisionKeyBtn.disabled = false;
   }
 }
 
@@ -3726,19 +3881,16 @@ async function runClassification({
     return;
   }
 
-  const useDecisionApi =
-    state.classifyEngine === "gemini_decision" &&
-    !(state.providerId === "gemini" && String(state.providerConfigs.gemini?.baseUrl || "").includes("aiplatform.googleapis.com"));
+  const useDecisionApi = state.classifyEngine === "gemini_decision";
   const pid = state.providerId;
   const cfg = getCurrentProviderConfig();
   let customPermPromise = Promise.resolve(true);
 
   if (useDecisionApi) {
-    const geminiKey = (state.providerConfigs.gemini?.apiKey || "").trim();
-    if (!geminiKey) {
-      const targetInput = state.providerId === "gemini" ? el.apiKeyInput : el.geminiDecisionKeyInput;
-      openIslandPanel("engine", { focusEl: targetInput });
-      showToast("请先填写 Google AI Studio API Key（或切换为当前服务商批量模式）", "error", 5000);
+    const decisionKey = (state.decisionApiKey || "").trim();
+    if (!decisionKey) {
+      openIslandPanel("engine", { focusEl: el.geminiDecisionKeyInput });
+      showToast("请先填写决策模型专用 API Key（或切换为当前对话模型批量模式）", "error", 5000);
       return;
     }
   } else {
@@ -3776,31 +3928,13 @@ async function runClassification({
   syncSortingStage({ resetState: true });
 
   let fatalErrorMsg = "";
-  let allowBatchFallback = false;
-  const setFatal = (msg, { allowFallback = false } = {}) => {
+  const setFatal = (msg) => {
     fatalErrorMsg = msg;
-    allowBatchFallback = allowFallback;
   };
 
   try {
     if (useDecisionApi) {
       await runGeminiDecisionLoop(pending, signal, setFatal);
-      if (
-        fatalErrorMsg &&
-        allowBatchFallback &&
-        !signal.aborted &&
-        state.providerId === "gemini" &&
-        pending.every((t) => !t.decision || t.decision.status === "error")
-      ) {
-        fatalErrorMsg = "";
-        allowBatchFallback = false;
-        for (const t of pending) t.decision = null;
-        syncDuplicateDecisions();
-        state.classifyEngine = "active_provider_batch";
-        await saveSettings();
-        showToast("gemini-decision-1 暂不支持当前密钥，已自动切换为 Gemini 批量模式继续分类", "info", 5000);
-        await runGenerativeBatchLoop(pending, signal, setFatal);
-      }
     } else {
       await runGenerativeBatchLoop(pending, signal, setFatal);
     }
@@ -3851,7 +3985,7 @@ async function runClassification({
 }
 
 async function runGeminiDecisionLoop(pending, signal, onFatal) {
-  const apiKey = state.providerConfigs.gemini.apiKey.trim();
+  const apiKey = (state.decisionApiKey || "").trim();
   const activeFp = computeCategoriesFingerprint(state.categories);
   const batchSize = DECISION_BATCH_SIZE;
   const batches = [];
@@ -3901,7 +4035,7 @@ async function runGeminiDecisionLoop(pending, signal, onFatal) {
       } catch (err) {
         if (err.name === "AbortError" || loopCtrl.signal.aborted || signal.aborted) break;
         if (isAuthFatalError(err)) {
-          onFatal(`Gemini API Key 认证失败：${err.message}`, { allowFallback: true });
+          onFatal(`决策模型 API Key 认证失败：${err.message}`);
           loopCtrl.abort();
           break;
         }
@@ -4037,29 +4171,26 @@ async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}
   }
 
   const needGenerateTaxonomy = forceRegenerate || !Array.isArray(cat.children) || cat.children.length === 0;
-  const useDecisionApi =
-    state.classifyEngine === "gemini_decision" &&
-    !(state.providerId === "gemini" && String(state.providerConfigs.gemini?.baseUrl || "").includes("aiplatform.googleapis.com"));
+  const useDecisionApi = state.classifyEngine === "gemini_decision";
   const genCfg = getCurrentProviderConfig();
   const pid = state.providerId;
   let customPermPromise = Promise.resolve(true);
 
   if (needGenerateTaxonomy) {
     if (pid !== "local_codex" && pid !== "chrome_builtin" && pid !== "custom_openai" && !genCfg.apiKey.trim()) {
-      showToast(`生成二级子目录需要先填写 ${PROVIDER_PRESETS[pid].name} 的 API Key`, "error", 5000);
+      showToast(`生成二级子目录需要先填写对话模型 ${PROVIDER_PRESETS[pid].name} 的 API Key`, "error", 5000);
       openIslandPanel("engine", { focusEl: el.apiKeyInput });
       return;
     }
   }
   if (useDecisionApi) {
-    if (!(state.providerConfigs.gemini?.apiKey || "").trim()) {
-      showToast("阶段二使用 Gemini Decision 1 需要填写 Google AI Studio API Key（或切换为当前服务商批量模式）", "error", 5000);
-      const targetInput = state.providerId === "gemini" ? el.apiKeyInput : el.geminiDecisionKeyInput;
-      openIslandPanel("engine", { focusEl: targetInput });
+    if (!(state.decisionApiKey || "").trim()) {
+      showToast("二级分类使用决策模型时，请先填写决策模型专用 API Key（或切换为当前对话模型批量模式）", "error", 5000);
+      openIslandPanel("engine", { focusEl: el.geminiDecisionKeyInput });
       return;
     }
   } else if (pid !== "local_codex" && pid !== "chrome_builtin" && pid !== "custom_openai" && !genCfg.apiKey.trim()) {
-    showToast(`请先填写 ${PROVIDER_PRESETS[pid].name} 的 API Key`, "error");
+    showToast(`请先填写对话模型 ${PROVIDER_PRESETS[pid].name} 的 API Key`, "error");
     openIslandPanel("engine", { focusEl: el.apiKeyInput });
     return;
   }
@@ -4183,7 +4314,7 @@ async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}
 }
 
 async function runSubcategoryDecisionLoop(parentCat, pending, signal, onFatal) {
-  const apiKey = state.providerConfigs.gemini.apiKey.trim();
+  const apiKey = (state.decisionApiKey || "").trim();
   const batchSize = DECISION_BATCH_SIZE;
   const batches = [];
   for (let i = 0; i < pending.length; i += batchSize) {
@@ -4236,7 +4367,7 @@ async function runSubcategoryDecisionLoop(parentCat, pending, signal, onFatal) {
       } catch (err) {
         if (err.name === "AbortError" || loopCtrl.signal.aborted || signal.aborted) break;
         if (isAuthFatalError(err)) {
-          onFatal(`Gemini API Key 认证失败：${err.message}`);
+          onFatal(`决策模型 API Key 认证失败：${err.message}`);
           loopCtrl.abort();
           break;
         }
@@ -4723,7 +4854,7 @@ function syncArchitectEngineBadge() {
     const uniqueTabs = getUniqueTabs();
     const uniqueCount = uniqueTabs.length;
     const classifiedCount = uniqueTabs.filter(
-      (t) => t.decision && t.decision.status === "ok"
+      (t) => t.decision && t.decision.status === "done"
     ).length;
     const catMap = getCategoryMap();
     const reviewCount = uniqueTabs.filter(
@@ -5279,7 +5410,7 @@ function bindEvents() {
       return;
     }
     if (state.quickActionMode === "engine") {
-      openIslandPanel("engine", { focusEl: el.apiKeyInput });
+      openIslandPanel("engine", { focusEl: getEngineFocusTarget() });
       return;
     }
     if (state.quickActionMode === "reverify") {
@@ -5328,12 +5459,12 @@ function bindEvents() {
 
   // 工作台快捷入口：引擎徽标 & 侧栏编辑目录 & 面板步骤直达
   el.workspaceEngineBadge.addEventListener("click", () => {
-    const focusTarget = isEngineConfigured() ? null : el.apiKeyInput;
+    const focusTarget = isEngineConfigured() ? null : getEngineFocusTarget();
     openIslandPanel("engine", { focusEl: focusTarget });
   });
   el.sidebarManageCatsBtn.addEventListener("click", () => openIslandPanel("categories"));
   el.importNextStepBtn?.addEventListener("click", () =>
-    openIslandPanel("engine", { focusEl: isEngineConfigured() ? null : el.apiKeyInput })
+    openIslandPanel("engine", { focusEl: isEngineConfigured() ? null : getEngineFocusTarget() })
   );
   el.engineToArchitectBtn?.addEventListener("click", () => openArchitectWorkspace());
   el.engineToClassifyBtn?.addEventListener("click", () => openIslandPanel("classify"));
@@ -5355,7 +5486,7 @@ function bindEvents() {
     } else if (action === "import") {
       openIslandPanel("import");
     } else if (action === "engine") {
-      openIslandPanel("engine", { focusEl: el.apiKeyInput });
+      openIslandPanel("engine", { focusEl: getEngineFocusTarget() });
     } else if (action === "clear-filter") {
       state.searchQuery = "";
       state.activeSourceFilter = "__all__";
@@ -5369,12 +5500,10 @@ function bindEvents() {
     }
   });
 
-  // 切换服务商（同步重置批量分类引擎并清空旧探测状态）
+  // 切换对话服务商（严格只更新对话模型配置，绝不改动分类引擎或决策模型 Key）
   el.providerSelect.addEventListener("change", async () => {
     state.providerId = el.providerSelect.value;
     const preset = PROVIDER_PRESETS[state.providerId];
-    state.classifyEngine =
-      state.providerId === "gemini" ? "gemini_decision" : "active_provider_batch";
     if (preset.defaultConcurrency) {
       state.concurrency = preset.defaultConcurrency;
       el.concurrencySelect.value = String(state.concurrency);
@@ -5432,8 +5561,6 @@ function bindEvents() {
       if (detected.suggestedBaseUrl) {
         state.providerConfigs[state.providerId].baseUrl = detected.suggestedBaseUrl;
       }
-      state.classifyEngine =
-        state.providerId === "gemini" ? "gemini_decision" : "active_provider_batch";
       await saveSettings();
       renderProviderControls();
       renderStatsAndProgress();
@@ -5476,11 +5603,27 @@ function bindEvents() {
     if (cleanVal !== el.geminiDecisionKeyInput.value) {
       el.geminiDecisionKeyInput.value = cleanVal;
     }
-    state.providerConfigs.gemini.apiKey = cleanVal;
+    state.decisionApiKey = cleanVal;
+    if (el.decisionKeyTestStatus) {
+      el.decisionKeyTestStatus.className = "hint-text";
+      el.decisionKeyTestStatus.textContent = "";
+    }
     scheduleSaveSettings();
     renderStatsAndProgress();
   });
   el.geminiDecisionKeyInput.addEventListener("change", flushPendingSaves);
+  el.geminiDecisionKeyInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      handleTestDecisionKey();
+    }
+  });
+  el.toggleDecisionKeyBtn?.addEventListener("click", () => {
+    const isPwd = el.geminiDecisionKeyInput.type === "password";
+    el.geminiDecisionKeyInput.type = isPwd ? "text" : "password";
+    el.toggleDecisionKeyBtn.textContent = isPwd ? "隐藏" : "显示";
+  });
+  el.testDecisionKeyBtn?.addEventListener("click", handleTestDecisionKey);
 
   el.classifyEngineSelect.addEventListener("change", async () => {
     state.classifyEngine = el.classifyEngineSelect.value;
@@ -5886,6 +6029,15 @@ function bindEvents() {
   el.modeSortBtn?.addEventListener("click", () => setWorkspaceMode("sorting"));
   el.modeListBtn?.addEventListener("click", () => setWorkspaceMode("list"));
   el.modeChatBtn?.addEventListener("click", () => openArchitectWorkspace());
+  el.modeRoundsBtn?.addEventListener("click", () => {
+    closeIsland();
+    setWorkspaceMode("rounds");
+  });
+  el.modeBookmarksBtn?.addEventListener("click", () => openBookmarksWorkspace());
+  el.openRoundsBtn?.addEventListener("click", () => {
+    closeIsland();
+    setWorkspaceMode("rounds");
+  });
 
   el.optDedup?.addEventListener("change", () => renderStepFootersAndOutputPreview());
   el.optSkipTemp?.addEventListener("change", () => renderStepFootersAndOutputPreview());
@@ -6004,7 +6156,7 @@ function bindEvents() {
       .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "_")
       .slice(0, 24);
     const extVersion =
-      (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.().version) || "2.7.1";
+      (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.().version) || "2.8.2";
     const payload = {
       version: extVersion,
       exportedAt: new Date().toISOString(),
@@ -6033,7 +6185,7 @@ function bindEvents() {
   });
 
   el.architectEngineBadge?.addEventListener("click", () => {
-    openIslandPanel("engine", { focusEl: isEngineConfigured() ? null : el.apiKeyInput });
+    openIslandPanel("engine", { focusEl: isGenerativeEngineConfigured() ? null : el.apiKeyInput });
   });
 
   el.stopArchitectBtn?.addEventListener("click", () => {
