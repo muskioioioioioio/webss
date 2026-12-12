@@ -11,7 +11,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Chrome-Manifest%20V3-4f8cff?style=flat-square" alt="Chrome Manifest V3" />
-  <img src="https://img.shields.io/badge/Version-2.8.2-22c55e?style=flat-square" alt="Version 2.8.2" />
+  <img src="https://img.shields.io/badge/Version-2.9.0-22c55e?style=flat-square" alt="Version 2.9.0" />
   <img src="https://img.shields.io/badge/Zero%20Build-Vanilla%20ESM-a855f7?style=flat-square" alt="Zero Build Vanilla ESM" />
   <img src="https://img.shields.io/badge/License-MIT-94a3b8?style=flat-square" alt="MIT License" />
 </p>
@@ -20,7 +20,7 @@
 
 ## 这个项目是做什么的
 
-**webss** 是一个**纯前端、零后端、免构建**的 Chrome Manifest V3 扩展，采用可拖动 macOS 灵动岛控制台 + 浅色 / 黑岛 / 深色三主题工作台 + 默认 3D Bento 实时分拣视图，面向同时打开了几百到几千个标签页（或跨多个浏览器 / 多个 Chrome Profile 积累了大量网页）的用户。
+**webss** 是一个**纯前端、零后端、免构建**的 Chrome Manifest V3 扩展，采用可拖动 macOS 灵动岛控制台 + 浅色 / 黑岛 / 深色三主题工作台 + 默认 3D Bento 实时分拣视图，面向同时打开了几百到几千个标签页（或跨多个浏览器 / 多个 Chrome Profile 积累了大量网页与书签）的用户。
 
 它解决的实际问题很简单：
 1. 打开的网页大部分都有用，不敢直接全关，但手动逐个建书签夹整理太耗时。
@@ -29,19 +29,28 @@
 
 ### 核心安全原则（默认非破坏性）
 - **只读扫描**：读取所有窗口标签页，**不唤醒休眠标签页（discarded tabs）**，也**不会自动关闭任何原标签页**。
-- **不覆盖旧书签**：保存到 Chrome 书签时，始终新建一个带日期的独立根文件夹。
+- **不覆盖旧书签**：保存到 Chrome 书签时，始终新建带日期的独立根文件夹；书签工作台同步支持按自定义标签安全防重入库与导出。
 - **零模拟真实驱动**：智能分拣台严格由真实 AI `decision` 与置信度阈值驱动，绝不伪造概率分布或截断目录，分类前诚实提示等待分拣。
 - **低置信度兜底与历史目录兼容**：置信度低于设定阈值（默认 `0.70`）或命中 `other` 的网页自动归入「待人工确认」；若分类目录曾删改导致旧结果 key 失效，输出阶段自动安全回退到 `other`，绝不静默丢数据。
 - **按需申请自定义域名权限 & 数据只存本机**：所有 API Key 与分类缓存仅存放在浏览器本地 `chrome.storage.local`，直连所选模型接口，非预设自定义域名通过 `optional_host_permissions` 按需申请。
 
 ---
 
-## 逐轮分类与批量限流（v2.8.2）
+## v2.9.0 核心升级亮点
 
-工作台顶栏与灵动岛统一提供 `分拣 | 清单 | AI 对话 | 逐轮分类` 四视图切换（共用三套主题、引擎配置与会话网页，支持目录与归属**双向同步互通**）：
+工作台顶栏与灵动岛统一提供 `分拣 | 清单 | AI 对话 | 逐轮分类 | 书签` **五视图切换**（共用浅色 / 黑岛 / 深色三主题、引擎配置与会话网页，支持全链路**双向同步互通**）：
+
+- **书签与标签化管理工作台（`书签` 视图）**：支持多选标签筛选与自定义标签/分组、自动化域名/路径/关键词分流规则、URL 去重防误删、导入 Chrome 现有书签与 `webss` 分类会话、JSON/HTML 双向导出，以及安全分批错峰创建 Chrome 标签页组（单批上限 `20` 条，无需冗余解锁互锁）。
+- **书签级双栏主从（Master-Detail）无限 N 级目录工作台**：突破早期 2 层目录限制！左栏支持无限级树形缩进、搜索高亮、拖拽跨层移动与撤回；右栏支持名称、上级目录归属、9 色预览、AI 判断标准编辑与常用细分标签一键添加，关闭灵动岛时自动保存并支持 Toast 撤回。
+- **全链路 N 级同步与导出**：无限 N 级目录树及 `finalCategoryPath` 在主工作台清单筛选、逐轮分类双向往返（`importMainCategoriesIntoRounds` / `exportRoundsToMainState`）、Chrome 书签写入、Netscape HTML 与 Markdown 导出之间无损流转。
+- **零跳动工具栏 & 解除锁定摩擦**：清单检索/排序/子目录控件独立收拢至 `#listSubbar`，切换视图或聚焦 `#searchInput` 时主工具栏右切换胶囊实现 **0px** 跳动；逐轮分类支持对父级人工确认网页继续细分（`node-direct`）并提供「允许AI重判」/「可重判」切换，全面通过 Apple HIG macOS 排印审计与 Lighthouse 无障碍 **100/100**。
+
+## 逐轮分类与批量限流（v2.8.2 基线能力）
+
+工作台顶栏与灵动岛继续完整保留并强化「逐轮分类」收敛流程：
 
 - **未分类池与增量新增**：尚未归入目录的网页留在池里；新扫描或导入的网页自动进池并显示来源标签与「新增」标记，不自动乱归类。
-- **任意深度目录树 + 每层「其他」兜底**：可任意建多级子目录，重名防冲突不吞规则；每层支持一键补建「其他」兜底目录。
+- **任意深度目录树 + 每层「其他」兜底**：可任意建多级子目录，重名防冲突不吞规则；每层支持一键补建「其他」兜底目录，前端目录树默认保持整洁隐藏空内部子兜底。
 - **18 页/批打包与 40K TPM 限流**：决策模型与聊天批量统一遵循工作台「2 引擎」选择（绝不静默切换模型，且**决策 Key 与对话 Key 严格物理隔离**，各自独立填写、独立实测、绝不互通），按 18 页/批复用共享输入并内置 60s 滑动窗口限流、429 倒计时重试、错误快速中断与逐批断点存盘。
 - **聚焦轮 + 显式迁移检查**：聚焦轮仅扫描未分类池（或父目录直属网页）；需跨目录检查时手动触发「检查已归类迁移建议」，所有确认弹窗默认不预勾。
 - **当前目录直属细分 + 聚类提议**：在目录里发起「AI 建议子目录」默认只分析该目录现有直属网页，也可切到未分类池；建目录默认不强行覆盖归类。
@@ -62,10 +71,10 @@
    └─ 自动识别 API Key 前缀并按顺序实测模型可用性，不可用时自动顺延
          │
          ▼
-3. 信息架构师 & 自定义标签目录（精简标签 · 高度可定制）
+3. 信息架构师 & 双栏主从无限级目录工作台（精简标签 · 高度可定制）
    ├─ 默认采用 2–5 字精简标签命名规范（支持 5 种命名格式 + 6 套分类模板：综合全景 / PARA / GTD / 研发技术 / 内容创作 / 学术研究）
    ├─ 多轮对话调整互斥目录与分类判断标准（Criteria），预览「新增 / 修改 / 移除」Diff 后手动确认应用（支持撤回）
-   └─ 全新可视化目录编辑器：快速新增栏 + 9 色可视化色板 + 10 个常用细分标签一键添加 + 排序/字数提醒，支持「保存并立即重分」
+   └─ 左树右表单 Master-Detail 工作台：支持任意 N 级嵌套、拖拽跨层移动、跨层级合并、9 色色板、常用标签一键添加、撤回及关闭自动保存
          │
          ▼
 4. 批量分类、无限次重新验证 & 3D Bento 分拣舞台
@@ -74,32 +83,33 @@
    │    ├─ keep_value (score)：0~3 长期收藏价值评分（临时页 / 短期参考 / 值得收藏 / 核心资产）
    │    └─ is_useful (noul)：是否为实质网页内容（识别空白页、登录/OAuth 回调页、404/500 报错页）
    ├─ 支持任意多次重新验证分拣（全量按新目录重分 / 仅重验待确认 / 单组「重验本组」/ 单条「重验」），默认保护手动调整结果
-   └─ 默认直接在 3D Bento 分拣视图实时流式观看 AI 分类飞入全部分类坞站；单类超过 50 条（≥ 6 条可手动触发）一键拆分 4~8 个二级子目录
+   └─ 默认直接在 3D Bento 分拣视图实时流式观看 AI 分类飞入全部分类坞站；单类超过 50 条（≥ 6 条可手动触发）一键拆分多级子目录
          │
          ▼
-5. 复核预览与一键输出
+5. 复核预览、书签标签化管理与一键输出
    ├─ 实时预览「预计输出条数」，支持勾选「跳过低价值/临时页」（optSkipTemp）与去重保留高价值页
-   ├─ 保存为 Chrome 三层书签树（根目录 → 一级目录 → 二级子目录，按收藏价值降序排列）
-   ├─ 按一级分类创建 Chrome 彩色标签页分组（Tab Groups，自动跳过外部导入项与固定标签页）
-   ├─ 导出标准 Netscape 书签 HTML（含三层嵌套与可选来源标签）/ Markdown 报告 / JSON 备份
+   ├─ 写入 Chrome 多级书签树（支持任意 N 级嵌套，按收藏价值降序排列）或同步至内置「书签」标签化管理工作台
+   ├─ 按一级分类创建 Chrome 彩色标签页分组（Tab Groups，自动跳过外部导入项与固定标签页）；书签页支持安全分批错峰打开（≤20 条/批）
+   ├─ 导出标准 Netscape 书签 HTML（含 N 级嵌套与可选来源标签）/ Markdown 报告 / JSON 备份
    └─ 可选（原生模态确认弹窗）：仅关闭当前浏览器中存活的重复副本页，跳过固定页并保证每个网址至少保留 1 个存活主页面
 ```
 
 ---
 
-## 已实现功能清单（v2.8.2）
+## 已实现功能清单（v2.9.0）
 
 | 模块 | 核心实现能力 | 对应文件 |
 |---|---|---|
-| **5 步连贯控制台 + 三主题可拖动灵动岛** | 顶部 macOS 风格灵动岛按 `1 收集 → 2 引擎 → 3 架构师 → 4 分类 → 5 保存` + `视图` / `目录` / `逐轮分类` 组织，支持 `⌘/Ctrl+K`、`1-7`、`Esc`、`/` 快捷键与按住把手/顶栏自由拖动（自动夹紧、`chrome.storage.local` 位置记忆、`归位`/双击顶部居中回弹）；原生 **浅色 / 黑岛（浅底黑曜石岛）/ 深色** 三主题切换；目录改动自动触发漂移检测引导重分。 | [`dashboard.html`](dashboard.html) [`styles.css`](styles.css) [`js/app.js`](js/app.js) |
-| **四视图工作台 + 逐轮收敛与双向互通** | 提供 `分拣 \| 清单 \| AI 对话 \| 逐轮分类` 四视图切换；逐轮视图支持未分类池、任意深度目录树（含每层「其他」兜底）、18 页/批聚焦轮、显式迁移检查、当前目录直属聚类细分、放回负例与标准收紧、只读全量验证、JSON 备份恢复及与主工作台目录/结果双向同步。 | [`js/rounds.js`](js/rounds.js) [`js/rounds-engine.js`](js/rounds-engine.js) [`js/rounds-view.js`](js/rounds-view.js) |
-| **无限次定向重验 + 默认 3D Bento 分拣舞台** | 支持 **全量重分 / 按新目录重分 / 仅重验待确认 / 检视器「重验本组」/ 单页「重验」** 无限次重新验证，可选「重分时保留我手动调整过的标签页」；100% 由真实 AI 决策驱动，展示全部真实分类坞站 + `待人工确认`，支持流式飞入、重分配动画与子目录拆分直达。 | [`js/sorting-stage.js`](js/sorting-stage.js) [`js/app.js`](js/app.js) |
-| **精简标签命名 & 自定义可视化目录编辑器** | 默认 2–5 字精准标签命名（如 `AI 大模型`、`编程开发`、`效率工具`），拒绝冗长泛化大类名；目录编辑器提供快速自定义表单（IME 安全回车）、9 色可视化圆点选色板、10 个细分标签一键添加芯片、排序按钮与「保存并立即重分」。 | [`js/categories.js`](js/categories.js) [`js/taxonomy-architect.js`](js/taxonomy-architect.js) |
+| **5 步连贯控制台 + 三主题可拖动灵动岛** | 顶部 macOS 风格灵动岛按 `1 收集 → 2 引擎 → 3 架构师 → 4 分类 → 5 保存` + `视图` / `目录` / `逐轮分类` / `书签` 组织，支持 `⌘/Ctrl+K`、`1-7`、`Esc`、`/` 快捷键与自由拖动记忆位置；原生 **浅色 / 黑岛 / 深色** 三主题切换与 `#listSubbar` 零跳动工具栏。 | [`dashboard.html`](dashboard.html) [`styles.css`](styles.css) [`js/app.js`](js/app.js) |
+| **五视图工作台 + 书签标签化管理** | 提供 `分拣 \| 清单 \| AI 对话 \| 逐轮分类 \| 书签` 五视图切换；`书签` 模块支持标签筛选、自动化分流规则、URL 去重防误删、Chrome 书签导入与一键分批错峰安全打开（`≤20` 条/批 Tab Group）。 | [`bookmarks.css`](bookmarks.css) [`js/bookmarks-store.js`](js/bookmarks-store.js) [`js/bookmarks-safe-opener.js`](js/bookmarks-safe-opener.js) [`js/bookmarks-ui.js`](js/bookmarks-ui.js) |
+| **逐轮收敛与无损双向互通** | 逐轮视图支持未分类池、无限深度目录树、18 页/批聚焦轮、显式迁移检查、当前目录直属聚类细分（含解除父级确认锁死）、`允许AI重判`/`可重判` 切换、放回负例与标准收紧、只读全量验证，以及含完整 N 级 `finalCategoryPath` 的双向互通。 | [`js/rounds.js`](js/rounds.js) [`js/rounds-engine.js`](js/rounds-engine.js) [`js/rounds-view.js`](js/rounds-view.js) |
+| **无限次定向重验 + 默认 3D Bento 分拣舞台** | 支持 **全量重分 / 按新目录重分 / 仅重验待确认 / 检视器「重验本组」/ 单页「重验」** 无限次重新验证，可选「重分时保留我手动调整过的标签页」；100% 由真实 AI 决策驱动，展示全部真实分类坞站 + `待人工确认`。 | [`js/sorting-stage.js`](js/sorting-stage.js) [`js/app.js`](js/app.js) |
+| **双栏主从无限 N 级目录工作台** | 采用书签级左树右详情双栏 Master-Detail 布局：支持任意 N 级嵌套创建与父级变更、拖拽跨层移动（防环校验）、跨层级合并、9 色圆点选色板、常用标签一键添加、撤回及关闭灵动岛自动保存。 | [`js/categories.js`](js/categories.js) [`js/taxonomy-architect.js`](js/taxonomy-architect.js) [`js/app.js`](js/app.js) |
 | **全窗口只读扫描与多浏览器合并导入** | 采集全部 Chrome 窗口标签页与原有分组；剥离各类营销跟踪参数去重；支持一次导入多份 JSON 备份与标准书签 HTML，跨来源去重与来源筛选。 | [`js/scanner.js`](js/scanner.js) [`js/importer.js`](js/importer.js) |
-| **全屏多会话 AI 对话工作台** | 独立全屏两栏聊天工作室（左侧多会话管理与删除 + 上下文卡片，右侧自适应 `field-sizing` 输入框、`停止` 生成控制、思考动效、错误行内重试及 Diff 预览撤回），自动忽略错误轮次，不再挤在灵动岛弹窗中。 | [`dashboard.html`](dashboard.html) [`js/taxonomy-architect.js`](js/taxonomy-architect.js) [`js/app.js`](js/app.js) |
+| **全屏多会话 AI 对话工作台** | 独立全屏两栏聊天工作室（左侧多会话管理与删除 + 上下文卡片，右侧自适应 `field-sizing` 输入框、`停止` 生成控制、思考动效、错误行内重试及 Diff 预览撤回），严格使用对话模型与独立对话密钥。 | [`dashboard.html`](dashboard.html) [`js/taxonomy-architect.js`](js/taxonomy-architect.js) [`js/app.js`](js/app.js) |
 | **18 页打包决策、40K TPM 限流与 Key 诊断** | `gemini-decision-1` 与聊天批量统一按 18 页/批复用共享输入，内置 60s 滑动窗口限流（40K TPM / 120 RPM）、`429` 倒计时恢复、缺失补跑、安全拦截二分及 `401/403` 可读中文快速诊断。 | [`js/decisions-api.js`](js/decisions-api.js) [`js/rate-limiter.js`](js/rate-limiter.js) [`js/llm-providers.js`](js/llm-providers.js) |
-| **大分类二级子目录拆分与安全回写** | 单类超过 50 条自动提示拆分（≥ 6 条可手动触发）；`resolveEffectiveCategoryKey` 防止旧目录 key 导出丢数据；支持输出条数实时预览、三层 Chrome 书签与 Tab Groups，以及基于存活状态的安全关闭重复页。 | [`js/categories.js`](js/categories.js) [`js/organizer.js`](js/organizer.js) |
-| **本地 Codex CLI 只读桥接与打包** | 零依赖 Node.js 本地服务（仅监听 `127.0.0.1:18765`、空体 204、优雅停机）；提供发布打包脚本 `scripts/package.mjs`，一键运行全量单测并校验 MV3 清单、图标与 CSP 后输出纯净的 `dist/webss-v2.8.2.zip`。 | [`local-codex-bridge/`](local-codex-bridge/) [`scripts/package.mjs`](scripts/package.mjs) |
+| **多级子目录拆分与安全回写** | 单类超过 50 条自动提示拆分（≥ 6 条可手动触发）；`resolveEffectiveCategoryKey` 防止旧目录 key 导出丢数据；支持多级 Chrome 书签树、Tab Groups、Netscape HTML / Markdown / JSON 导出及基于存活状态的安全关闭重复页。 | [`js/categories.js`](js/categories.js) [`js/organizer.js`](js/organizer.js) |
+| **本地 Codex CLI 只读桥接与打包** | 零依赖 Node.js 本地服务（仅监听 `127.0.0.1:18765`、空体 204、优雅停机）；提供发布打包脚本 `scripts/package.mjs`，一键运行全量单测并校验 MV3 清单、图标与 CSP 后输出纯净的 `dist/webss-v2.9.0.zip`。 | [`local-codex-bridge/`](local-codex-bridge/) [`scripts/package.mjs`](scripts/package.mjs) |
 
 ---
 
@@ -127,7 +137,7 @@
 方式 A — 构建纯净发布包后解压加载（推荐）：
 ```bash
 node scripts/package.mjs
-# 生成纯净安装包 dist/webss-v2.8.2.zip，解压后在 chrome://extensions/ 加载即可
+# 生成纯净安装包 dist/webss-v2.9.0.zip，解压后在 chrome://extensions/ 加载即可
 ```
 
 方式 B — 直接克隆仓库开发加载：
@@ -173,10 +183,11 @@ node scripts/package.mjs
 
 ```text
 webss/
-├── manifest.json                 # Chrome Extension Manifest V3 清单 (v2.8.2)
+├── manifest.json                 # Chrome Extension Manifest V3 清单 (v2.9.0)
 ├── background.js                 # 扩展后台脚本：点击图标打开/聚焦工作台标签页
-├── dashboard.html                # 全屏工作台页面（可拖动灵动岛 + 分拣/清单/AI对话/逐轮分类四视图 + 原生 <dialog>）
-├── styles.css                    # 工作台样式表（浅色/黑岛/深色三主题 + Bento 分拣 + AI 对话 + 逐轮分类）
+├── dashboard.html                # 全屏工作台页面（可拖动灵动岛 + 分拣/清单/AI对话/逐轮分类/书签五视图 + 原生 <dialog>）
+├── styles.css                    # 主工作台样式表（浅色/黑岛/深色三主题 + Bento 分拣 + AI 对话 + 逐轮分类 + 主从目录工作台）
+├── bookmarks.css                 # 书签与标签化管理模块专属样式表
 ├── PRD.md                        # 完整产品需求文档与版本路线图
 ├── README.md                     # 项目说明文档
 ├── LICENSE                       # MIT 开源协议
@@ -185,19 +196,22 @@ webss/
 ├── scripts/
 │   └── package.mjs               # 零依赖校验与纯净生产 ZIP 发布打包脚本
 ├── js/
-│   ├── app.js                    # 主控制器（状态管理、多会话 AI 对话、草稿隔离、无限次重验、四视图同步）
+│   ├── app.js                    # 主控制器（状态管理、主从 N 级目录工作台、多会话 AI 对话、无限次重验、五视图同步）
 │   ├── sorting-stage.js            # 实时 Bento 3D 分拣台与检视器（100% 真实决策驱动 + 定向重验）
-│   ├── rounds.js                 # 逐轮分类核心逻辑（未分类池、任意级目录树、负例退回、全量验证与双向互通）
+│   ├── bookmarks-store.js        # 书签与自定义标签存储核心（规则匹配、URL 去重、导入导出、兼容桥接）
+│   ├── bookmarks-safe-opener.js  # 书签安全分批错峰打开器（单批 ≤20 条 + Tab Group + 进度控制）
+│   ├── bookmarks-ui.js           # 书签与标签化管理纯 DOM 视图（筛选、拖拽、规则编辑、安全打开面板）
+│   ├── rounds.js                 # 逐轮分类核心逻辑（未分类池、任意 N 级目录树、去锁定细分、全量验证与无损双向互通）
 │   ├── rounds-engine.js          # 逐轮分类调用层（18 页/批 Decision API、限流保护、快速中断、严格不切模型）
-│   ├── rounds-view.js            # 逐轮分类纯 DOM 视图（三主题融合、搜索分页、显式迁移、备份恢复）
+│   ├── rounds-view.js            # 逐轮分类纯 DOM 视图（三主题融合、搜索分页、显式迁移、可重判切换、备份恢复）
 │   ├── rate-limiter.js           # 全局 60s 滑动窗口限流器（40K TPM / 120 RPM / 并发≤2）与 429 恢复
 │   ├── scanner.js                # Chrome 全窗口标签页只读扫描、favicon 净化与 URL 规范化去重
 │   ├── importer.js               # 多浏览器 JSON / Netscape HTML 导入与跨源去重合并
-│   ├── categories.js             # 精简标签目录、9 色元数据、指纹漂移检测与回退保护
+│   ├── categories.js             # 精简标签目录、任意 N 级递归归一化/遍历工具、9 色元数据与指纹漂移检测
 │   ├── taxonomy-architect.js     # 多轮目录对话上下文构造、6 套分类模板、5 种命名格式与 Diff
 │   ├── decisions-api.js          # Google Gemini Decisions API 客户端（18 页/批打包、Key 清洗、可读报错）
 │   ├── llm-providers.js          # 多服务商识别、Key 诊断、模型探测、多轮对话与 fetchWithRetry
-│   └── organizer.js              # 三层 Chrome 书签/Tab Groups 回写、安全关闭重复页与导出
+│   └── organizer.js              # 多级 Chrome 书签树/Tab Groups 回写、HTML/Markdown 导出与安全关闭重复页
 ├── local-codex-bridge/           # 本地 OpenAI Codex CLI 只读 HTTP 桥接服务
 │   ├── codex-bridge.mjs
 │   ├── start-codex-bridge.bat
@@ -206,6 +220,7 @@ webss/
     ├── webss-v21.test.mjs
     ├── webss-v22.test.mjs
     ├── webss-v23.test.mjs
+    ├── webss-bookmarks.test.mjs
     ├── webss-v28-batching.test.mjs
     └── webss-v28-rounds.test.mjs
 ```
@@ -214,9 +229,9 @@ webss/
 
 ## 路线图（与 PRD.md 同步）
 
-- **已完成（v2.0 – v2.8.2）**
+- **已完成（v2.0 – v2.9.0）**
   - [x] Chrome 全窗口只读扫描、URL 去重、多模型接入与本地 Codex CLI 桥接
-  - [x] 大分类一键拆分二级子目录 & 三层书签树输出
+  - [x] 大分类一键拆分多级子目录 & 多级书签树输出
   - [x] 多浏览器 / 多 Chrome Profile 的 JSON 与书签 HTML 合并导入
   - [x] 信息架构师多轮对话定制分类目录、分类法/命名预设与 Diff 预览撤回
   - [x] macOS 灵动岛重构、全量真实数据驱动 3D Bento 智能分拣台、按需权限与生产级 ZIP 发布打包
@@ -224,8 +239,9 @@ webss/
   - [x] 默认 3D Bento 分拣舞台、浅色/黑岛/深色三主题、5 步连贯流程与可拖动灵动岛
   - [x] 无限次重新验证（目录漂移检测 / 仅重验待确认 / 单组「重验本组」/ 单条「重验」/ 保护手动调整）、2–5 字精简标签命名规范 & 自定义可视化目录编辑器
   - [x] 全屏多会话 AI 对话工作台（`分拣 | 清单 | AI 对话` + `field-sizing` 固定底栏 + 中断/重试/思考态）与 API Key 智能清洗、可读错误诊断及切换状态自愈
-  - [x] **v2.8.1**：18 页/批 Gemini Decision 打包、40K TPM 滑动限流、429 倒计时重试与缺失补跑
-  - [x] **v2.8.2**：四视图统一工作台（融入「逐轮分类」纯 DOM 视图 + 18 页打包接入 + 显式迁移检查 + 当前目录细分 + 双向数据同步与 JSON 备份恢复）
+  - [x] **v2.8.1**：18 页/批 Gemini Decision 打包请求、40K TPM 滑动限流、429 倒计时重试与缺失补跑
+  - [x] **v2.8.2**：四视图统一工作台（融入「逐轮分类」纯 DOM 视图 + 18 页打包限流接入 + 显式迁移检查 + 当前目录细分 + 双向数据同步与 JSON 备份恢复）
+  - [x] **v2.9.0**：五视图统一工作台（新增「书签」标签化管理与安全分批错峰打开）+ 书签级双栏主从无限 N 级目录工作台 + 零跳动 `#listSubbar` 工具栏 + 解除锁定摩擦 + Apple HIG 排印与 Lighthouse 无障碍 100/100
 - **规划中（尚未实现，详见 [`PRD.md`](PRD.md)）**
   - [ ] P1：针对「待人工确认」的已加载页面按需抓取摘要正文做二次判别
   - [ ] P1：结合低清页面截图辅助分类无意义标题页
