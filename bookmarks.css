@@ -1663,3 +1663,10 @@
   cursor: pointer;
   flex-shrink: 0;
 }
+
+.bm-scan-result { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bm-list-ops { opacity: .85; }
+@media (max-width: 960px) {
+  .bm-subbar, .bm-subbar-right { flex-wrap: wrap; height: auto; }
+  .bm-subbar-right { flex-shrink: 1; }
+}

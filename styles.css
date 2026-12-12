@@ -6166,3 +6166,39 @@ dialog::backdrop {
     grid-template-columns: 1fr;
   }
 }
+
+.tab-initial {
+  display: grid;
+  place-items: center;
+  background: var(--mac-hover);
+  color: var(--mac-label-2);
+  font: 600 12px var(--mac-font-sans);
+}
+.tab-description {
+  margin-top: 3px;
+  color: var(--mac-label-2);
+  font-size: var(--mac-size-callout);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tab-title-line, .tab-controls, #tabTagChoices { flex-wrap: wrap; }
+.tab-title-btn { max-width: 100%; }
+.tab-meta-text { flex-shrink: 1; }
+.tab-remove { color: var(--mac-red, #c63535); }
+#tabTagChoices { display: flex; gap: 6px; max-height: 36vh; overflow: auto; }
+#tabTagChoices [aria-pressed="true"], #duplicateListBtn[aria-pressed="true"] {
+  color: white;
+  background: #1263c6;
+}
+#tabTagInput { min-width: 0; flex: 1; }
+#listCloseCopies[hidden] { display: none; }
+.tab-compare .tab-meta-line { flex-wrap: wrap; }
+.tab-compare .tab-url, .tab-compare .tab-meta-text, .confirm-dialog-message {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 970px) {
+  .tab-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+}

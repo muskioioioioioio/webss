@@ -192,6 +192,7 @@ function createTagPillButton(
 export function createBookmarksWorkspace({
   container,
   showToast,
+  showConfirmDialog,
   getWebssTabsSnapshot,
   storage
 }) {
@@ -199,6 +200,9 @@ export function createBookmarksWorkspace({
   let domBuilt = false;
   let loadedFromStorage = false;
   let pendingChromeSync = false;
+  let lastScan = "";
+  let scannedFolders = [];
+  let syncing = false;
   let store = createEmptyBookmarksState();
   let saveTimer = null;
 
@@ -259,7 +263,7 @@ export function createBookmarksWorkspace({
       saveTimer = null;
     }
     if (!loadedFromStorage || !storage?.set) return;
-    await storage.set({ [BOOKMARKS_STORAGE_KEY]: store });
+    return storage.set({ [BOOKMARKS_STORAGE_KEY]: store });
   }
 
   function scheduleSave() {
@@ -267,7 +271,9 @@ export function createBookmarksWorkspace({
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       saveTimer = null;
-      storage.set({ [BOOKMARKS_STORAGE_KEY]: store });
+      flushSave().then(ok => {
+        if (ok === false) notify("书签保存失败，请导出 JSON 备份并检查存储空间", "error");
+      });
     }, 220);
   }
 
@@ -403,6 +409,11 @@ export function createBookmarksWorkspace({
         "div",
         { className: "bm-subbar-right" },
         addBtn,
+        elNode("button", {
+          className: "bm-btn", type: "button", text: "扫描书签",
+          title: "重新读取当前浏览器配置中的全部书签和子文件夹",
+          onclick: () => performChromeSync({ folderNamesToTags: false })
+        }),
         importExportBtn,
         groupOpenBtn,
         viewSwitch
@@ -896,6 +907,7 @@ export function createBookmarksWorkspace({
 
       const purgeBtn = e.target.closest("[data-purge]");
       if (purgeBtn) {
+        if (!await showConfirmDialog({ title: "彻底删除这条记录？", message: "仅从工作台回收站删除，浏览器书签不受影响。", confirmLabel: "彻底删除", danger: true })) return;
         const snap = cloneSnapshot();
         permanentlyDeleteBookmarks(store, [purgeBtn.dataset.purge]);
         refreshAfterMutation({ resetScroll: false });
@@ -963,7 +975,7 @@ export function createBookmarksWorkspace({
     const names = {
       pinned: "常用置顶",
       untagged: "未贴标签",
-      duplicates: "重复合并",
+      duplicates: "重复对比",
       trash: "回收站"
     };
     if (ui.view === "folder" && ui.folderPath) return ui.folderPath;
@@ -1050,7 +1062,7 @@ export function createBookmarksWorkspace({
         active: ui.view === "untagged",
         dataset: { sys: "untagged" }
       }),
-      createNavRow("重复合并", counts.duplicates, {
+      createNavRow("重复对比", counts.duplicates, {
         active: ui.view === "duplicates",
         dataset: { sys: "duplicates" }
       }),
@@ -1136,7 +1148,7 @@ export function createBookmarksWorkspace({
       return elNode("div", { className: "bm-side-group" }, head, body);
     });
 
-    const folderList = getFolderList(store);
+    const folderList = [...new Set([...scannedFolders, ...getFolderList(store)])].sort((a,b) => a.localeCompare(b, "zh-CN"));
     const folderSection = elNode(
       "div",
       { className: "bm-side-group" },
@@ -1151,7 +1163,7 @@ export function createBookmarksWorkspace({
             dataset: { toggleFolders: "1" }
           },
           elNode("span", { text: ui.foldersExpanded ? "▾" : "▸" }),
-          elNode("span", { text: "原书签夹" })
+          elNode("span", { text: `原书签夹（${folderList.length}）` })
         )
       ),
       ui.foldersExpanded
@@ -1178,7 +1190,8 @@ export function createBookmarksWorkspace({
       : `${ui.filtered.length} 条`;
     const nodes = [
       elNode("span", { className: "bm-scope-title", text: title }),
-      elNode("span", { className: "bm-scope-count", text: countText })
+      elNode("span", { className: "bm-scope-count", text: countText }),
+      lastScan && ui.view === "all" ? elNode("span", { className: "bm-scope-count bm-scan-result", text: lastScan, title: lastScan }) : null
     ];
 
     if (ui.selectedTags.length > 0) {
@@ -1223,7 +1236,7 @@ export function createBookmarksWorkspace({
       );
     }
 
-    refs.scopeLeft.replaceChildren(...nodes);
+    refs.scopeLeft.replaceChildren(...nodes.filter(Boolean));
   }
 
   function renderContextStrip(list) {
@@ -1262,19 +1275,21 @@ export function createBookmarksWorkspace({
     if (ui.view === "duplicates" && list.length > 0) {
       refs.contextStrip.classList.add("is-show");
       refs.contextText.textContent =
-        "以下为网址相同的重复书签，合并时会自动保留两边的所有彩色标签和备注。";
+        "按网址分组。选「保留此条」合并同组标签和备注，其他副本进入回收站。";
       refs.contextActions.replaceChildren(
         elNode("button", {
           type: "button",
           className: "bm-btn is-primary bm-btn-compact",
-          text: "合并副本并保留标签",
-          onclick: () => {
+          text: "合并全部重复组",
+          disabled: Boolean(ui.search.trim()),
+          onclick: async () => {
+            if (!await showConfirmDialog({ title: "合并全部重复组？", message: "每组自动保留一条，合并标签与备注（最多 240 字）。副本移入工作台回收站，不改动浏览器。", confirmLabel: "合并全部" })) return;
             const snap = cloneSnapshot();
             const res = mergeAllDuplicates(store);
             if (res.movedToTrashCount === 0) return;
             refreshAfterMutation({ resetScroll: true });
             notify(
-              `已合并 ${res.mergedGroupsCount} 组重复书签，保留了全部标签与备注`,
+              `已合并 ${res.mergedGroupsCount} 组重复书签，副本已移入回收站`,
               "success",
               snap
             );
@@ -1304,7 +1319,9 @@ export function createBookmarksWorkspace({
           type: "button",
           className: "bm-btn is-danger bm-btn-compact",
           text: `清空回收站 (${list.length})`,
-          onclick: () => {
+          disabled: Boolean(ui.search.trim()),
+          onclick: async () => {
+            if (!await showConfirmDialog({ title: "清空回收站？", message: `彻底删除工作台回收站中的 ${list.length} 条记录。`, confirmLabel: "清空", danger: true })) return;
             const snap = cloneSnapshot();
             const removed = emptyTrash(store);
             if (removed === 0) return;
@@ -1464,6 +1481,23 @@ export function createBookmarksWorkspace({
     const isPicked = ui.picked.has(b.id);
     const singleTagActive = ui.selectedTags.length === 1 && ui.view === "all";
     return [
+      ui.view === "duplicates" ? elNode("button", {
+        type: "button", className: "bm-op-btn is-on", text: "保留此条",
+        onclick: async event => {
+          event.stopPropagation();
+          const copies = store.bookmarks.filter(x => !x.deletedAt && x.normalizedUrl === b.normalizedUrl && x.id !== b.id);
+          if (!copies.length || !await showConfirmDialog({
+            title: `保留「${b.title}」？`,
+            message: `合并同网址的全部 ${copies.length} 条副本（含筛选外），保留标签及最多 240 字备注。副本移入工作台回收站。`,
+            confirmLabel: "合并这组"
+          })) return;
+          const snap = cloneSnapshot();
+          mergeAllDuplicates(store, Date.now(), b.id);
+          for (const copy of copies) ui.picked.delete(copy.id);
+          refreshAfterMutation();
+          notify("已合并这组重复书签", "success", snap);
+        }
+      }) : null,
       elNode("button", {
         type: "button",
         className: `bm-op-btn ${b.pinned ? "is-on" : ""}`,
@@ -1600,7 +1634,9 @@ export function createBookmarksWorkspace({
     appendHighlightedText(titleEl, b.title, ui.search);
 
     const noteEl = elNode("div", { className: "bm-card-note", title: b.note || b.url });
-    if (b.note) {
+    if (ui.view === "duplicates") {
+      noteEl.textContent = noteEl.title = [b.folderPath, b.url, b.note].filter(Boolean).join(" · ");
+    } else if (b.note) {
       appendHighlightedText(noteEl, b.note, ui.search);
     } else {
       noteEl.textContent = b.url;
@@ -1682,8 +1718,8 @@ export function createBookmarksWorkspace({
       ),
       elNode("div", {
         className: "bm-list-note",
-        text: b.note || b.domain,
-        title: b.note || b.url
+        text: ui.view === "duplicates" ? [b.folderPath, b.url].filter(Boolean).join(" · ") : b.note || b.domain,
+        title: [b.folderPath, b.url, b.note].filter(Boolean).join(" · ")
       }),
       elNode(
         "div",
@@ -1879,8 +1915,12 @@ export function createBookmarksWorkspace({
     syncDock();
   }
 
-  function performMoveToTrash(ids) {
-    if (!ids || ids.length === 0) return;
+  async function performMoveToTrash(ids) {
+    if (!ids?.length || !await showConfirmDialog({
+      title: "移入书签回收站？",
+      message: `将 ${ids.length} 条记录移入工作台回收站，30 天内可还原。浏览器原书签不会被删除。`,
+      confirmLabel: "移入回收站", danger: true
+    })) return;
     const snap = cloneSnapshot();
     const moved = moveBookmarksToTrash(store, ids);
     if (moved.length === 0) return;
@@ -1898,23 +1938,34 @@ export function createBookmarksWorkspace({
       notify("当前为本地预览模式，请在 Chrome 扩展中同步真实书签", "info");
       return;
     }
-    const snap = cloneSnapshot();
+    if (syncing) return;
+    syncing = true;
     try {
       const tree = await chrome.bookmarks.getTree();
-      const flat = flattenChromeBookmarkTree(tree);
+      const snap = cloneSnapshot();
+      const stats = {};
+      const flat = flattenChromeBookmarkTree(tree, stats, { includeRoot: true });
       const res = syncChromeBookmarksIntoState(store, flat, {
         folderNamesToTags,
         applyRules: true
       });
-      scheduleSave();
+      scannedFolders = stats.paths;
+      lastScan = `扫描 ${stats.total} 条 · ${stats.folders} 个文件夹 · 不支持 ${stats.unsupported} · 回收站 ${res.skippedCount}`;
+      Object.assign(ui, { view: "all", folderPath: "", selectedTags: [], search: "", foldersExpanded: true });
+      refs.searchInput.value = "";
+      refs.scrollArea.scrollTop = 0;
+      const saved = await flushSave();
       renderAll();
+      if (saved === false) return notify("扫描完成，但保存失败。请导出 JSON 备份并检查存储空间", "error");
       notify(
-        `已只读同步 Chrome 书签：新增 ${res.addedCount} 条，已有标签与备注完整保留`,
+        `${lastScan}。新增 ${res.addedCount}，更新 ${res.updatedCount}，其余已存在。仅当前浏览器配置，其他浏览器请导入 HTML。`,
         "success",
         snap
       );
     } catch (err) {
       notify(`同步 Chrome 书签失败：${err?.message || "请检查扩展书签权限"}`, "error");
+    } finally {
+      syncing = false;
     }
   }
 
@@ -2285,7 +2336,7 @@ export function createBookmarksWorkspace({
     refs.modalTitle.textContent = "导入与导出书签";
     refs.modalSub.textContent = "零破坏同步 Chrome 原有书签、导入其他浏览器，或完整备份带标签书签";
 
-    const handleImportFile = async (file) => {
+    const handleImportFile = async (file, folderNamesToTags) => {
       if (!file) return;
       try {
         const text = await file.text();
@@ -2296,17 +2347,17 @@ export function createBookmarksWorkspace({
           closeModal();
           renderAll();
           notify(
-            `已导入备份「${file.name}」：新增 ${res.addedBookmarks} 条书签、${res.addedTags} 个标签`,
+            `已导入备份「${file.name}」：新增 ${res.addedBookmarks} 条、更新 ${res.updatedBookmarks} 条、跳过 ${res.skippedCount} 条、新增标签 ${res.addedTags} 个`,
             "success",
             snap
           );
         } else {
-          const res = importNetscapeHtmlIntoState(store, text, { folderNamesToTags: true });
+          const res = importNetscapeHtmlIntoState(store, text, { folderNamesToTags });
           scheduleSave();
           closeModal();
           renderAll();
           notify(
-            `已导入书签文件「${file.name}」：新增 ${res.addedCount} 条书签，原有文件夹已转为标签`,
+            `已导入书签文件「${file.name}」：新增 ${res.addedCount} 条、更新 ${res.updatedCount} 条、跳过 ${res.skippedCount} 条`,
             "success",
             snap
           );
@@ -2357,7 +2408,7 @@ export function createBookmarksWorkspace({
           onchange: () => {
             const f = fileInput.files?.[0];
             fileInput.value = "";
-            handleImportFile(f);
+            handleImportFile(f, folderToTagChk.checked);
           }
         });
 
@@ -2374,7 +2425,7 @@ export function createBookmarksWorkspace({
               e.preventDefault();
               dropzone.classList.remove("is-drag-over");
               const f = e.dataTransfer?.files?.[0];
-              if (f) handleImportFile(f);
+              if (f) handleImportFile(f, folderToTagChk.checked);
             }
           },
           elNode(
@@ -2413,7 +2464,7 @@ export function createBookmarksWorkspace({
                 elNode("div", { className: "bm-sec-head", text: "同步当前 Chrome 书签" }),
                 elNode("div", {
                   className: "bm-muted-hint",
-                  text: "只读拉取并按网址去重，绝不覆盖已有标签与备注"
+                  text: "读取当前配置的所有子文件夹，保留同网址副本、标签与备注。其他浏览器请导入书签文件。"
                 })
               ),
               elNode("button", {
@@ -2501,7 +2552,7 @@ export function createBookmarksWorkspace({
               elNode("div", { className: "bm-sec-head", text: "导出完整标签备份" }),
               elNode("div", {
                 className: "bm-muted-hint",
-                text: "包含书签、自定义彩色标签、分组、固定状态和个人备注"
+                text: "JSON 可恢复书签、标签、分组、规则、置顶与备注。回收站不导出。"
               })
             ),
             elNode("button", {
@@ -2534,13 +2585,24 @@ export function createBookmarksWorkspace({
               elNode("div", { className: "bm-sec-head", text: "导出通用浏览器书签文件" }),
               elNode("div", {
                 className: "bm-muted-hint",
-                text: "按「分组 → 标签」排好文件夹，任意浏览器均可直接导入"
+                text: "HTML 按原文件夹每条导出一次，按标签导出时多标签会生成多份。"
               })
             ),
             elNode("button", {
               type: "button",
               className: "bm-btn",
-              text: "导出书签",
+              text: "按原文件夹",
+              onclick: () => {
+                const items = targetItems();
+                if (!items.length) return notify("当前范围内暂无可导出书签", "warning");
+                downloadTextFile("webss-folders.html", exportBookmarksNetscapeHtml(store, items, { byFolder: true }), "text/html;charset=utf-8");
+                closeModal();
+                notify(`已按原文件夹导出 ${items.length} 条书签`, "success");
+              }
+            }),
+            elNode("button", {
+              type: "button", className: "bm-btn",
+              text: "按标签",
               onclick: () => {
                 const items = targetItems();
                 if (items.length === 0) {
@@ -2582,7 +2644,7 @@ export function createBookmarksWorkspace({
                 }
                 const md = exportBookmarksMarkdown(store, items);
                 try {
-                  await navigator.clipboard?.writeText(md);
+                  await navigator.clipboard.writeText(md);
                   notify("已复制分享清单到剪贴板，同时为你下载一份清单文件", "success");
                 } catch {
                   notify("已为你下载文字分享清单文件", "success");
@@ -3928,57 +3990,19 @@ export function createBookmarksWorkspace({
     }
     loadedFromStorage = true;
 
-    if (
-      !store.hasSyncedChrome &&
-      store.bookmarks.length === 0 &&
-      typeof chrome !== "undefined" &&
-      chrome?.bookmarks?.getTree
-    ) {
-      try {
-        const tree = await chrome.bookmarks.getTree();
-        const flat = flattenChromeBookmarkTree(tree);
-        if (flat.length > 0) {
-          syncChromeBookmarksIntoState(store, flat, {
-            folderNamesToTags: false,
-            applyRules: true
-          });
-          await flushSave();
-        }
-      } catch {
-        // 首次拉取异常时保持空工作台，用户可手动点击同步
-      }
-    }
+    // Refresh old URL-deduplicated libraries on first visit, too.
+    pendingChromeSync = true;
   }
 
   async function mount() {
     if (mounted) return;
     buildShellDom();
     mounted = true;
-
     await ensureInitialLoad();
     if (!mounted) return;
-
-    if (
-      pendingChromeSync &&
-      typeof chrome !== "undefined" &&
-      chrome?.bookmarks?.getTree
-    ) {
+    if (pendingChromeSync && typeof chrome !== "undefined" && chrome?.bookmarks?.getTree) {
       pendingChromeSync = false;
-      try {
-        const tree = await chrome.bookmarks.getTree();
-        const flat = flattenChromeBookmarkTree(tree);
-        if (flat.length > 0) {
-          const syncRes = syncChromeBookmarksIntoState(store, flat, {
-            folderNamesToTags: false,
-            applyRules: true
-          });
-          if (syncRes.addedCount > 0 || syncRes.updatedCount > 0) {
-            await flushSave();
-          }
-        }
-      } catch {
-        // 忽略同步异常
-      }
+      await performChromeSync({ folderNamesToTags: false });
       if (!mounted) return;
     }
 
@@ -4082,6 +4106,11 @@ export function createBookmarksWorkspace({
     focusSearch,
     flushSave,
     markExternalSyncPending,
+    scanBookmarks: () => performChromeSync({ folderNamesToTags: false }),
+    async getTagNames() {
+      await ensureInitialLoad();
+      return store.tags.map(t => t.name);
+    },
     isMounted: () => mounted,
     hasOpenModal: () => Boolean(mounted && refs?.mask?.classList.contains("is-open"))
   };

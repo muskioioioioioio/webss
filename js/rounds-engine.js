@@ -7,6 +7,7 @@
 import {
   DECISION_BATCH_SIZE,
   DecisionApiError,
+  resolveDecisionProfile,
   callGeminiDecisions
 } from "./decisions-api.js";
 import {
@@ -40,8 +41,8 @@ function isRateLimitError(err) {
 
 export function resolveEngine(settings = {}) {
   const configs = settings.providerConfigs || {};
-  // 决策模型专用 Key 严格只从 settings.decisionApiKey 读取，绝不读取或串用对话模型的 Key
-  const geminiKey = String(settings.decisionApiKey || "").trim();
+  const decision = resolveDecisionProfile(settings);
+  const geminiKey = decision.apiKey;
   const providerId = PROVIDER_PRESETS[settings.providerId] ? settings.providerId : "gemini";
   const preset = PROVIDER_PRESETS[providerId] || PROVIDER_PRESETS.gemini;
   const pcfg = {
@@ -64,7 +65,9 @@ export function resolveEngine(settings = {}) {
   }
 
   let error = "";
-  if (wantsDecision && !geminiKey) {
+  if (wantsDecision && decision.error) {
+    error = decision.error;
+  } else if (wantsDecision && !geminiKey) {
     error = "当前分类引擎是决策模型，但还没填写「决策模型专用 API Key」（请在「2 引擎」填写，与对话 Key 独立隔离）";
   } else if (!wantsDecision && customUrlInvalid) {
     error = "当前引擎是自定义接口，请先在工作台「2 引擎」填写合法的 http/https 接口地址";
@@ -87,6 +90,8 @@ export function resolveEngine(settings = {}) {
     providerId,
     decisionOk: wantsDecision && !error,
     geminiKey,
+    decisionEndpoint: decision.endpoint,
+    decisionModel: decision.model,
     chatOk: !wantsDecision && !error,
     chatConfig: pcfg,
     textOk: chatHasKey,
@@ -160,6 +165,7 @@ export async function classifyChoices(
 
     try {
       const resp = await callDecisions(body, engine.geminiKey, {
+        endpoint: engine.decisionEndpoint, model: engine.decisionModel,
         signal: loopCtrl.signal,
         onRateLimitStatus,
         batchSize: subTabs.length,

@@ -16,6 +16,27 @@ export const DECISIONS_ENDPOINT = "https://generativelanguage.googleapis.com/v1b
 export const DECISION_MODEL_ID = "gemini-decision-1";
 export const DECISION_BATCH_SIZE = 18;
 
+// Never fall back to another profile's key or silently reroute a batch.
+export function resolveDecisionProfile(settings = {}) {
+  if (settings.decisionProfile !== "jev") {
+    return { apiKey: String(settings.decisionApiKey || "").trim(), endpoint: DECISIONS_ENDPOINT, model: DECISION_MODEL_ID };
+  }
+  const { apiKey, endpoint, model } = settings.jevDecision || {};
+  const profile = {
+    apiKey: String(apiKey || "").trim(),
+    endpoint: String(endpoint || "").trim(),
+    model: String(model || "").trim()
+  };
+  try {
+    const url = new URL(profile.endpoint);
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new Error();
+  } catch {
+    profile.error = "请填写完整的 HTTPS Decisions 接口地址（不含密钥、查询参数或片段）";
+  }
+  if (!profile.model) profile.error = "请填写备用决策模型 ID";
+  return profile;
+}
+
 export const VALUE_RUBRIC = [
   "临时/无留存价值：空白页、登录跳转页、404/报错页、验证码页、支付完成页或一次性搜索结果页。",
   "短期查阅/一般资讯：普通新闻、临时搜索对比、短期活动或看过即可关闭的网页。",
@@ -219,6 +240,7 @@ export async function callGeminiDecisions(
     signal,
     rateLimiter = geminiDecisionRateLimiter,
     endpoint = DECISIONS_ENDPOINT,
+    model,
     onRateLimitStatus = null,
     batchSize = 1,
     batchLabel = "",
@@ -266,11 +288,12 @@ export async function callGeminiDecisions(
     try {
       response = await fetch(endpoint, {
         method: "POST",
+        redirect: "error",
         headers: {
           "Content-Type": "application/json",
           "x-goog-api-key": cleanKey
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify(model ? { ...body, model } : body),
         signal: attemptSignal
       });
       rawText = await response.text();
@@ -304,7 +327,7 @@ export async function callGeminiDecisions(
 
       const stats = rateLimiter?.getStats?.() || null;
       const latencyMs = Math.max(1, Date.now() - reqStartedAt);
-      console.info("[webss][gemini-decision-1]", {
+      console.info(`[webss][${model || DECISION_MODEL_ID}]`, {
         batch: batchLabel || (batchSize > 1 ? `batch-${batchSize}` : "single"),
         tabCount: batchSize,
         estimatedTokens: estTokens,
@@ -640,6 +663,7 @@ export async function classifyTabBatchWithDecisionModel(
     signal,
     rateLimiter = geminiDecisionRateLimiter,
     endpoint = DECISIONS_ENDPOINT,
+    model,
     onRateLimitStatus = null,
     batchLabel = "",
     maxSplitDepth = 2,
@@ -659,6 +683,7 @@ export async function classifyTabBatchWithDecisionModel(
       signal,
       rateLimiter,
       endpoint,
+      model,
       onRateLimitStatus,
       batchSize: tabsBatch.length,
       batchLabel: batchLabel || `b${tabsBatch.length}`,
@@ -971,6 +996,7 @@ export async function classifySubcategoryBatchWithDecisionModel(
     signal,
     rateLimiter = geminiDecisionRateLimiter,
     endpoint = DECISIONS_ENDPOINT,
+    model,
     onRateLimitStatus = null,
     batchLabel = "",
     maxSplitDepth = 2,
@@ -994,6 +1020,7 @@ export async function classifySubcategoryBatchWithDecisionModel(
       signal,
       rateLimiter,
       endpoint,
+      model,
       onRateLimitStatus,
       batchSize: tabsBatch.length,
       batchLabel: batchLabel || `sub-${tabsBatch.length}`,
@@ -1112,7 +1139,7 @@ export async function classifyTabSubcategoryWithDecisionModel(
 /**
  * 一键测试 API Key 与 gemini-decision-1 连通性
  */
-export async function testDecisionApiKey(apiKey) {
+export async function testDecisionApiKey(apiKey, { endpoint, model } = {}) {
   const start = performance.now();
   const resp = await callGeminiDecisions(
     {
@@ -1129,7 +1156,7 @@ export async function testDecisionApiKey(apiKey) {
       }
     },
     apiKey,
-    { maxAttempts: 2, rateLimiter: null, batchLabel: "probe" }
+    { endpoint, model, maxAttempts: 2, rateLimiter: null, batchLabel: "probe" }
   );
   const latencyMs = Math.round(performance.now() - start);
   return {

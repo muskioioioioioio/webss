@@ -17,6 +17,9 @@ import {
 } from "./categories.js";
 import {
   DECISION_BATCH_SIZE,
+  DECISIONS_ENDPOINT,
+  DECISION_MODEL_ID,
+  resolveDecisionProfile,
   VALUE_LABELS,
   classifySubcategoryBatchWithDecisionModel,
   classifyTabBatchWithDecisionModel,
@@ -210,6 +213,8 @@ const state = {
     custom_openai: { apiKey: "", baseUrl: PROVIDER_PRESETS.custom_openai.baseUrl, model: PROVIDER_PRESETS.custom_openai.defaultGenModel, models: PROVIDER_PRESETS.custom_openai.fallbackModels }
   },
   classifyEngine: "gemini_decision", // "gemini_decision" | "active_provider_batch"
+  decisionProfile: "google",
+  jevDecision: { endpoint: DECISIONS_ENDPOINT, model: DECISION_MODEL_ID, apiKey: "" },
   decisionApiKey: "", // 决策模型专用 API Key（与对话模型 providerConfigs 严格物理隔离）
   confidenceThreshold: 0.7,
   concurrency: 2,
@@ -323,6 +328,9 @@ const el = {
   engineAdvancedDetails: document.getElementById("engineAdvancedDetails"),
   classifyEngineSelect: document.getElementById("classifyEngineSelect"),
   separateGeminiKeyBox: document.getElementById("separateGeminiKeyBox"),
+  decisionProfile: document.getElementById("decisionProfile"),
+  jevEndpoint: document.getElementById("jevEndpoint"),
+  jevModel: document.getElementById("jevModel"),
   geminiDecisionKeyInput: document.getElementById("geminiDecisionKeyInput"),
   toggleDecisionKeyBtn: document.getElementById("toggleDecisionKeyBtn"),
   testDecisionKeyBtn: document.getElementById("testDecisionKeyBtn"),
@@ -482,6 +490,7 @@ function ensureBookmarksWorkspace() {
   if (!el.bookmarksSection) return null;
   bookmarksWorkspace = createBookmarksWorkspace({
     container: el.bookmarksSection,
+    showConfirmDialog,
     showToast,
     getWebssTabsSnapshot: () => ({ tabs: state.tabs, categories: state.categories }),
     storage: { get: storageGet, set: storageSet }
@@ -766,6 +775,8 @@ function ensureRoundsWorkspace() {
           providerId: state.providerId,
           providerConfigs: state.providerConfigs,
           classifyEngine: state.classifyEngine,
+          decisionProfile: state.decisionProfile,
+          jevDecision: state.jevDecision,
           decisionApiKey: state.decisionApiKey,
           confidenceThreshold: state.confidenceThreshold,
           concurrency: state.concurrency
@@ -1383,7 +1394,8 @@ function getEngineFocusTarget() {
 
 function isEngineConfigured() {
   if (state.classifyEngine === "gemini_decision") {
-    return Boolean((state.decisionApiKey || "").trim());
+    const profile = resolveDecisionProfile(state);
+    return Boolean(profile.apiKey && !profile.error);
   }
   const pid = state.providerId;
   if (pid === "local_codex" || pid === "chrome_builtin") {
@@ -1540,6 +1552,8 @@ async function saveSettings() {
       providerId: state.providerId,
       providerConfigs: state.providerConfigs,
       classifyEngine: state.classifyEngine,
+      decisionProfile: state.decisionProfile,
+      jevDecision: state.jevDecision,
       decisionApiKey: state.decisionApiKey,
       confidenceThreshold: state.confidenceThreshold,
       concurrency: state.concurrency,
@@ -1665,6 +1679,8 @@ async function loadState() {
       state.providerConfigs.gemini.model = "gemini-4-hydrogen";
     }
     state.classifyEngine = settings.classifyEngine || "gemini_decision";
+    state.decisionProfile = settings.decisionProfile === "jev" ? "jev" : "google";
+    if (settings.jevDecision) state.jevDecision = { ...state.jevDecision, ...settings.jevDecision };
     state.decisionApiKey = String(settings.decisionApiKey || "").trim();
     state.confidenceThreshold = Number(settings.confidenceThreshold ?? 0.7);
     state.concurrency = Number(settings.concurrency ?? 2);
@@ -1797,7 +1813,39 @@ function renderProviderControls() {
   if (el.separateGeminiKeyBox) {
     el.separateGeminiKeyBox.classList.remove("hidden");
   }
-  el.geminiDecisionKeyInput.value = state.decisionApiKey || "";
+  renderDecisionProfile();
+}
+
+function renderDecisionProfile() {
+  const backup = state.decisionProfile === "jev";
+  el.decisionProfile.value = state.decisionProfile;
+  el.jevEndpoint.value = state.jevDecision.endpoint;
+  el.jevModel.value = state.jevDecision.model;
+  document.getElementById("jevFields").classList.toggle("hidden", !backup);
+  document.getElementById("decisionKeyLabel").textContent = backup ? "JEV 备用决策 Key" : "Google 官方决策 Key";
+  el.geminiDecisionKeyInput.placeholder = backup ? "仅用于上方备用地址" : "Google AI Studio 决策模型专用 Key";
+  el.geminiDecisionKeyInput.type = "password";
+  el.toggleDecisionKeyBtn.textContent = "显示";
+  el.geminiDecisionKeyInput.value = resolveDecisionProfile(state).apiKey;
+  el.decisionKeyTestStatus.textContent = "";
+}
+
+function setDecisionKey(key) {
+  if (state.decisionProfile === "jev") state.jevDecision.apiKey = key;
+  else state.decisionApiKey = key;
+}
+
+async function allowDecisionProfile(profile) {
+  if (profile.error) {
+    showToast(profile.error, "error");
+    return false;
+  }
+  if (profile.endpoint !== DECISIONS_ENDPOINT &&
+      !await requestCustomOriginPermissionIfNeeded("custom_openai", profile.endpoint)) {
+    showToast("未授予备用决策接口访问权限", "warning");
+    return false;
+  }
+  return true;
 }
 
 function getCategoryMap() {
@@ -2202,10 +2250,12 @@ function renderStatsAndProgress() {
   el.progressFill.style.width = `${pct}%`;
   el.progressPercent.textContent = `${pct}%`;
 
+  const decisionName = state.decisionProfile === "jev" ? "JEV · " + state.jevDecision.model : DECISION_MODEL_ID;
+  el.decisionProfile.disabled = el.jevEndpoint.disabled = el.jevModel.disabled = state.isRunning;
   const usingDecisionApi = state.classifyEngine === "gemini_decision";
   const cfg = getCurrentProviderConfig();
   const engineLabel = usingDecisionApi
-    ? "gemini-decision-1（批量决策 · 18页/批）"
+    ? decisionName + "（批量决策 · 18页/批）"
     : `${PROVIDER_PRESETS[state.providerId].name} · ${cfg.model}`;
 
   if (total === 0) {
@@ -2251,7 +2301,7 @@ function renderStatsAndProgress() {
   // Sync workspace engine badge & readiness LED
   if (el.workspaceEngineLabel && el.workspaceEngineBadge) {
     const shortEngine = usingDecisionApi
-      ? "gemini-decision-1"
+      ? decisionName
       : `${PROVIDER_PRESETS[state.providerId].name} · ${cfg.model}`;
     el.workspaceEngineLabel.textContent = engineReady ? shortEngine : `${shortEngine} · 待配 Key`;
     el.workspaceEngineBadge.classList.toggle("needs-key", !engineReady);
@@ -2690,13 +2740,15 @@ function getFilteredTabs() {
 
     if (q) {
       const srcStr = Array.isArray(t.sources) ? t.sources.join(" ") : t.sourceLabel || "";
-      const hay = `${t.title} ${t.domain} ${t.url} ${srcStr} ${t.existingGroupTitle || ""}`.toLowerCase();
+      const hay = `${t.title} ${t.domain} ${t.url} ${(t.manualTags || []).join(" ")} ${t.description || ""} ${t.decision?.reason || ""} ${srcStr} ${t.existingGroupTitle || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
-  if (state.sortBy === "value_desc") {
+  if (state.activeFilter === "__duplicates__") {
+    list.sort((a, b) => a.cleanUrl.localeCompare(b.cleanUrl) || Number(a.isDuplicate) - Number(b.isDuplicate));
+  } else if (state.sortBy === "value_desc") {
     list.sort((a, b) => (b.decision?.valueScore ?? -1) - (a.decision?.valueScore ?? -1));
   } else if (state.sortBy === "conf_asc") {
     list.sort(
@@ -2911,7 +2963,123 @@ function renderSplitControls() {
   }
 }
 
+function resetListFilters(filter = "__all__") {
+  state.activeFilter = filter;
+  state.activeSourceFilter = "__all__";
+  state.searchQuery = el.searchInput.value = "";
+  state.page = 1;
+  el.tabsList.scrollTop = 0;
+}
+
+async function editTabTags(tab) {
+  const dialog = document.getElementById("tabTagsDialog");
+  const input = document.getElementById("tabTagInput");
+  const choices = document.getElementById("tabTagChoices");
+  const selected = new Set(tab.manualTags || []);
+  const names = new Set([...selected, ...state.tabs.flatMap(t => t.manualTags || [])]);
+  for (const name of await ensureBookmarksWorkspace().getTagNames()) names.add(name);
+  function draw() {
+    choices.replaceChildren();
+    for (const name of names) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-subtle btn-sm";
+      button.textContent = name;
+      button.setAttribute("aria-pressed", String(selected.has(name)));
+      button.onclick = () => {
+        if (selected.has(name)) selected.delete(name);
+        else selected.add(name);
+        button.setAttribute("aria-pressed", String(selected.has(name)));
+      };
+      choices.appendChild(button);
+    }
+  }
+  function add() {
+    const name = input.value.trim();
+    if (!name) return;
+    const existing = [...names].find(n => n.toLowerCase() === name.toLowerCase()) || name;
+    selected.add(existing);
+    names.add(existing);
+    input.value = "";
+    draw();
+  }
+  input.value = "";
+  input.onkeydown = event => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      add();
+    }
+  };
+  document.getElementById("tabTagAdd").onclick = add;
+  document.getElementById("tagTarget").textContent = tab.title || tab.url;
+  draw();
+  dialog.returnValue = "";
+  dialog.onclose = async () => {
+    if (dialog.returnValue !== "save") return;
+    add();
+    tab.manualTags = [...selected];
+    await saveSession();
+    renderTabsList();
+  };
+  dialog.showModal();
+}
+
+async function removeListEntries(tab, keepGroup = false) {
+  const group = state.tabs.filter(t => t.cleanUrl === tab.cleanUrl);
+  const remove = new Set(keepGroup ? group.filter(t => t !== tab) : [tab]);
+  if (!remove.size || state.isRunning) return;
+  const ok = await showConfirmDialog({
+    title: keepGroup ? "只保留这一条？" : "从清单删除？",
+    message: [tab.title, tab.url, keepGroup ? `合并手动标签，移除同组其余 ${remove.size} 条（含筛选外记录）。` : "",
+      "仅修改工作台清单，不会关闭网页或删除原始书签。重新扫描时，仍打开的网页会再次出现。"].filter(Boolean).join("\n"),
+    confirmLabel: keepGroup ? "保留此条" : "从清单删除",
+    danger: true
+  });
+  if (!ok) return;
+  if (keepGroup) tab.manualTags = [...new Set(group.flatMap(t => t.manualTags || []))];
+  state.tabs = state.tabs.filter(t => !remove.has(t));
+  recomputeDuplicatesAndSources(state.tabs);
+  await saveSession();
+  renderStatsAndProgress();
+  renderSourcesUi();
+  renderCategoryNav();
+  renderTabsList();
+  syncSortingStage({ resetState: true });
+}
+
+function tabIcon(tab) {
+  const icon = document.createElement("img");
+  icon.className = "tab-favicon";
+  icon.alt = "";
+  icon.referrerPolicy = "no-referrer";
+  const cached = globalThis.chrome?.runtime?.id && /^https?:/i.test(tab.url)
+    ? chrome.runtime.getURL(`_favicon/?pageUrl=${encodeURIComponent(tab.url)}&size=32`) : "";
+  const src = sanitizeFavIconUrl(tab.favIconUrl);
+  const fallback = () => {
+    const badge = document.createElement("span");
+    badge.className = "tab-favicon tab-initial";
+    badge.textContent = (tab.domain?.replace(/^www\./, "") || tab.title || "?").charAt(0).toUpperCase();
+    icon.replaceWith(badge);
+  };
+  // Never fetch an arbitrary remote image from imported data.
+  const urls = [!tab.isExternal || src.startsWith("data:") ? src : "", cached].filter(Boolean);
+  icon.onerror = () => {
+    if (urls.length) icon.src = urls.shift();
+    else fallback();
+  };
+  if (urls.length) icon.src = urls.shift();
+  else queueMicrotask(fallback);
+  return icon;
+}
+
 function renderTabsList() {
+  const comparing = state.activeFilter === "__duplicates__";
+  const toggle = document.getElementById("duplicateListBtn");
+  const copies = state.tabs.filter(t => t.isDuplicate).length;
+  toggle.textContent = comparing ? "返回全部" : `重复对比 · ${copies}`;
+  toggle.setAttribute("aria-pressed", String(comparing));
+  el.sortSelect.disabled = comparing;
+  document.getElementById("listCloseCopies").hidden = !comparing || el.closeDuplicatesBtn.disabled;
   const filtered = getFilteredTabs();
   el.currentFilterTitle.textContent = getFilterLabel(state.activeFilter);
   el.currentFilterCount.textContent = String(filtered.length);
@@ -3106,17 +3274,7 @@ function renderTabsList() {
     const main = document.createElement("div");
     main.className = "tab-main";
 
-    const icon = document.createElement("img");
-    icon.className = "tab-favicon";
-    icon.src = sanitizeFavIconUrl(tab.favIconUrl) || "icons/icon16.png";
-    icon.alt = "";
-    icon.addEventListener(
-      "error",
-      () => {
-        icon.src = "icons/icon16.png";
-      },
-      { once: true }
-    );
+    const icon = tabIcon(tab);
 
     const info = document.createElement("div");
     info.className = "tab-info";
@@ -3130,7 +3288,8 @@ function renderTabsList() {
     titleBtn.title = tab.isExternal
       ? "点击在新标签页中打开该导入链接"
       : "点击直接跳转到该 Chrome 标签页";
-    titleBtn.textContent = tab.title || tab.url;
+    titleBtn.textContent = String(tab.title || "").trim() || tab.domain || tab.url;
+    titleBtn.title = titleBtn.textContent + "\n" + titleBtn.title;
     titleBtn.addEventListener("click", () => openTabInBrowser(tab));
     titleLine.appendChild(titleBtn);
 
@@ -3193,7 +3352,10 @@ function renderTabsList() {
     metaLine.appendChild(urlDiv);
 
     const metaParts = [];
-    if (multiSourceActive) {
+    if (comparing) {
+      metaParts.push(tab.sourceLabel, tab.isExternal ? "导入" : `窗口 ${tab.windowIndex} · 第 ${tab.index + 1} 页`);
+      if (tab.pinned) metaParts.push("已固定");
+    } else if (multiSourceActive) {
       const srcs = Array.isArray(tab.sources) && tab.sources.length > 0
         ? tab.sources
         : [tab.sourceLabel || "Chrome-当前"];
@@ -3268,6 +3430,22 @@ function renderTabsList() {
 
     info.appendChild(titleLine);
     info.appendChild(metaLine);
+    const description = document.createElement("div");
+    description.className = "tab-description";
+    description.textContent = description.title = String(tab.description || tab.decision?.reason || "").trim()
+      || [tab.existingGroupTitle, tab.domain, tab.decision ? "已分类" : "尚未分类"].filter(Boolean).join(" · ");
+    info.appendChild(description);
+    if (comparing) {
+      row.classList.add("tab-compare");
+      urlDiv.textContent = tab.url;
+    }
+    for (const name of tab.manualTags || []) {
+      const tag = document.createElement("span");
+      tag.className = "mac-pill is-blue";
+      tag.textContent = name;
+      actionsLine.appendChild(tag);
+      hasQuickActions = true;
+    }
     if (hasQuickActions) {
       info.appendChild(actionsLine);
     }
@@ -3340,6 +3518,18 @@ function renderTabsList() {
     });
 
     controls.appendChild(select);
+    const action = (label, onClick, extra = "") => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-subtle btn-sm " + extra;
+      btn.textContent = label;
+      btn.disabled = state.isRunning;
+      btn.addEventListener("click", onClick);
+      controls.appendChild(btn);
+    };
+    action(tab.manualTags?.length ? "编辑标签" : "+ 标签", () => editTabTags(tab));
+    if (comparing) action("保留此条", () => removeListEntries(tab, true));
+    action("删除", () => removeListEntries(tab), "tab-remove");
     row.appendChild(main);
     row.appendChild(controls);
     frag.appendChild(row);
@@ -4773,11 +4963,13 @@ async function handleProbeAndTest() {
 }
 
 async function handleTestDecisionKey() {
-  const cleanKey = sanitizeApiKey(el.geminiDecisionKeyInput?.value || state.decisionApiKey);
+  const cleanKey = sanitizeApiKey(el.geminiDecisionKeyInput.value);
   if (el.geminiDecisionKeyInput && cleanKey !== el.geminiDecisionKeyInput.value) {
     el.geminiDecisionKeyInput.value = cleanKey;
   }
-  state.decisionApiKey = cleanKey;
+  setDecisionKey(cleanKey);
+  const profile = resolveDecisionProfile(state);
+  if (!await allowDecisionProfile(profile)) return;
   await saveSettings();
 
   if (!cleanKey) {
@@ -4793,13 +4985,13 @@ async function handleTestDecisionKey() {
   if (el.testDecisionKeyBtn) el.testDecisionKeyBtn.disabled = true;
   if (el.decisionKeyTestStatus) {
     el.decisionKeyTestStatus.className = "hint-text";
-    el.decisionKeyTestStatus.textContent = "正在实测 gemini-decision-1 决策接口...";
+    el.decisionKeyTestStatus.textContent = `正在实测 ${profile.model} 决策接口...`;
   }
   try {
-    const decTest = await testDecisionApiKey(cleanKey);
+    const decTest = await testDecisionApiKey(cleanKey, profile);
     if (el.decisionKeyTestStatus) {
       el.decisionKeyTestStatus.className = "hint-text ok";
-      el.decisionKeyTestStatus.textContent = `✓ gemini-decision-1 实测通过（${decTest.latencyMs}ms · 已与对话模型彻底隔离）`;
+      el.decisionKeyTestStatus.textContent = `✓ ${profile.model} 实测通过（${decTest.latencyMs}ms · 已与对话模型彻底隔离）`;
     }
     showToast(`✓ 决策模型测试通过（${decTest.latencyMs}ms）`, "success", 3600);
   } catch (err) {
@@ -4929,7 +5121,9 @@ async function runClassification({
   let customPermPromise = Promise.resolve(true);
 
   if (useDecisionApi) {
-    const decisionKey = (state.decisionApiKey || "").trim();
+    const profile = resolveDecisionProfile(state);
+    if (!await allowDecisionProfile(profile)) return;
+    const decisionKey = profile.apiKey;
     if (!decisionKey) {
       openIslandPanel("engine", { focusEl: el.geminiDecisionKeyInput });
       showToast("请先填写决策模型专用 API Key（或切换为当前对话模型批量模式）", "error", 5000);
@@ -5027,7 +5221,7 @@ async function runClassification({
 }
 
 async function runGeminiDecisionLoop(pending, signal, onFatal) {
-  const apiKey = (state.decisionApiKey || "").trim();
+  const { apiKey, endpoint, model } = resolveDecisionProfile(state);
   const activeFp = computeCategoriesFingerprint(state.categories);
   const batchSize = DECISION_BATCH_SIZE;
   const batches = [];
@@ -5050,6 +5244,7 @@ async function runGeminiDecisionLoop(pending, signal, onFatal) {
           state.categories,
           apiKey,
           {
+            endpoint, model,
             confidenceThreshold: state.confidenceThreshold,
             signal: loopCtrl.signal,
             onRateLimitStatus: setRateLimitNotice,
@@ -5226,7 +5421,9 @@ async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}
     }
   }
   if (useDecisionApi) {
-    if (!(state.decisionApiKey || "").trim()) {
+    const profile = resolveDecisionProfile(state);
+    if (!await allowDecisionProfile(profile)) return;
+    if (!profile.apiKey) {
       showToast("二级分类使用决策模型时，请先填写决策模型专用 API Key（或切换为当前对话模型批量模式）", "error", 5000);
       openIslandPanel("engine", { focusEl: el.geminiDecisionKeyInput });
       return;
@@ -5356,7 +5553,7 @@ async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}
 }
 
 async function runSubcategoryDecisionLoop(parentCat, pending, signal, onFatal) {
-  const apiKey = (state.decisionApiKey || "").trim();
+  const { apiKey, endpoint, model } = resolveDecisionProfile(state);
   const batchSize = DECISION_BATCH_SIZE;
   const batches = [];
   for (let i = 0; i < pending.length; i += batchSize) {
@@ -5379,6 +5576,7 @@ async function runSubcategoryDecisionLoop(parentCat, pending, signal, onFatal) {
           parentCat.children,
           apiKey,
           {
+            endpoint, model,
             confidenceThreshold: state.confidenceThreshold,
             signal: loopCtrl.signal,
             onRateLimitStatus: setRateLimitNotice,
@@ -5573,6 +5771,7 @@ async function handleImportFiles(fileList) {
   const incomingAll = [];
   const errors = [];
   let loadedFiles = 0;
+  let skipped = 0;
 
   for (const file of files) {
     try {
@@ -5590,6 +5789,7 @@ async function handleImportFiles(fileList) {
         validCategoryKeys
       });
       incomingAll.push(...parsed.tabs);
+      skipped += parsed.skippedCount;
       loadedFiles += 1;
     } catch (err) {
       errors.push(`${file.name}: ${err.message}`);
@@ -5599,7 +5799,7 @@ async function handleImportFiles(fileList) {
   if (incomingAll.length > 0) {
     const mergeRes = mergeTabCollections(state.tabs, incomingAll);
     state.tabs = mergeRes.tabs;
-    state.page = 1;
+    resetListFilters();
     await saveSession();
     renderStatsAndProgress();
     renderSourcesUi();
@@ -5609,7 +5809,7 @@ async function handleImportFiles(fileList) {
     syncSortingStage({ resetState: true });
 
     showToast(
-      `📂 成功导入 ${loadedFiles} 份文件（共 ${mergeRes.addedTotal} 条：新增唯一 ${mergeRes.newUniqueAdded} 条，跨来源合并重复 ${mergeRes.crossDuplicateCount} 条）！`,
+      `📂 成功导入 ${loadedFiles} 份文件（共 ${mergeRes.addedTotal} 条：新增唯一 ${mergeRes.newUniqueAdded} 条，保留重复 ${mergeRes.crossDuplicateCount} 条，跳过无效项 ${skipped} 条）！`,
       errors.length > 0 ? "warning" : "success",
       6000
     );
@@ -6391,6 +6591,13 @@ async function sendArchitectMessage(rawText) {
 }
 
 function bindEvents() {
+  document.getElementById("duplicateListBtn").onclick = () => {
+    resetListFilters(state.activeFilter === "__duplicates__" ? "__all__" : "__duplicates__");
+    renderSourcesUi();
+    renderCategoryNav();
+    renderTabsList();
+  };
+  document.getElementById("listCloseCopies").onclick = () => el.closeDuplicatesBtn.click();
   window.addEventListener("pagehide", flushPendingSaves);
 
   // 灵动岛导航标签与展开/收起控制
@@ -6672,12 +6879,33 @@ function bindEvents() {
     }
   });
 
+  el.decisionProfile.addEventListener("change", () => {
+    state.decisionProfile = el.decisionProfile.value;
+    renderDecisionProfile();
+    renderStatsAndProgress();
+    saveSettings();
+  });
+  el.jevEndpoint.addEventListener("input", () => {
+    if (state.jevDecision.endpoint !== el.jevEndpoint.value.trim()) {
+      state.jevDecision.apiKey = el.geminiDecisionKeyInput.value = "";
+      state.jevDecision.endpoint = el.jevEndpoint.value.trim();
+      el.decisionKeyTestStatus.textContent = "";
+      scheduleSaveSettings();
+      renderStatsAndProgress();
+    }
+  });
+  el.jevModel.addEventListener("input", () => {
+    state.jevDecision.model = el.jevModel.value.trim();
+    el.decisionKeyTestStatus.textContent = "";
+    scheduleSaveSettings();
+    renderStatsAndProgress();
+  });
   el.geminiDecisionKeyInput.addEventListener("input", () => {
     const cleanVal = sanitizeApiKey(el.geminiDecisionKeyInput.value);
     if (cleanVal !== el.geminiDecisionKeyInput.value) {
       el.geminiDecisionKeyInput.value = cleanVal;
     }
-    state.decisionApiKey = cleanVal;
+    setDecisionKey(cleanVal);
     if (el.decisionKeyTestStatus) {
       el.decisionKeyTestStatus.className = "hint-text";
       el.decisionKeyTestStatus.textContent = "";
@@ -6831,6 +7059,12 @@ function bindEvents() {
   });
 
   // 扫描 Chrome 标签页（保留已导入的其他浏览器记录并自动跨来源去重）
+  document.getElementById("scanBookmarksBtn").onclick = () => {
+    const workspace = ensureBookmarksWorkspace();
+    if (workspace.isMounted()) workspace.scanBookmarks();
+    else workspace.markExternalSyncPending();
+    openBookmarksWorkspace();
+  };
   el.scanBtn.addEventListener("click", async () => {
     if (typeof chrome === "undefined" || !chrome?.tabs?.query) {
       openIslandPanel("import");
@@ -6839,6 +7073,7 @@ function bindEvents() {
     }
     el.scanBtn.disabled = true;
     try {
+      const previous = new Map(state.tabs.filter(t => !t.isExternal).map(t => [t.chromeTabId, t]));
       const prevByUrl = new Map();
       for (const old of state.tabs) {
         if (old.decision && old.decision.status === "done") {
@@ -6852,6 +7087,8 @@ function bindEvents() {
       });
       let reusedCount = 0;
       for (const t of scan.tabs) {
+        const old = previous.get(t.chromeTabId);
+        if (old?.cleanUrl === t.cleanUrl) t.manualTags = old.manualTags || [];
         if (prevByUrl.has(t.cleanUrl)) {
           t.decision = structuredClone(prevByUrl.get(t.cleanUrl));
           reusedCount += 1;
@@ -6862,8 +7099,7 @@ function bindEvents() {
       const mergedStats = recomputeDuplicatesAndSources(state.tabs);
       state.scannedAt = scan.scannedAt;
       state.windowCount = scan.windowCount;
-      state.activeFilter = "__all__";
-      state.page = 1;
+      resetListFilters();
 
       await saveSession();
       renderStatsAndProgress();
@@ -7515,7 +7751,7 @@ function bindEvents() {
     if (dupCount === 0) return;
     const ok = await showConfirmDialog({
       title: "关闭重复标签页",
-      message: `确认仅关闭当前浏览器中 ${dupCount} 个完全重复的副本标签页吗？每个网址都会保留至少 1 个存活主标签页，且不会关闭任何固定（Pinned）标签页或影响外部导入记录。`,
+      message: `确认仅关闭当前浏览器中 ${dupCount} 个规范化网址相同的副本标签页吗？此操作包含筛选范围外的副本。每个网址都会保留至少 1 个存活主标签页，且不会关闭任何固定（Pinned）标签页或影响外部导入记录。`,
       confirmLabel: "安全关闭重复项",
       danger: true
     });

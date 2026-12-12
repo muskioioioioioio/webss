@@ -133,7 +133,7 @@ export async function scanAllChromeTabs({ includeInternal = false, sourceLabel =
       index: t.index,
       pinned: Boolean(t.pinned),
       discarded: Boolean(t.discarded),
-      title: (t.title || parts.domain || url).trim(),
+      title: String(t.title || "").trim() || parts.domain || url,
       url,
       cleanUrl,
       domain: parts.domain,

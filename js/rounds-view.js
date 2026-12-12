@@ -278,6 +278,12 @@ export function createRoundsWorkspace({
       toast(eng.error, "error", 6000);
       return null;
     }
+    if (eng.decisionOk && appCtx().settings.decisionProfile === "jev" && requestCustomOriginPermission) {
+      if (!await requestCustomOriginPermission(eng.decisionEndpoint)) {
+        toast("未授予备用决策接口访问权限", "warning");
+        return null;
+      }
+    }
     if (eng.chatOk && eng.providerId === "custom_openai" && requestCustomOriginPermission) {
       const granted = await requestCustomOriginPermission(eng.chatConfig.baseUrl);
       if (!granted) {

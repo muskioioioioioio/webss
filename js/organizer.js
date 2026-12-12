@@ -440,7 +440,7 @@ export async function closeDuplicateTabs(tabs) {
   const liveCountsByUrl = new Map();
 
   for (const lt of liveTabs) {
-    const rawUrl = lt.url || lt.pendingUrl || "";
+    const rawUrl = lt.pendingUrl || lt.url || "";
     if (!rawUrl) continue;
     const key = normalizeUrl(rawUrl);
     liveCountsByUrl.set(key, (liveCountsByUrl.get(key) || 0) + 1);
@@ -455,7 +455,8 @@ export async function closeDuplicateTabs(tabs) {
     const live = liveMap.get(t.chromeTabId);
     if (!live || live.pinned) continue;
 
-    const liveUrlKey = normalizeUrl(live.url || live.pendingUrl || t.url || "");
+    const liveUrlKey = normalizeUrl(live.pendingUrl || live.url || "");
+    if (!liveUrlKey || liveUrlKey !== normalizeUrl(t.url)) continue;
     const remaining = liveCountsByUrl.get(liveUrlKey) || 0;
     if (remaining <= 1) continue; // 安全底线：绝不关闭该网址最后 1 个存活标签页
 

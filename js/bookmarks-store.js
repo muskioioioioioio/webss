@@ -6,7 +6,7 @@
 // - 与 webss 已分类标签页互通、完整备份导入/导出与安全回写 Chrome 书签
 
 import { extractUrlParts, isSystemOrInternalUrl, normalizeUrl } from "./scanner.js";
-import { parseNetscapeBookmarkHtml } from "./importer.js";
+import { parseNetscapeBookmarkHtml, readBookmarkRows } from "./importer.js";
 
 export const BOOKMARKS_STORAGE_KEY = "webss_bookmarks_v1";
 export const HARD_MAX_BATCH_OPEN = 20;
@@ -348,12 +348,13 @@ export function normalizeBookmarksState(raw, now = Date.now()) {
     bookmarks.push({
       id,
       chromeBookmarkId: b?.chromeBookmarkId ? String(b.chromeBookmarkId) : null,
+      localOverrides: Array.isArray(b.localOverrides) ? b.localOverrides : [],
       title: title.slice(0, 240),
       url,
       normalizedUrl: normalizeUrl(url),
       domain,
       note: String(b?.note || "").trim().slice(0, 240),
-      folderPath: String(b?.folderPath || "").trim().slice(0, 120),
+      folderPath: String(b?.folderPath || "").trim(),
       tags: tagSet,
       pinned: Boolean(b?.pinned),
       deletedAt,
@@ -569,25 +570,22 @@ export function extractLeafFolderName(folderPath) {
 /**
  * 扁平化 Chrome 原生 chrome.bookmarks.getTree() 返回的树结构（严格只读、不打开网页）
  */
-export function flattenChromeBookmarkTree(treeNodes) {
+export function flattenChromeBookmarkTree(treeNodes, stats = {}, { includeRoot = false } = {}) {
+  Object.assign(stats, { total: 0, folders: 0, unsupported: 0, paths: [] });
   const results = [];
   if (!Array.isArray(treeNodes)) return results;
 
   function walk(node, pathParts) {
     if (!node || typeof node !== "object") return;
-    if (node.url) {
-      const cleanUrl = normalizeUserUrlInput(node.url);
-      if (!cleanUrl) return;
-      const meaningfulParts = pathParts.filter((seg, idx) => {
-        if (!seg) return false;
-        if (idx === 0 && CHROME_ROOT_FOLDER_NAMES.has(seg)) return true;
-        return true;
-      });
-      const displayParts = meaningfulParts.filter((seg) => !CHROME_ROOT_FOLDER_NAMES.has(seg));
-      const folderPath =
-        displayParts.length > 0
-          ? displayParts.join(" / ")
-          : meaningfulParts[meaningfulParts.length - 1] || "";
+    if (typeof node.url === "string") {
+      stats.total++;
+      const cleanUrl = String(node.url).trim();
+      if (!isSafeHttpUrl(cleanUrl)) {
+        stats.unsupported++;
+        return;
+      }
+      const hideRoot = !includeRoot && pathParts.length > 1 && CHROME_ROOT_FOLDER_NAMES.has(pathParts[0]);
+      const folderPath = pathParts.slice(hideRoot ? 1 : 0).join(" / ");
 
       const domain = extractCleanDomain(cleanUrl);
       results.push({
@@ -604,6 +602,10 @@ export function flattenChromeBookmarkTree(treeNodes) {
 
     const title = String(node.title || "").trim();
     const nextPath = title ? [...pathParts, title] : pathParts;
+    if (title) {
+      stats.folders++;
+      stats.paths.push(nextPath.join(" / "));
+    }
     if (Array.isArray(node.children)) {
       for (const child of node.children) {
         walk(child, nextPath);
@@ -722,9 +724,18 @@ export function applyAutoRulesToBookmarks(store, bookmarkIds = null) {
   return updatedCount;
 }
 
-/**
- * 将 Chrome 书签树增量合并到书签库（自动按网址去重，完整保留已有彩色标签、置顶与备注）
- */
+// 文件没有稳定的浏览器 ID，每个已有记录在本次导入中只匹配一次。
+function createImportMatcher(bookmarks) {
+  const buckets = new Map();
+  const key = b => JSON.stringify([b.url, b.folderPath || "", b.title]);
+  for (const b of bookmarks) {
+    const k = key(b);
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k).push(b);
+  }
+  return row => buckets.get(key(row))?.pop();
+}
+
 export function syncChromeBookmarksIntoState(
   store,
   flatEntries,
@@ -734,15 +745,13 @@ export function syncChromeBookmarksIntoState(
     return { addedCount: 0, updatedCount: 0, createdTagsCount: 0, skippedCount: 0 };
   }
 
-  const byNormUrl = new Map();
-  const trashedNormUrls = new Set();
+  const nativeById = new Map();
+  const unboundByUrl = new Map();
+  const matchImported = createImportMatcher(store.bookmarks);
+  const matchUnbound = createImportMatcher(store.bookmarks.filter(b => !b.chromeBookmarkId && b.folderPath && !b.deletedAt));
   for (const b of store.bookmarks) {
-    if (!b.normalizedUrl) continue;
-    if (b.deletedAt) {
-      trashedNormUrls.add(b.normalizedUrl);
-    } else if (!byNormUrl.has(b.normalizedUrl)) {
-      byNormUrl.set(b.normalizedUrl, b);
-    }
+    if (b.chromeBookmarkId) nativeById.set(b.chromeBookmarkId, b);
+    else if (!b.deletedAt && !b.folderPath) unboundByUrl.set(b.normalizedUrl, b);
   }
 
   let addedCount = 0;
@@ -757,15 +766,18 @@ export function syncChromeBookmarksIntoState(
       skippedCount += 1;
       continue;
     }
-    const normUrl = entry.normalizedUrl || normalizeUrl(url);
-    const existing = byNormUrl.get(normUrl);
-    if (!existing && trashedNormUrls.has(normUrl)) {
-      skippedCount += 1;
-      continue;
-    }
+    const normUrl = normalizeUrl(url);
     const domain = entry.domain || extractCleanDomain(url);
     const title = String(entry.title || "").trim() || domain || url;
-    const folderPath = String(entry.folderPath || "").trim().slice(0, 120);
+    const folderPath = String(entry.folderPath || "").trim();
+    const nativeId = entry.chromeBookmarkId && String(entry.chromeBookmarkId);
+    const existing = nativeId
+      ? nativeById.get(nativeId) || matchUnbound({ url, folderPath, title: title.slice(0, 240) }) || unboundByUrl.get(normUrl)
+      : matchImported({ url, folderPath, title: title.slice(0, 240) });
+    if (existing?.deletedAt) {
+      skippedCount++;
+      continue;
+    }
     const leafFolder = folderNamesToTags ? extractLeafFolderName(folderPath) : "";
 
     let folderTag = null;
@@ -778,10 +790,17 @@ export function syncChromeBookmarksIntoState(
     if (existing) {
       let touched = false;
       if (!existing.chromeBookmarkId && entry.chromeBookmarkId) {
-        existing.chromeBookmarkId = String(entry.chromeBookmarkId);
+        existing.chromeBookmarkId = nativeId;
+        unboundByUrl.delete(normUrl);
+        nativeById.set(nativeId, existing);
         touched = true;
       }
-      if (!existing.folderPath && folderPath) {
+      const overrides = existing.localOverrides || [];
+      if (nativeId && !overrides.includes("url") && existing.url !== url) {
+        Object.assign(existing, { url, normalizedUrl: normUrl, domain });
+        touched = true;
+      }
+      if (nativeId && !overrides.includes("folderPath") && existing.folderPath !== folderPath) {
         existing.folderPath = folderPath;
         touched = true;
       }
@@ -809,7 +828,7 @@ export function syncChromeBookmarksIntoState(
     };
     if (applyRules) applyAutoRulesToBookmark(store, item);
     newlyAdded.push(item);
-    byNormUrl.set(normUrl, item);
+    if (nativeId) nativeById.set(nativeId, item);
     addedCount += 1;
   }
 
@@ -817,7 +836,7 @@ export function syncChromeBookmarksIntoState(
     newlyAdded.sort((a, b) => b.addedAt - a.addedAt);
     store.bookmarks.unshift(...newlyAdded);
   }
-  store.hasSyncedChrome = true;
+  if (nativeById.size) store.hasSyncedChrome = true;
 
   return { addedCount, updatedCount, createdTagsCount, skippedCount };
 }
@@ -844,6 +863,19 @@ export function convertExistingFoldersToTags(store) {
 /**
  * 从 webss 主工作台转入已收集/已分类标签页，并把分类配色转为彩色标签
  */
+function collectManualTags(tabs) {
+  const tags = new Map();
+  for (const tab of tabs) {
+    if (!Array.isArray(tab?.manualTags) || !tab.url || tab.deletedAt) continue;
+    const key = normalizeUrl(tab.url);
+    if (!tags.has(key)) tags.set(key, new Set());
+    for (const name of tab.manualTags) {
+      if (typeof name === "string") tags.get(key).add(name);
+    }
+  }
+  return tags;
+}
+
 export function importClassifiedTabsIntoState(
   store,
   tabs = [],
@@ -872,6 +904,7 @@ export function importClassifiedTabsIntoState(
   let skippedCount = 0;
   const newlyAdded = [];
 
+  const tagsByUrl = collectManualTags(tabs);
   for (const tab of tabs) {
     if (!tab || tab.isDuplicate) {
       skippedCount += 1;
@@ -882,7 +915,7 @@ export function importClassifiedTabsIntoState(
       skippedCount += 1;
       continue;
     }
-    const normUrl = tab.cleanUrl || normalizeUrl(url);
+    const normUrl = normalizeUrl(url);
     const domain = (tab.domain || extractCleanDomain(url)).replace(/^www\./, "");
     const title = String(tab.title || "").trim() || domain || url;
 
@@ -917,7 +950,13 @@ export function importClassifiedTabsIntoState(
       }
     }
 
+    for (const name of tagsByUrl.get(normUrl) || []) {
+      const res = ensureTagForName(store, name);
+      if (res.created) createdTagsCount++;
+      if (res.tag && !assignedTagIds.includes(res.tag.id)) assignedTagIds.push(res.tag.id);
+    }
     const noteParts = [];
+    if (tab.description) noteParts.push(tab.description);
     if (tab.decision?.reason) noteParts.push(String(tab.decision.reason).trim());
     const note = noteParts.join(" · ").slice(0, 240);
 
@@ -1008,6 +1047,7 @@ export function updateBookmark(store, id, patch = {}) {
   const target = store.bookmarks.find((b) => b.id === id);
   if (!target) return null;
 
+  const previous = { url: target.url, folderPath: target.folderPath };
   if (patch.url !== undefined) {
     const cleanUrl = normalizeUserUrlInput(patch.url);
     if (!cleanUrl) {
@@ -1024,7 +1064,11 @@ export function updateBookmark(store, id, patch = {}) {
     target.note = String(patch.note || "").trim().slice(0, 240);
   }
   if (patch.folderPath !== undefined) {
-    target.folderPath = String(patch.folderPath || "").trim().slice(0, 120);
+    target.folderPath = String(patch.folderPath || "").trim();
+  }
+  if (target.chromeBookmarkId) {
+    const changed = Object.keys(previous).filter(key => previous[key] !== target[key]);
+    target.localOverrides = [...new Set([...(target.localOverrides || []), ...changed])];
   }
   if (Array.isArray(patch.tags)) {
     const valid = [];
@@ -1311,13 +1355,15 @@ function scorePrimaryCandidate(b) {
   );
 }
 
-export function mergeAllDuplicates(store, now = Date.now()) {
+export function mergeAllDuplicates(store, now = Date.now(), keepId = null) {
   const groups = getDuplicateGroups(store);
   let mergedGroupsCount = 0;
   let movedToTrashCount = 0;
 
   for (const { items } of groups) {
+    if (keepId && !items.some(b => b.id === keepId)) continue;
     const sorted = [...items].sort((a, b) => {
+      if (keepId) return Number(b.id === keepId) - Number(a.id === keepId);
       const diff = scorePrimaryCandidate(b) - scorePrimaryCandidate(a);
       return diff !== 0 ? diff : a.addedAt - b.addedAt;
     });
@@ -1331,6 +1377,7 @@ export function mergeAllDuplicates(store, now = Date.now()) {
         if (!primary.tags.includes(tid)) primary.tags.push(tid);
       }
       if (copy.note) notes.add(copy.note);
+      primary.pinned ||= copy.pinned;
       if (!primary.folderPath && copy.folderPath) {
         primary.folderPath = copy.folderPath;
       }
@@ -1365,11 +1412,21 @@ export function autoTagUntaggedBookmarks(store) {
   return { taggedCount };
 }
 
+function folderAncestors(path) {
+  const paths = [];
+  let current = "";
+  for (const part of path.split(" / ")) {
+    current = current ? current + " / " + part : part;
+    paths.push(current);
+  }
+  return paths;
+}
+
 export function getFolderList(store) {
   const set = new Set();
   for (const b of store.bookmarks) {
     if (!b.deletedAt && b.folderPath) {
-      set.add(b.folderPath);
+      for (const path of folderAncestors(b.folderPath)) set.add(path);
     }
   }
   return [...set].sort((a, b) => a.localeCompare(b, "zh-CN"));
@@ -1406,7 +1463,7 @@ export function queryBookmarks(
       if (view === "pinned" && !b.pinned) continue;
       if (view === "untagged" && b.tags.length > 0) continue;
       if (view === "duplicates" && !dupIds.has(b.id)) continue;
-      if (view === "folder" && folderPath && b.folderPath !== folderPath) continue;
+      if (view === "folder" && folderPath && b.folderPath !== folderPath && !b.folderPath?.startsWith(folderPath + " / ")) continue;
 
       if (selectedTags.length > 0) {
         const hit =
@@ -1424,6 +1481,7 @@ export function queryBookmarks(
         !b.url.toLowerCase().includes(q) &&
         !b.domain.toLowerCase().includes(q) &&
         !(b.note || "").toLowerCase().includes(q) &&
+        !(b.folderPath || "").toLowerCase().includes(q) &&
         !hitTag
       ) {
         continue;
@@ -1480,7 +1538,9 @@ export function computeBookmarkCounts(store) {
       }
     }
     if (b.folderPath) {
-      byFolder.set(b.folderPath, (byFolder.get(b.folderPath) || 0) + 1);
+      for (const path of folderAncestors(b.folderPath)) {
+        byFolder.set(path, (byFolder.get(path) || 0) + 1);
+      }
     }
     const key = b.normalizedUrl || normalizeUrl(b.url);
     urlCounts.set(key, (urlCounts.get(key) || 0) + 1);
@@ -1525,7 +1585,7 @@ export function countPendingWebssTabs(store, tabs = []) {
     if (!tab || tab.isDuplicate) continue;
     const url = normalizeUserUrlInput(tab.url);
     if (!url) continue;
-    const normUrl = tab.cleanUrl || normalizeUrl(url);
+    const normUrl = normalizeUrl(url);
     if (!existing.has(normUrl) && !seenTabs.has(normUrl)) {
       seenTabs.add(normUrl);
       pending += 1;
@@ -1608,14 +1668,7 @@ export function importBookmarksJson(store, jsonText, now = Date.now()) {
     throw new Error("备份文件格式无效，无法解析 JSON");
   }
 
-  const rawBookmarks = Array.isArray(parsed)
-    ? parsed
-    : Array.isArray(parsed?.bookmarks)
-    ? parsed.bookmarks
-    : Array.isArray(parsed?.tabs)
-    ? parsed.tabs
-    : null;
-
+  const rawBookmarks = readBookmarkRows(parsed);
   if (!rawBookmarks) {
     throw new Error("备份文件中未找到有效书签数据");
   }
@@ -1675,36 +1728,34 @@ export function importBookmarksJson(store, jsonText, now = Date.now()) {
 
   const isWebssSessionTabs =
     Array.isArray(parsed?.tabs) && !Array.isArray(parsed?.bookmarks);
+  const sessionTags = isWebssSessionTabs ? collectManualTags(rawBookmarks) : null;
   const catMap = new Map(
     (Array.isArray(parsed?.categories) ? parsed.categories : [])
       .filter((c) => c && c.key)
       .map((c) => [c.key, c])
   );
 
-  const byNormUrl = new Map();
-  for (const b of store.bookmarks) {
-    if (!b.deletedAt && b.normalizedUrl && !byNormUrl.has(b.normalizedUrl)) {
-      byNormUrl.set(b.normalizedUrl, b);
-    }
+  const matchImported = createImportMatcher(store.bookmarks);
+  if (!store.bookmarks.length && BATCH_SIZE_OPTIONS.includes(parsed?.defaultBatchSize)) {
+    store.defaultBatchSize = parsed.defaultBatchSize;
   }
-
+  let skippedCount = 0;
   let addedBookmarks = 0;
   let updatedBookmarks = 0;
   const newlyAdded = [];
 
   for (const rawB of rawBookmarks) {
-    if (rawB?.deletedAt || (isWebssSessionTabs && rawB?.isDuplicate)) continue;
+    if (rawB?.deletedAt || (isWebssSessionTabs && rawB?.isDuplicate)) { skippedCount++; continue; }
     const url = normalizeUserUrlInput(rawB?.url);
-    if (!url) continue;
-    const normUrl = (isWebssSessionTabs && rawB?.cleanUrl) || normalizeUrl(url);
+    if (!url) { skippedCount++; continue; }
+    const normUrl = normalizeUrl(url);
     const domain = extractCleanDomain(url);
     const title = String(rawB?.title || "").trim() || domain || url;
-    const note = String(rawB?.note || rawB?.decision?.reason || "").trim().slice(0, 240);
+    const note = String(rawB?.note || rawB?.description || rawB?.decision?.reason || "").trim().slice(0, 240);
     const folderPath = String(
       rawB?.folderPath || rawB?.existingGroupTitle || rawB?.sourceLabel || ""
     )
-      .trim()
-      .slice(0, 120);
+      .trim();
 
     const mappedTagIds = [];
     if (Array.isArray(rawB?.tags)) {
@@ -1748,7 +1799,17 @@ export function importBookmarksJson(store, jsonText, now = Date.now()) {
       }
     }
 
-    const existing = byNormUrl.get(normUrl);
+    const manualTags = sessionTags ? [...(sessionTags.get(normUrl) || [])] : rawB.manualTags;
+    if (Array.isArray(manualTags)) {
+      for (const name of manualTags) {
+        if (typeof name !== "string") continue;
+        const res = ensureTagForName(store, name);
+        if (res.created) addedTags++;
+        if (res.tag && !mappedTagIds.includes(res.tag.id)) mappedTagIds.push(res.tag.id);
+      }
+    }
+    const existing = matchImported({ url, folderPath, title: title.slice(0, 240) });
+    if (existing?.deletedAt) { skippedCount++; continue; }
     if (existing) {
       let touched = false;
       for (const tid of mappedTagIds) {
@@ -1780,7 +1841,6 @@ export function importBookmarksJson(store, jsonText, now = Date.now()) {
       addedAt: Number.isFinite(rawB?.addedAt) && rawB.addedAt > 0 ? Number(rawB.addedAt) : now
     };
     newlyAdded.push(item);
-    byNormUrl.set(normUrl, item);
     addedBookmarks += 1;
   }
 
@@ -1788,7 +1848,7 @@ export function importBookmarksJson(store, jsonText, now = Date.now()) {
     store.bookmarks.unshift(...newlyAdded);
   }
 
-  return { addedBookmarks, updatedBookmarks, addedTags, addedGroups };
+  return { addedBookmarks, updatedBookmarks, addedTags, addedGroups, skippedCount };
 }
 
 export function importNetscapeHtmlIntoState(
@@ -1796,7 +1856,7 @@ export function importNetscapeHtmlIntoState(
   htmlText,
   { folderNamesToTags = true, now = Date.now() } = {}
 ) {
-  const parsed = parseNetscapeBookmarkHtml(htmlText, { sourceLabel: "书签文件导入" });
+  const parsed = parseNetscapeBookmarkHtml(htmlText, { sourceLabel: "书签文件导入", preserveRoots: true });
   const parsedTabs = Array.isArray(parsed) ? parsed : parsed?.tabs || [];
   const flatEntries = parsedTabs.map((t) => ({
     chromeBookmarkId: null,
@@ -1807,14 +1867,16 @@ export function importNetscapeHtmlIntoState(
     folderPath: t.existingGroupTitle || "",
     addedAt: now
   }));
-  return syncChromeBookmarksIntoState(store, flatEntries, {
+  const result = syncChromeBookmarksIntoState(store, flatEntries, {
     folderNamesToTags,
     applyRules: true,
     now
   });
+  result.skippedCount += parsed.skippedCount || 0;
+  return result;
 }
 
-export function exportBookmarksNetscapeHtml(store, items = null) {
+export function exportBookmarksNetscapeHtml(store, items = null, { byFolder = false } = {}) {
   const { groupNodes, untagged } = groupBookmarksByTagHierarchy(store, items);
   const ts = Math.floor(Date.now() / 1000);
   const lines = [
@@ -1827,7 +1889,7 @@ export function exportBookmarksNetscapeHtml(store, items = null) {
   ];
 
   const writeLink = (indent, b) => {
-    const label = b.note ? `${b.title} — ${b.note}` : b.title;
+    const label = !byFolder && b.note ? `${b.title} — ${b.note}` : b.title;
     const addedSec = Math.floor((b.addedAt || Date.now()) / 1000);
     lines.push(
       `${indent}<DT><A HREF="${escapeHtmlAttr(b.url)}" ADD_DATE="${addedSec}">${escapeHtmlAttr(
@@ -1835,6 +1897,30 @@ export function exportBookmarksNetscapeHtml(store, items = null) {
       )}</A>`
     );
   };
+
+  if (byFolder) {
+    // Emit one link per record, including bookmarks with several tags.
+    const root = { links: [], folders: new Map() };
+    for (const b of items || store.bookmarks) {
+      if (b.deletedAt || !isSafeHttpUrl(b.url)) continue;
+      let folder = root;
+      for (const name of (b.folderPath || "").split(" / ").filter(Boolean)) {
+        if (!folder.folders.has(name)) folder.folders.set(name, { links: [], folders: new Map() });
+        folder = folder.folders.get(name);
+      }
+      folder.links.push(b);
+    }
+    function emit(folder, indent) {
+      for (const b of folder.links) writeLink(indent, b);
+      for (const [name, child] of folder.folders) {
+        lines.push(`${indent}<DT><H3>${escapeHtmlAttr(name)}</H3>`, `${indent}<DL><p>`);
+        emit(child, indent + "  ");
+        lines.push(`${indent}</DL><p>`);
+      }
+    }
+    emit(root, "  ");
+    return [...lines, "</DL><p>"].join("\n");
+  }
 
   for (const { group, tagEntries } of groupNodes) {
     lines.push(`  <DT><H3 ADD_DATE="${ts}">${escapeHtmlAttr(group.name)}</H3>`);

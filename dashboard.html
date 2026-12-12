@@ -117,6 +117,14 @@
             <button type="button" id="scanBtn" class="btn btn-island-primary">扫描 Chrome 标签页</button>
           </div>
 
+          <div class="import-scan-row">
+            <div class="import-dropzone-text">
+              <strong>扫描当前浏览器书签</strong>
+              <span class="micro-hint">包含所有子文件夹，保留重复项。其他浏览器或用户配置请导入文件。</span>
+            </div>
+            <button type="button" id="scanBookmarksBtn" class="btn btn-island-ghost">扫描书签</button>
+          </div>
+
           <div id="importDropzone" class="import-dropzone">
             <div class="import-dropzone-text">
               <strong>导入其他浏览器书签（.html / .json）</strong>
@@ -229,7 +237,19 @@
             </div>
 
             <div class="field-group" id="separateGeminiKeyBox">
-              <label for="geminiDecisionKeyInput">决策模型专用 API Key（仅给 gemini-decision-1，绝不与上方对话 Key 混用）</label>
+              <label for="decisionProfile">决策配置 · 手动切换，密钥独立保存</label>
+              <select id="decisionProfile">
+                <option value="google">Google 官方 · Gemini Decision 1</option>
+                <option value="jev">JEV 备用 · Gemini Decisions 兼容接口</option>
+              </select>
+              <div class="field-group hidden" id="jevFields">
+                <label for="jevEndpoint">备用 HTTPS 接口（完整路径）</label>
+                <input id="jevEndpoint" type="url" autocomplete="off" />
+                <label for="jevModel">备用模型 ID</label>
+                <input id="jevModel" type="text" autocomplete="off" />
+                <div class="hint-text">预填 Google 官方接口。仅填写可信的 Decisions 兼容地址，使用 x-goog-api-key 发送备用密钥与待分类内容。更改地址会清空备用密钥。</div>
+              </div>
+              <label for="geminiDecisionKeyInput" id="decisionKeyLabel">决策模型专用 API Key</label>
               <div class="input-group">
                 <input
                   type="password"
@@ -610,14 +630,16 @@
                 id="searchInput"
                 name="searchQuery"
                 class="search-input"
-                placeholder="筛选标题、域名或来源..."
-                aria-label="筛选标题、域名或来源"
+                placeholder="筛选标题、标签、域名或来源..."
+                aria-label="筛选标题、标签、域名或来源"
               />
               <kbd class="search-kbd" aria-hidden="true">/</kbd>
             </div>
             <select id="sourceFilterSelect" name="sourceFilter" class="hidden" title="按浏览器来源筛选" aria-label="按浏览器来源筛选">
               <option value="__all__">全部来源</option>
             </select>
+            <button type="button" id="duplicateListBtn" class="btn btn-subtle btn-sm">重复对比</button>
+            <button type="button" id="listCloseCopies" class="btn btn-ghost btn-sm" hidden>关闭全部可关闭副本</button>
             <select id="sortSelect" aria-label="排序方式">
               <option value="value_desc" selected>按价值降序</option>
               <option value="conf_asc">按置信度升序</option>
@@ -783,6 +805,20 @@
   </div>
 
   <!-- 原生模态确认弹窗（Top Layer · 零 window.confirm 阻塞） -->
+  <dialog id="tabTagsDialog" class="confirm-dialog" aria-labelledby="tabTagsTitle">
+    <h2 class="confirm-dialog-title" id="tabTagsTitle">手动标签</h2>
+    <p class="confirm-dialog-message" id="tagTarget"></p>
+    <div id="tabTagChoices"></div>
+    <div class="input-group">
+      <input id="tabTagInput" maxlength="24" placeholder="输入新标签，按回车添加" aria-label="新标签" autofocus />
+      <button type="button" class="btn btn-subtle" id="tabTagAdd">添加</button>
+    </div>
+    <form method="dialog" class="confirm-dialog-actions">
+      <button class="btn btn-subtle" value="cancel">取消</button>
+      <button class="btn btn-primary-mono" value="save">保存</button>
+    </form>
+  </dialog>
+
   <dialog id="confirmDialog" class="confirm-dialog" closedby="any" aria-labelledby="confirmDialogTitle">
     <h2 id="confirmDialogTitle" class="confirm-dialog-title">确认操作</h2>
     <p id="confirmDialogMessage" class="confirm-dialog-message"></p>

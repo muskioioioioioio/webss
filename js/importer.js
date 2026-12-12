@@ -10,19 +10,19 @@ let importSeq = 0;
 
 function decodeHtmlEntities(str) {
   return String(str || "")
-    .replace(/&amp;/gi, "&")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&#(\d+);/g, (_, num) => {
       const code = Number(num);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
+      return code <= 0x10ffff ? String.fromCodePoint(code) : _;
     })
     .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
       const code = parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
-    });
+      return code <= 0x10ffff ? String.fromCodePoint(code) : _;
+    })
+    .replace(/&amp;/gi, "&");
 }
 
 function isAllowedWebUrl(url, includeInternal = false) {
@@ -83,14 +83,18 @@ function createImportedTabRecord(raw, sourceLabel, idx, { reuseDecisions = true,
     index: Number.isFinite(raw.index) ? raw.index : idx,
     pinned: false,
     discarded: false,
-    title: String(raw.title || parts.domain || url).trim(),
+    title: String(raw.title || "").trim() || parts.domain || url,
+    description: String(raw.description || raw.note || "").trim(),
+    manualTags: Array.isArray(raw.manualTags)
+      ? [...new Set(raw.manualTags.filter(n => typeof n === "string").map(n => n.trim().slice(0, 24)).filter(Boolean))]
+      : [],
     url,
     cleanUrl,
     domain: parts.domain,
     path: parts.path,
     favIconUrl: sanitizeFavIconUrl(raw.favIconUrl),
     existingGroupId: -1,
-    existingGroupTitle: String(raw.existingGroupTitle || raw.folderPath || "").trim().slice(0, 120),
+    existingGroupTitle: String(raw.existingGroupTitle || raw.folderPath || "").trim(),
     existingGroupColor: "",
     sourceLabel: cleanSource,
     sources: [cleanSource],
@@ -108,7 +112,7 @@ function createImportedTabRecord(raw, sourceLabel, idx, { reuseDecisions = true,
  */
 export function parseNetscapeBookmarkHtml(
   htmlText,
-  { sourceLabel = "书签导入", includeInternal = false } = {}
+  { sourceLabel = "书签导入", includeInternal = false, preserveRoots = false } = {}
 ) {
   const text = String(htmlText || "");
   if (!text.trim()) {
@@ -164,12 +168,13 @@ export function parseNetscapeBookmarkHtml(
 
       const title = decodeHtmlEntities(titleRaw.replace(/<[^>]+>/g, "")).trim();
       const folderPath = folderStack
-        .filter((f) => f && !/^(书签栏|其他书签|Bookmarks Bar|Bookmarks Menu|Other Bookmarks|Favorites Bar)$/i.test(f))
+        .filter(Boolean)
+        .filter((f, i) => preserveRoots || i > 0 || !/^(书签栏|其他书签|Bookmarks Bar|Bookmarks Menu|Other Bookmarks|Favorites Bar)$/i.test(f))
         .join(" / ");
 
       tabs.push(
         createImportedTabRecord(
-          { title, url, folderPath },
+          { title, url, folderPath, favIconUrl: attrs.match(/\bICON\s*=\s*["'](data:image\/[^"']+)["']/i)?.[1] },
           cleanSource,
           tabs.length,
           { reuseDecisions: false }
@@ -191,6 +196,33 @@ export function parseNetscapeBookmarkHtml(
   };
 }
 
+// 同时接受扁平会话、Chrome/Edge 的 roots 和 Firefox 的 children/uri。
+export function readBookmarkRows(parsed) {
+  const rows = Array.isArray(parsed) ? parsed :
+    [parsed?.tabs, parsed?.bookmarks, parsed?.items, parsed?.children].find(Array.isArray)
+      || (parsed?.roots && typeof parsed.roots === "object" ? Object.values(parsed.roots) : null);
+  if (!rows) return null;
+  const result = [];
+  const stack = rows.map(node => ({ node, path: "" })).reverse();
+  while (stack.length) {
+    const { node, path } = stack.pop();
+    if (Array.isArray(node?.children)) {
+      const next = [path, node.title || node.name].filter(Boolean).join(" / ");
+      for (let i = node.children.length - 1; i >= 0; i--) {
+        stack.push({ node: node.children[i], path: next });
+      }
+    } else if (node && typeof node === "object") {
+      result.push({
+        ...node, url: node.url || node.href || node.uri,
+        title: node.title || node.name, folderPath: node.folderPath || path
+      });
+    } else {
+      result.push(null);
+    }
+  }
+  return result;
+}
+
 /**
  * 解析 webss JSON 备份或通用书签/标签页 JSON
  */
@@ -205,28 +237,12 @@ export function parseImportedJson(
     throw new Error(`JSON 格式解析失败：${err.message}`, { cause: err });
   }
 
-  let rawItems = null;
-  let embeddedSource = "";
-  let embeddedCategories = null;
-
-  if (Array.isArray(parsed)) {
-    rawItems = parsed;
-  } else if (parsed && typeof parsed === "object") {
-    embeddedSource = String(parsed.sourceLabel || parsed.source || "").trim();
-    if (Array.isArray(parsed.categories)) {
-      embeddedCategories = parsed.categories;
-    }
-    if (Array.isArray(parsed.tabs)) {
-      rawItems = parsed.tabs;
-    } else if (Array.isArray(parsed.bookmarks)) {
-      rawItems = parsed.bookmarks;
-    } else if (Array.isArray(parsed.items)) {
-      rawItems = parsed.items;
-    }
-  }
+  const rawItems = readBookmarkRows(parsed);
+  const embeddedSource = String(parsed?.sourceLabel || parsed?.source || "").trim();
+  const embeddedCategories = Array.isArray(parsed?.categories) ? parsed.categories : null;
 
   if (!Array.isArray(rawItems)) {
-    throw new Error("JSON 中未找到 tabs / bookmarks / items 数组");
+    throw new Error("JSON 中未找到书签树或标签页列表");
   }
 
   const effectiveSource =
@@ -235,9 +251,10 @@ export function parseImportedJson(
   const tabs = [];
   let skippedCount = 0;
 
+  const tagNames = new Map((Array.isArray(parsed?.tags) ? parsed.tags : []).map(t => [t?.id, t?.name]));
   for (let i = 0; i < rawItems.length; i++) {
     const raw = rawItems[i];
-    if (!raw || typeof raw !== "object") {
+    if (!raw || raw.deletedAt || typeof raw !== "object") {
       skippedCount += 1;
       continue;
     }
@@ -247,6 +264,9 @@ export function parseImportedJson(
       continue;
     }
 
+    if (Array.isArray(raw.tags) && !raw.manualTags) {
+      raw.manualTags = raw.tags.map(id => tagNames.get(id)).filter(Boolean);
+    }
     const itemSource =
       String(sourceLabel || "").trim() ||
       String(raw.sourceLabel || "").trim() ||
