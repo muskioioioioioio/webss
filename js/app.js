@@ -1,3 +1,7 @@
+import { prepareCompactTabItem } from "./rate-limiter.js";
+import { portableTabs } from "./portable.js";
+import { sessionQueue } from "./session-queue.js";
+import { replaceDecision, probability, ambiguousInputs } from "./integrity.js";
 import {
   CUSTOM_TAG_PRESETS,
   DEFAULT_CATEGORIES,
@@ -17,6 +21,9 @@ import {
 } from "./categories.js";
 import {
   DECISION_BATCH_SIZE,
+  DECISIONS_ENDPOINT,
+  DECISION_MODEL_ID,
+  resolveDecisionProfile,
   VALUE_LABELS,
   classifySubcategoryBatchWithDecisionModel,
   classifyTabBatchWithDecisionModel,
@@ -121,7 +128,7 @@ const ISLAND_PANEL_META = {
   },
   categories: {
     title: "分类目录",
-    subtitle: "编辑分类名称与判断标准，保存后立即生效",
+    subtitle: "点选目录编辑，拖到另一个目录下可调整层级",
     wide: true
   }
 };
@@ -210,6 +217,8 @@ const state = {
     custom_openai: { apiKey: "", baseUrl: PROVIDER_PRESETS.custom_openai.baseUrl, model: PROVIDER_PRESETS.custom_openai.defaultGenModel, models: PROVIDER_PRESETS.custom_openai.fallbackModels }
   },
   classifyEngine: "gemini_decision", // "gemini_decision" | "active_provider_batch"
+  decisionProfile: "google",
+  jevDecision: { endpoint: DECISIONS_ENDPOINT, model: DECISION_MODEL_ID, apiKey: "" },
   decisionApiKey: "", // 决策模型专用 API Key（与对话模型 providerConfigs 严格物理隔离）
   confidenceThreshold: 0.7,
   concurrency: 2,
@@ -323,6 +332,9 @@ const el = {
   engineAdvancedDetails: document.getElementById("engineAdvancedDetails"),
   classifyEngineSelect: document.getElementById("classifyEngineSelect"),
   separateGeminiKeyBox: document.getElementById("separateGeminiKeyBox"),
+  decisionProfile: document.getElementById("decisionProfile"),
+  jevEndpoint: document.getElementById("jevEndpoint"),
+  jevModel: document.getElementById("jevModel"),
   geminiDecisionKeyInput: document.getElementById("geminiDecisionKeyInput"),
   toggleDecisionKeyBtn: document.getElementById("toggleDecisionKeyBtn"),
   testDecisionKeyBtn: document.getElementById("testDecisionKeyBtn"),
@@ -482,6 +494,7 @@ function ensureBookmarksWorkspace() {
   if (!el.bookmarksSection) return null;
   bookmarksWorkspace = createBookmarksWorkspace({
     container: el.bookmarksSection,
+    showConfirmDialog,
     showToast,
     getWebssTabsSnapshot: () => ({ tabs: state.tabs, categories: state.categories }),
     storage: { get: storageGet, set: storageSet }
@@ -625,10 +638,17 @@ function validateActiveFilter() {
   }
 }
 
+function classificationStamp() {
+  const model = state.classifyEngine === "gemini_decision"
+    ? [state.decisionProfile,resolveDecisionProfile(state).model]
+    : [state.providerId,getCurrentProviderConfig().model];
+  return JSON.stringify([state.classifyEngine,...model,document.getElementById("includeNotes")?.checked || false]);
+}
 function getReverifyStats() {
-  const uniqueTabs = getUniqueTabs();
+  const uniqueTabs = getUniqueTabs().filter(t => /^(https?|file):/i.test(t.url));
   const catMap = getCategoryMap();
   const currentFp = computeCategoriesFingerprint(state.categories);
+  const stamp = classificationStamp();
 
   const undecided = [];
   const reviewOrStale = [];
@@ -636,7 +656,7 @@ function getReverifyStats() {
   let manualCount = 0;
 
   for (const t of uniqueTabs) {
-    if (!t.decision) {
+    if (!t.decision || t.retryNeeded || t.decision.status === "error") {
       undecided.push(t);
       reviewOrStale.push(t);
       continue;
@@ -650,12 +670,15 @@ function getReverifyStats() {
       t.decision.finalCategory &&
       t.decision.finalCategory !== "__review__" &&
       !catMap.has(t.decision.finalCategory);
-    if (t.decision.status === "error" || effective === "__review__" || hasMissingCat) {
+    if ((t.decision.modelStamp && t.decision.modelStamp !== stamp) ||
+        (t.decision.categoriesFingerprint && t.decision.categoriesFingerprint !== currentFp) ||
+        t.decision.status === "error" || effective === "__review__" || hasMissingCat) {
       reviewOrStale.push(t);
     }
   }
 
   const categoriesChanged = Boolean(
+    uniqueTabs.some(t=>t.decision?.modelStamp && t.decision.modelStamp !== stamp) ||
     doneUnique > 0 && state.lastClassifiedFingerprint && state.lastClassifiedFingerprint !== currentFp
   );
 
@@ -766,6 +789,8 @@ function ensureRoundsWorkspace() {
           providerId: state.providerId,
           providerConfigs: state.providerConfigs,
           classifyEngine: state.classifyEngine,
+          decisionProfile: state.decisionProfile,
+          jevDecision: state.jevDecision,
           decisionApiKey: state.decisionApiKey,
           confidenceThreshold: state.confidenceThreshold,
           concurrency: state.concurrency
@@ -782,7 +807,7 @@ function ensureRoundsWorkspace() {
         for (const tab of getUniqueTabs()) {
           const k = tab.cleanUrl || tab.url || "";
           const mapped = assignmentsByKey?.[k];
-          if (!mapped) continue;
+          if (!mapped || (tab.decision?.manualOverride && !mapped.manualOverride)) continue;
           const conf = Number(mapped.confidence) || 0;
           const isManual = Boolean(mapped.manualOverride);
           const nextDec = {
@@ -790,8 +815,8 @@ function ensureRoundsWorkspace() {
               topCandidates: [],
               valueScore: 2,
               valueLevel: 2,
-              usefulProb: 0.9,
-              usefulConfidence: 0.9,
+              usefulProb: null,
+              usefulConfidence: null,
               likelyTemporary: false,
               inputTokens: 0
             }),
@@ -1250,6 +1275,10 @@ function openIslandPanel(panelId, { focusEl = null } = {}) {
   const meta = ISLAND_PANEL_META[panelId];
   if (!meta || !panels[panelId]) return;
 
+  if (state.activeIslandPanel === "categories") {
+    if (panelId === "categories") return;
+    closeIsland();
+  }
   const wasOpen = Boolean(state.activeIslandPanel);
   state.activeIslandPanel = panelId;
   state.lastIslandPanel = panelId;
@@ -1274,6 +1303,7 @@ function openIslandPanel(panelId, { focusEl = null } = {}) {
     if (panelId === "views") {
       renderCategoryNav();
     } else if (panelId === "categories") {
+    resetDirectorySheet();
       state.editorDraftCategories = structuredClone(state.categories);
       state.catEditorSearch = "";
       state.catMergeOpen = false;
@@ -1307,6 +1337,10 @@ function openIslandPanel(panelId, { focusEl = null } = {}) {
 function closeIsland({ discardDraft = false } = {}) {
   if (!state.activeIslandPanel) return;
   const closingPanel = state.activeIslandPanel;
+  if (closingPanel === "categories") {
+    if (previousTree && state.catEditorMode === "edit" && !el.newCatLabelInput.value.trim()) returnToTree(true);
+    else resetDirectorySheet();
+  }
   const shouldAutoSaveCats =
     closingPanel === "categories" &&
     discardDraft !== true &&
@@ -1383,7 +1417,8 @@ function getEngineFocusTarget() {
 
 function isEngineConfigured() {
   if (state.classifyEngine === "gemini_decision") {
-    return Boolean((state.decisionApiKey || "").trim());
+    const profile = resolveDecisionProfile(state);
+    return Boolean(profile.apiKey && !profile.error);
   }
   const pid = state.providerId;
   if (pid === "local_codex" || pid === "chrome_builtin") {
@@ -1540,6 +1575,8 @@ async function saveSettings() {
       providerId: state.providerId,
       providerConfigs: state.providerConfigs,
       classifyEngine: state.classifyEngine,
+      decisionProfile: state.decisionProfile,
+      jevDecision: state.jevDecision,
       decisionApiKey: state.decisionApiKey,
       confidenceThreshold: state.confidenceThreshold,
       concurrency: state.concurrency,
@@ -1552,20 +1589,24 @@ async function saveSettings() {
   }
 }
 
+const sessions = sessionQueue(snapshot => storageSet({[STORAGE_KEYS.SESSION]: snapshot}));
+let saveFailed = false;
 async function saveSession() {
   clearTimeout(sessionSaveTimer);
   sessionSaveTimer = null;
-  const ok = await storageSet({
-    [STORAGE_KEYS.SESSION]: {
+  try {
+    const result = await sessions.save({
       tabs: state.tabs,
       scannedAt: state.scannedAt,
       windowCount: state.windowCount,
       totalInputTokens: state.totalInputTokens,
       lastClassifiedFingerprint: state.lastClassifiedFingerprint
-    }
-  });
-  if (!ok) {
-    showToast("保存工作台会话缓存失败（可能已超出存储配额）", "error");
+    });
+    saveFailed = false;
+    if (result === "recovery") showToast("常规存储写入失败，已保存到本机恢复区。", "warning");
+  } catch {
+    saveFailed = true;
+    showToast("存储失败，请先导出 JSON，暂勿关闭工作台。", "error", 15000);
   }
   roundsWorkspace?.syncFromApp();
 }
@@ -1665,6 +1706,8 @@ async function loadState() {
       state.providerConfigs.gemini.model = "gemini-4-hydrogen";
     }
     state.classifyEngine = settings.classifyEngine || "gemini_decision";
+    state.decisionProfile = settings.decisionProfile === "jev" ? "jev" : "google";
+    if (settings.jevDecision) state.jevDecision = { ...state.jevDecision, ...settings.jevDecision };
     state.decisionApiKey = String(settings.decisionApiKey || "").trim();
     state.confidenceThreshold = Number(settings.confidenceThreshold ?? 0.7);
     state.concurrency = Number(settings.concurrency ?? 2);
@@ -1682,7 +1725,12 @@ async function loadState() {
     }
   }
 
-  const session = data[STORAGE_KEYS.SESSION] ?? data[LEGACY_STORAGE_KEYS.SESSION];
+  const original = data[STORAGE_KEYS.SESSION] ?? data[LEGACY_STORAGE_KEYS.SESSION];
+  const session = await sessions.load(original).catch(() => {
+    showToast("无法读取备用恢复区，已尝试加载常规会话。","warning");
+    return original;
+  });
+  if (session && session !== original) showToast("已恢复上次未正常保存的会话。","warning");
   if (session && Array.isArray(session.tabs)) {
     state.tabs = session.tabs;
     recomputeDuplicatesAndSources(state.tabs);
@@ -1797,7 +1845,39 @@ function renderProviderControls() {
   if (el.separateGeminiKeyBox) {
     el.separateGeminiKeyBox.classList.remove("hidden");
   }
-  el.geminiDecisionKeyInput.value = state.decisionApiKey || "";
+  renderDecisionProfile();
+}
+
+function renderDecisionProfile() {
+  const backup = state.decisionProfile === "jev";
+  el.decisionProfile.value = state.decisionProfile;
+  el.jevEndpoint.value = state.jevDecision.endpoint;
+  el.jevModel.value = state.jevDecision.model;
+  document.getElementById("jevFields").classList.toggle("hidden", !backup);
+  document.getElementById("decisionKeyLabel").textContent = backup ? "JEV 备用决策 Key" : "Google 官方决策 Key";
+  el.geminiDecisionKeyInput.placeholder = backup ? "仅用于上方备用地址" : "Google AI Studio 决策模型专用 Key";
+  el.geminiDecisionKeyInput.type = "password";
+  el.toggleDecisionKeyBtn.textContent = "显示";
+  el.geminiDecisionKeyInput.value = resolveDecisionProfile(state).apiKey;
+  el.decisionKeyTestStatus.textContent = "";
+}
+
+function setDecisionKey(key) {
+  if (state.decisionProfile === "jev") state.jevDecision.apiKey = key;
+  else state.decisionApiKey = key;
+}
+
+async function allowDecisionProfile(profile) {
+  if (profile.error) {
+    showToast(profile.error, "error");
+    return false;
+  }
+  if (profile.endpoint !== DECISIONS_ENDPOINT &&
+      !await requestCustomOriginPermissionIfNeeded("custom_openai", profile.endpoint)) {
+    showToast("未授予备用决策接口访问权限", "warning");
+    return false;
+  }
+  return true;
 }
 
 function getCategoryMap() {
@@ -1822,8 +1902,9 @@ function syncDuplicateDecisions() {
   for (const t of state.tabs) {
     if (t.isDuplicate && t.duplicateOfId) {
       const primary = primaryMap.get(t.duplicateOfId);
-      if (primary) {
-        t.decision = primary.decision ? structuredClone(primary.decision) : null;
+      if (primary?.decision?.status === "done" && !primary.retryNeeded && !primary.decision.manualOverride && !t.decision?.manualOverride &&
+          !t.decision?.subManualOverride && !t.archivedDecision) {
+        t.decision = structuredClone(primary.decision);
       }
     }
   }
@@ -1833,10 +1914,10 @@ function applyThresholdToExistingDecisions() {
   const th = state.confidenceThreshold;
   for (const t of state.tabs) {
     if (!t.decision) continue;
-    if (!t.decision.manualOverride && t.decision.status !== "safety_blocked") {
+    if (!t.decision.manualOverride && t.decision.status === "done") {
       const needsReview =
-        t.decision.predictedCategory === "other" ||
-        t.decision.categoryConfidence < th;
+        t.ambiguousInput || t.decision.predictedCategory === "other" ||
+        !probability(t.decision.categoryConfidence) || t.decision.categoryConfidence < th;
       t.decision.needsReview = needsReview;
       t.decision.finalCategory = needsReview
         ? "__review__"
@@ -1845,11 +1926,14 @@ function applyThresholdToExistingDecisions() {
     if (t.decision.predictedSubcategory && !t.decision.subManualOverride) {
       const subNeedsReview =
         t.decision.predictedSubcategory === "other" ||
-        (t.decision.subcategoryConfidence ?? 0) < th;
+        !probability(t.decision.subcategoryConfidence) || t.decision.subcategoryConfidence < th;
       t.decision.subNeedsReview = subNeedsReview;
       t.decision.finalSubcategory = subNeedsReview
         ? "other"
         : t.decision.predictedSubcategory;
+      if (t.decision.finalCategoryPath?.[1] !== t.decision.finalSubcategory) {
+        t.decision.finalCategoryPath = [t.decision.finalCategory, t.decision.finalSubcategory];
+      }
     }
   }
 }
@@ -2137,11 +2221,9 @@ function renderStepFootersAndOutputPreview() {
     } else {
       const dedup = Boolean(el.optDedup?.checked);
       const skipTemp = Boolean(el.optSkipTemp?.checked);
-      const baseTabs = dedup ? uniqueTabs : state.tabs;
-      const keptTabs = skipTemp
-        ? baseTabs.filter((t) => !(t.decision?.likelyTemporary))
-        : baseTabs;
-      const skippedTempCount = baseTabs.length - keptTabs.length;
+      const rows = state.tabs.filter(t=>!skipTemp || !t.decision?.likelyTemporary);
+      const keptTabs = dedup ? [...new Set(rows.map(t=>t.cleanUrl || t.url))] : rows;
+      const skippedTempCount = state.tabs.length - rows.length;
       const parts = [`预计输出 ${keptTabs.length} 条${dedup ? "（已去重）" : ""}`];
       if (skipTemp && skippedTempCount > 0) {
         parts.push(`已跳过 ${skippedTempCount} 条临时页`);
@@ -2178,9 +2260,9 @@ function renderStatsAndProgress() {
   const rStats = getReverifyStats();
   const uniqueTabs = rStats.uniqueTabs;
   const uniqueCount = uniqueTabs.length;
-  const dupCount = total - uniqueCount;
+  const dupCount = state.tabs.filter(t=>t.isDuplicate).length;
   const doneUnique = rStats.doneUnique;
-  const doneTotal = state.tabs.filter((t) => Boolean(t.decision)).length;
+  const doneTotal = state.tabs.filter(t => !t.retryNeeded && t.decision?.status === "done").length;
   const drift = rStats.categoriesChanged;
   const reverifyReviewCount = rStats.reviewOrStale.length;
   const liveDupCount = state.tabs.filter((t) => !t.isExternal && t.chromeTabId != null && t.isDuplicate && !t.pinned).length;
@@ -2189,7 +2271,8 @@ function renderStatsAndProgress() {
 
   el.statsStrip?.classList.toggle("hidden", total === 0);
   el.statTotal.textContent = String(total);
-  el.statUnique.textContent = String(uniqueCount);
+  el.statUnique.textContent = String(total - dupCount);
+  el.statUnique.title = `其中 ${uniqueCount} 个独立页面参与模型分类，其余仅保留在备份中`;
   el.statDup.textContent = String(dupCount);
   el.statDone.textContent = String(doneTotal);
   el.statTokens.textContent = state.totalInputTokens.toLocaleString();
@@ -2202,10 +2285,12 @@ function renderStatsAndProgress() {
   el.progressFill.style.width = `${pct}%`;
   el.progressPercent.textContent = `${pct}%`;
 
+  const decisionName = state.decisionProfile === "jev" ? "JEV · " + state.jevDecision.model : DECISION_MODEL_ID;
+  el.decisionProfile.disabled = el.jevEndpoint.disabled = el.jevModel.disabled = state.isRunning;
   const usingDecisionApi = state.classifyEngine === "gemini_decision";
   const cfg = getCurrentProviderConfig();
   const engineLabel = usingDecisionApi
-    ? "gemini-decision-1（批量决策 · 18页/批）"
+    ? decisionName + "（批量决策 · 18页/批）"
     : `${PROVIDER_PRESETS[state.providerId].name} · ${cfg.model}`;
 
   if (total === 0) {
@@ -2222,7 +2307,7 @@ function renderStatsAndProgress() {
   } else if (doneUnique === uniqueCount && uniqueCount > 0) {
     const srcText = sourceStats.length > 1 ? ` · ${sourceStats.length} 个来源` : "";
     el.progressText.textContent = drift
-      ? `目录已更新（${uniqueCount} 唯一 / 共 ${total} 条 · 可重验）`
+      ? `分类设置已更新（${uniqueCount} 唯一 / 共 ${total} 条 · 可重验）`
       : `分类完成（${uniqueCount} 唯一 / 共 ${total} 条${srcText}）`;
     el.progressSub.textContent = `${engineLabel} · 消耗 ${state.totalInputTokens.toLocaleString()} tokens`;
   } else if (doneUnique > 0) {
@@ -2241,7 +2326,7 @@ function renderStatsAndProgress() {
 
   const hasTabs = total > 0;
   const hasAnyDecision = doneUnique > 0;
-  const allClassified = hasTabs && doneUnique === uniqueCount;
+  const allClassified = hasTabs && uniqueCount > 0 && doneUnique === uniqueCount;
   const catMap = getCategoryMap();
   const reviewCount = uniqueTabs.filter(
     (t) => resolveEffectiveCategoryKey(t.decision, catMap) === "__review__"
@@ -2251,7 +2336,7 @@ function renderStatsAndProgress() {
   // Sync workspace engine badge & readiness LED
   if (el.workspaceEngineLabel && el.workspaceEngineBadge) {
     const shortEngine = usingDecisionApi
-      ? "gemini-decision-1"
+      ? decisionName
       : `${PROVIDER_PRESETS[state.providerId].name} · ${cfg.model}`;
     el.workspaceEngineLabel.textContent = engineReady ? shortEngine : `${shortEngine} · 待配 Key`;
     el.workspaceEngineBadge.classList.toggle("needs-key", !engineReady);
@@ -2690,13 +2775,15 @@ function getFilteredTabs() {
 
     if (q) {
       const srcStr = Array.isArray(t.sources) ? t.sources.join(" ") : t.sourceLabel || "";
-      const hay = `${t.title} ${t.domain} ${t.url} ${srcStr} ${t.existingGroupTitle || ""}`.toLowerCase();
+      const hay = `${t.title} ${t.domain} ${t.url} ${(t.manualTags || []).join(" ")} ${t.description || ""} ${t.decision?.reason || ""} ${srcStr} ${t.existingGroupTitle || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
-  if (state.sortBy === "value_desc") {
+  if (state.activeFilter === "__duplicates__") {
+    list.sort((a, b) => a.cleanUrl.localeCompare(b.cleanUrl) || Number(a.isDuplicate) - Number(b.isDuplicate));
+  } else if (state.sortBy === "value_desc") {
     list.sort((a, b) => (b.decision?.valueScore ?? -1) - (a.decision?.valueScore ?? -1));
   } else if (state.sortBy === "conf_asc") {
     list.sort(
@@ -2911,7 +2998,123 @@ function renderSplitControls() {
   }
 }
 
+function resetListFilters(filter = "__all__") {
+  state.activeFilter = filter;
+  state.activeSourceFilter = "__all__";
+  state.searchQuery = el.searchInput.value = "";
+  state.page = 1;
+  el.tabsList.scrollTop = 0;
+}
+
+async function editTabTags(tab) {
+  const dialog = document.getElementById("tabTagsDialog");
+  const input = document.getElementById("tabTagInput");
+  const choices = document.getElementById("tabTagChoices");
+  const selected = new Set(tab.manualTags || []);
+  const names = new Set([...selected, ...state.tabs.flatMap(t => t.manualTags || [])]);
+  for (const name of await ensureBookmarksWorkspace().getTagNames()) names.add(name);
+  function draw() {
+    choices.replaceChildren();
+    for (const name of names) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-subtle btn-sm";
+      button.textContent = name;
+      button.setAttribute("aria-pressed", String(selected.has(name)));
+      button.onclick = () => {
+        if (selected.has(name)) selected.delete(name);
+        else selected.add(name);
+        button.setAttribute("aria-pressed", String(selected.has(name)));
+      };
+      choices.appendChild(button);
+    }
+  }
+  function add() {
+    const name = input.value.trim();
+    if (!name) return;
+    const existing = [...names].find(n => n.toLowerCase() === name.toLowerCase()) || name;
+    selected.add(existing);
+    names.add(existing);
+    input.value = "";
+    draw();
+  }
+  input.value = "";
+  input.onkeydown = event => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      add();
+    }
+  };
+  document.getElementById("tabTagAdd").onclick = add;
+  document.getElementById("tagTarget").textContent = tab.title || tab.url;
+  draw();
+  dialog.returnValue = "";
+  dialog.onclose = async () => {
+    if (dialog.returnValue !== "save") return;
+    add();
+    tab.manualTags = [...selected];
+    await saveSession();
+    renderTabsList();
+  };
+  dialog.showModal();
+}
+
+async function removeListEntries(tab, keepGroup = false) {
+  const group = state.tabs.filter(t => t.cleanUrl === tab.cleanUrl);
+  const remove = new Set(keepGroup ? group.filter(t => t !== tab) : [tab]);
+  if (!remove.size || state.isRunning) return;
+  const ok = await showConfirmDialog({
+    title: keepGroup ? "只保留这一条？" : "从清单删除？",
+    message: [tab.title, tab.url, keepGroup ? `合并手动标签，移除同组其余 ${remove.size} 条（含筛选外记录）。` : "",
+      "仅修改工作台清单，不会关闭网页或删除原始书签。重新扫描时，仍打开的网页会再次出现。"].filter(Boolean).join("\n"),
+    confirmLabel: keepGroup ? "保留此条" : "从清单删除",
+    danger: true
+  });
+  if (!ok) return;
+  if (keepGroup) tab.manualTags = [...new Set(group.flatMap(t => t.manualTags || []))];
+  state.tabs = state.tabs.filter(t => !remove.has(t));
+  recomputeDuplicatesAndSources(state.tabs);
+  await saveSession();
+  renderStatsAndProgress();
+  renderSourcesUi();
+  renderCategoryNav();
+  renderTabsList();
+  syncSortingStage({ resetState: true });
+}
+
+function tabIcon(tab) {
+  const icon = document.createElement("img");
+  icon.className = "tab-favicon";
+  icon.alt = "";
+  icon.referrerPolicy = "no-referrer";
+  const cached = globalThis.chrome?.runtime?.id && /^https?:/i.test(tab.url)
+    ? chrome.runtime.getURL(`_favicon/?pageUrl=${encodeURIComponent(tab.url)}&size=32`) : "";
+  const src = sanitizeFavIconUrl(tab.favIconUrl);
+  const fallback = () => {
+    const badge = document.createElement("span");
+    badge.className = "tab-favicon tab-initial";
+    badge.textContent = (tab.domain?.replace(/^www\./, "") || tab.title || "?").charAt(0).toUpperCase();
+    icon.replaceWith(badge);
+  };
+  // Never fetch an arbitrary remote image from imported data.
+  const urls = [!tab.isExternal || src.startsWith("data:") ? src : "", cached].filter(Boolean);
+  icon.onerror = () => {
+    if (urls.length) icon.src = urls.shift();
+    else fallback();
+  };
+  if (urls.length) icon.src = urls.shift();
+  else queueMicrotask(fallback);
+  return icon;
+}
+
 function renderTabsList() {
+  const comparing = state.activeFilter === "__duplicates__";
+  const toggle = document.getElementById("duplicateListBtn");
+  const copies = state.tabs.filter(t => t.isDuplicate).length;
+  toggle.textContent = comparing ? "返回全部" : `重复对比 · ${copies}`;
+  toggle.setAttribute("aria-pressed", String(comparing));
+  el.sortSelect.disabled = comparing;
+  document.getElementById("listCloseCopies").hidden = !comparing || el.closeDuplicatesBtn.disabled;
   const filtered = getFilteredTabs();
   el.currentFilterTitle.textContent = getFilterLabel(state.activeFilter);
   el.currentFilterCount.textContent = String(filtered.length);
@@ -3106,17 +3309,7 @@ function renderTabsList() {
     const main = document.createElement("div");
     main.className = "tab-main";
 
-    const icon = document.createElement("img");
-    icon.className = "tab-favicon";
-    icon.src = sanitizeFavIconUrl(tab.favIconUrl) || "icons/icon16.png";
-    icon.alt = "";
-    icon.addEventListener(
-      "error",
-      () => {
-        icon.src = "icons/icon16.png";
-      },
-      { once: true }
-    );
+    const icon = tabIcon(tab);
 
     const info = document.createElement("div");
     info.className = "tab-info";
@@ -3130,7 +3323,8 @@ function renderTabsList() {
     titleBtn.title = tab.isExternal
       ? "点击在新标签页中打开该导入链接"
       : "点击直接跳转到该 Chrome 标签页";
-    titleBtn.textContent = tab.title || tab.url;
+    titleBtn.textContent = String(tab.title || "").trim() || tab.domain || tab.url;
+    titleBtn.title = titleBtn.textContent + "\n" + titleBtn.title;
     titleBtn.addEventListener("click", () => openTabInBrowser(tab));
     titleLine.appendChild(titleBtn);
 
@@ -3193,7 +3387,10 @@ function renderTabsList() {
     metaLine.appendChild(urlDiv);
 
     const metaParts = [];
-    if (multiSourceActive) {
+    if (comparing) {
+      metaParts.push(tab.sourceLabel, tab.isExternal ? "导入" : `窗口 ${tab.windowIndex} · 第 ${tab.index + 1} 页`);
+      if (tab.pinned) metaParts.push("已固定");
+    } else if (multiSourceActive) {
       const srcs = Array.isArray(tab.sources) && tab.sources.length > 0
         ? tab.sources
         : [tab.sourceLabel || "Chrome-当前"];
@@ -3208,8 +3405,9 @@ function renderTabsList() {
       if (tab.decision.valueLevel !== 3) {
         metaParts.push(`${VALUE_LABELS[tab.decision.valueLevel] || "参考"} ${Number(tab.decision.valueScore).toFixed(1)}`);
       }
+      if (tab.ambiguousInput && !tab.decision.manualOverride) metaParts.push("模型输入相同，需核对");
       if (tab.decision.likelyTemporary) {
-        metaParts.push(`有效率 ${Math.round(tab.decision.usefulProb * 100)}%`);
+        metaParts.push("疑似临时页");
       }
       if (tab.decision.errorMessage) {
         metaParts.push(tab.decision.errorMessage);
@@ -3268,6 +3466,22 @@ function renderTabsList() {
 
     info.appendChild(titleLine);
     info.appendChild(metaLine);
+    const description = document.createElement("div");
+    description.className = "tab-description";
+    description.textContent = description.title = String(tab.description || tab.decision?.reason || "").trim()
+      || [tab.existingGroupTitle, tab.domain, tab.decision ? "已分类" : "尚未分类"].filter(Boolean).join(" · ");
+    info.appendChild(description);
+    if (comparing) {
+      row.classList.add("tab-compare");
+      urlDiv.textContent = tab.url;
+    }
+    for (const name of tab.manualTags || []) {
+      const tag = document.createElement("span");
+      tag.className = "mac-pill is-blue";
+      tag.textContent = name;
+      actionsLine.appendChild(tag);
+      hasQuickActions = true;
+    }
     if (hasQuickActions) {
       info.appendChild(actionsLine);
     }
@@ -3340,6 +3554,18 @@ function renderTabsList() {
     });
 
     controls.appendChild(select);
+    const action = (label, onClick, extra = "") => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-subtle btn-sm " + extra;
+      btn.textContent = label;
+      btn.disabled = state.isRunning;
+      btn.addEventListener("click", onClick);
+      controls.appendChild(btn);
+    };
+    action(tab.manualTags?.length ? "编辑标签" : "+ 标签", () => editTabTags(tab));
+    if (comparing) action("保留此条", () => removeListEntries(tab, true));
+    action("删除", () => removeListEntries(tab), "tab-remove");
     row.appendChild(main);
     row.appendChild(controls);
     frag.appendChild(row);
@@ -3403,8 +3629,8 @@ async function manuallyAssignCategory(tab, newValue, { skipSortingSync = false }
       topCandidates: [],
       valueScore: 2,
       valueLevel: 2,
-      usefulProb: 0.9,
-      usefulConfidence: 0.9,
+      usefulProb: null,
+      usefulConfidence: null,
       needsReview: newCategoryKey === "__review__",
       likelyTemporary: false,
       inputTokens: 0,
@@ -3451,15 +3677,11 @@ async function manuallyAssignCategory(tab, newValue, { skipSortingSync = false }
     }
   }
 
-  // 同步主记录与其重复副本
-  const primaryId = tab.isDuplicate ? tab.duplicateOfId : tab.id;
-  for (const other of state.tabs) {
-    if (other.id === primaryId || other.duplicateOfId === primaryId) {
-      if (other !== tab) {
-        other.decision = tab.decision ? structuredClone(tab.decision) : null;
-      }
-    }
+  if (tab.decision) {
+    tab.decision.status = "done";
+    tab.decision.errorMessage = "";
   }
+  delete tab.retryNeeded;
 
   await saveSession();
   renderStatsAndProgress();
@@ -3764,7 +3986,7 @@ function renderCatInspector({ syncInputs = false } = {}) {
     state.newCatColor = TAB_GROUP_COLORS.includes(effColor) ? effColor : "blue";
 
     if (el.catFormModeTitle) {
-      el.catFormModeTitle.textContent = `编辑目录 · ${selNode.label || selNode.key}`;
+      el.catFormModeTitle.textContent = "编辑目录";
     }
     if (el.catFormPathHint) {
       const pathText = formatCategoryPath(draft, state.catEditorSelectedPath) || selNode.label;
@@ -3855,6 +4077,7 @@ function enterCatEditMode(pathKeys, { focusInput = false } = {}) {
   state.catEditorMode = "edit";
   state.catEditorSelectedPath = [...pathKeys];
   state.catEditorParentPath = [...info.parentPath];
+  beginDirectorySheet();
   renderCategoriesEditor({ syncInputs: true });
   if (focusInput && el.newCatLabelInput) {
     el.newCatLabelInput.focus();
@@ -3888,6 +4111,7 @@ function enterCatCreateMode(parentPath = [], { focusInput = false } = {}) {
   state.catEditorMode = "create";
   state.catEditorSelectedPath = null;
   state.catEditorParentPath = validParent;
+  beginDirectorySheet();
   renderCategoriesEditor({ syncInputs: true });
   if (focusInput && el.newCatLabelInput) {
     el.newCatLabelInput.focus();
@@ -4026,6 +4250,8 @@ function moveCategoryNodeInDraft(sourcePath, targetParentPath) {
   }
 
   const nextPath = [...targetParentPath, nextKey];
+  const oldMerges = structuredClone(state.pendingCatMerges);
+  state.pendingCatMerges.push({fromPath:[...sourcePath],toPath:nextPath});
   if (state.catEditorMode === "edit" && sameCatPath(state.catEditorSelectedPath, sourcePath)) {
     state.catEditorSelectedPath = nextPath;
     state.catEditorParentPath = [...targetParentPath];
@@ -4042,6 +4268,7 @@ function moveCategoryNodeInDraft(sourcePath, targetParentPath) {
     label: "撤回",
     onUndo: () => {
       state.editorDraftCategories = prevDraft;
+      state.pendingCatMerges = oldMerges;
       state.catEditorSelectedPath = prevSel;
       state.catEditorParentPath = prevParent;
       renderCategoriesEditor({ syncInputs: state.catEditorMode === "edit" });
@@ -4233,23 +4460,12 @@ function applyPendingCategoryMergesToTabs(merges = []) {
   const resolveMergedPath = (initialPath) => {
     let cur = Array.isArray(initialPath) ? initialPath.filter(Boolean) : [];
     if (cur.length === 0) return cur;
-    for (let step = 0; step < 32; step++) {
-      let changed = false;
-      for (const m of merges) {
-        const fromPath = Array.isArray(m.fromPath) && m.fromPath.length > 0 ? m.fromPath : [m.fromKey];
-        const toPath = Array.isArray(m.toPath) && m.toPath.length > 0 ? m.toPath : [m.toKey];
-        if (!fromPath[0] || !toPath[0]) continue;
-        if (isCatPathPrefix(fromPath, cur)) {
-          if (toPath.length === 1 && toPath[0] === "other") {
-            cur = ["other"];
-          } else {
-            cur = [...toPath, ...cur.slice(fromPath.length)];
-          }
-          changed = true;
-          break;
-        }
-      }
-      if (!changed) break;
+    // Apply each edit once in the order the user made it, including moves back to a prior parent.
+    for (const m of merges) {
+      const from = m.fromPath || [m.fromKey];
+      const to = m.toPath || [m.toKey];
+      if (from[0] && to[0] && isCatPathPrefix(from, cur))
+        cur = to[0] === "other" ? ["other"] : [...to, ...cur.slice(from.length)];
     }
     return cur;
   };
@@ -4355,7 +4571,7 @@ function renderNewCategoryComposer() {
 
         chip.append(dot, document.createTextNode(`+ ${preset.label}`));
         chip.addEventListener("click", () => {
-          addCustomCategoryToDraft({
+        const added = addCustomCategoryToDraft({
             key: preset.key,
             label: preset.label,
             color: targetParent.length > 0 ? state.newCatColor || preset.color : preset.color,
@@ -4363,6 +4579,7 @@ function renderNewCategoryComposer() {
             parentPath: targetParent,
             scrollToRow: true
           });
+        if (added && previousTree) returnToTree();
         });
         frag.appendChild(chip);
       }
@@ -4505,7 +4722,7 @@ function renderCategoriesEditor({ syncInputs = false } = {}) {
         chevron.disabled = true;
         chevron.tabIndex = -1;
         chevron.setAttribute("aria-hidden", "true");
-        chevron.textContent = "·";
+        chevron.textContent = "";
       }
 
       const mainBtn = document.createElement("button");
@@ -4538,6 +4755,7 @@ function renderCategoriesEditor({ syncInputs = false } = {}) {
       const countBadge = document.createElement("span");
       countBadge.className = "cat-tree-count";
       countBadge.textContent = String(countsByPath.get(joinedPath) || 0);
+      countBadge.hidden = countBadge.textContent === "0";
       countBadge.title = "归入该目录及子目录的唯一网页数";
       mainBtn.appendChild(countBadge);
 
@@ -4553,7 +4771,7 @@ function renderCategoriesEditor({ syncInputs = false } = {}) {
         addChildBtn.type = "button";
         addChildBtn.className = "cat-tree-op-btn";
         addChildBtn.dataset.catAction = "add-child";
-        addChildBtn.textContent = "+";
+        addChildBtn.textContent = "新建子目录";
         addChildBtn.title = `在「${node.label}」下新建第 ${depth + 2} 级子目录`;
         addChildBtn.setAttribute("aria-label", `在 ${node.label} 下新建子目录`);
         addChildBtn.addEventListener("click", (e) => {
@@ -4567,7 +4785,7 @@ function renderCategoriesEditor({ syncInputs = false } = {}) {
       upBtn.type = "button";
       upBtn.className = "cat-tree-op-btn";
       upBtn.dataset.catAction = "up";
-      upBtn.textContent = "↑";
+      upBtn.textContent = "上移";
       upBtn.title = "同级上移";
       upBtn.setAttribute("aria-label", `上移 ${node.label}`);
       upBtn.disabled = isOtherRoot || realIdx <= 0;
@@ -4582,7 +4800,7 @@ function renderCategoriesEditor({ syncInputs = false } = {}) {
       downBtn.type = "button";
       downBtn.className = "cat-tree-op-btn";
       downBtn.dataset.catAction = "down";
-      downBtn.textContent = "↓";
+      downBtn.textContent = "下移";
       downBtn.title = "同级下移";
       downBtn.setAttribute("aria-label", `下移 ${node.label}`);
       downBtn.disabled = isOtherRoot || realIdx >= lastNormalIdx;
@@ -4597,7 +4815,7 @@ function renderCategoriesEditor({ syncInputs = false } = {}) {
       delBtn.type = "button";
       delBtn.className = "cat-tree-op-btn";
       delBtn.dataset.catAction = "delete";
-      delBtn.textContent = "×";
+      delBtn.textContent = "删除目录";
       delBtn.title = isOtherRoot ? "兜底目录不可删除" : "删除该目录及其子目录";
       delBtn.setAttribute("aria-label", isOtherRoot ? "兜底目录不可删除" : `删除 ${node.label}`);
       delBtn.disabled = isOtherRoot;
@@ -4640,8 +4858,20 @@ function renderCategoriesEditor({ syncInputs = false } = {}) {
         });
       });
 
-      ops.append(upBtn, downBtn, delBtn);
-      row.append(chevron, mainBtn, ops);
+      row.append(chevron,mainBtn);
+      if (!isOtherRoot) {
+        ops.append(upBtn,downBtn,delBtn);
+        ops.id = "catOps-" + renderedCount;
+        ops.classList.add("studio-menu");
+        ops.setAttribute("popover","auto");
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "studio-icon cat-more";
+        more.textContent = "•••";
+        more.setAttribute("aria-label", node.label + " 的目录操作");
+        more.setAttribute("popovertarget",ops.id);
+        row.append(more,ops);
+      }
       frag.appendChild(row);
 
       if (hasChildren && !isCollapsed) {
@@ -4773,11 +5003,13 @@ async function handleProbeAndTest() {
 }
 
 async function handleTestDecisionKey() {
-  const cleanKey = sanitizeApiKey(el.geminiDecisionKeyInput?.value || state.decisionApiKey);
+  const cleanKey = sanitizeApiKey(el.geminiDecisionKeyInput.value);
   if (el.geminiDecisionKeyInput && cleanKey !== el.geminiDecisionKeyInput.value) {
     el.geminiDecisionKeyInput.value = cleanKey;
   }
-  state.decisionApiKey = cleanKey;
+  setDecisionKey(cleanKey);
+  const profile = resolveDecisionProfile(state);
+  if (!await allowDecisionProfile(profile)) return;
   await saveSettings();
 
   if (!cleanKey) {
@@ -4793,13 +5025,13 @@ async function handleTestDecisionKey() {
   if (el.testDecisionKeyBtn) el.testDecisionKeyBtn.disabled = true;
   if (el.decisionKeyTestStatus) {
     el.decisionKeyTestStatus.className = "hint-text";
-    el.decisionKeyTestStatus.textContent = "正在实测 gemini-decision-1 决策接口...";
+    el.decisionKeyTestStatus.textContent = `正在实测 ${profile.model} 决策接口...`;
   }
   try {
-    const decTest = await testDecisionApiKey(cleanKey);
+    const decTest = await testDecisionApiKey(cleanKey, profile);
     if (el.decisionKeyTestStatus) {
       el.decisionKeyTestStatus.className = "hint-text ok";
-      el.decisionKeyTestStatus.textContent = `✓ gemini-decision-1 实测通过（${decTest.latencyMs}ms · 已与对话模型彻底隔离）`;
+      el.decisionKeyTestStatus.textContent = `✓ ${profile.model} 实测通过（${decTest.latencyMs}ms · 已与对话模型彻底隔离）`;
     }
     showToast(`✓ 决策模型测试通过（${decTest.latencyMs}ms）`, "success", 3600);
   } catch (err) {
@@ -4900,9 +5132,6 @@ async function runClassification({
     pending = keepManual
       ? uniqueTabs.filter((t) => !t.decision?.manualOverride)
       : uniqueTabs;
-    if (pending.length === 0) {
-      pending = uniqueTabs;
-    }
   } else {
     pending =
       rStats.undecided.length > 0
@@ -4910,10 +5139,9 @@ async function runClassification({
         : keepManual
           ? uniqueTabs.filter((t) => !t.decision?.manualOverride)
           : uniqueTabs;
-    if (pending.length === 0) {
-      pending = uniqueTabs;
-    }
   }
+  pending = pending.filter(t => /^(https?|file):/i.test(t.url));
+  if (keepManual) pending = pending.filter(t => !t.decision?.manualOverride && !t.decision?.subManualOverride);
 
   if (pending.length === 0) {
     showToast(
@@ -4929,7 +5157,9 @@ async function runClassification({
   let customPermPromise = Promise.resolve(true);
 
   if (useDecisionApi) {
-    const decisionKey = (state.decisionApiKey || "").trim();
+    const profile = resolveDecisionProfile(state);
+    if (!await allowDecisionProfile(profile)) return;
+    const decisionKey = profile.apiKey;
     if (!decisionKey) {
       openIslandPanel("engine", { focusEl: el.geminiDecisionKeyInput });
       showToast("请先填写决策模型专用 API Key（或切换为当前对话模型批量模式）", "error", 5000);
@@ -4952,10 +5182,12 @@ async function runClassification({
   }
 
   const isReverifyPass = pending.some((t) => Boolean(t.decision));
+  // Keep the last usable result until its replacement passes validation.
+  const uncertain = ambiguousInputs(uniqueTabs, prepareCompactTabItem);
   for (const t of pending) {
-    t.decision = null;
+    t.retryNeeded = true;
+    t.ambiguousInput = uncertain.has(t);
   }
-  syncDuplicateDecisions();
 
   closeIsland();
   if (state.viewMode !== "sorting") setWorkspaceMode("sorting");
@@ -4984,12 +5216,10 @@ async function runClassification({
     const postStats = getReverifyStats();
     if (!signal.aborted && !fatalErrorMsg && postStats.undecided.length === 0) {
       if (
-        scope === "all" ||
-        (scope === "auto" && !isReverifyPass) ||
         postStats.uniqueTabs.every(
           (t) =>
             t.decision?.manualOverride ||
-            t.decision?.categoriesFingerprint === postStats.currentFp
+            (!t.retryNeeded && t.decision?.categoriesFingerprint === postStats.currentFp)
         )
       ) {
         state.lastClassifiedFingerprint = postStats.currentFp;
@@ -5006,13 +5236,14 @@ async function runClassification({
     syncSortingStage({ resetState: Boolean(signal.aborted) });
   }
 
-  const remaining = getUniqueTabs().filter((t) => !t.decision).length;
-  const errorCount = getUniqueTabs().filter((t) => t.decision?.status === "error").length;
+  const remaining = getReverifyStats().undecided.filter(t=>!t.decision).length;
+  const errorCount = getUniqueTabs().filter(t => t.decision && (t.retryNeeded || t.decision.status === "error")).length;
 
+  if (saveFailed) return;
   if (fatalErrorMsg) {
     showToast(fatalErrorMsg, "error", 6500);
   } else if (signal.aborted) {
-    showToast("已暂停分类，当前进度已自动保存到本地。", "warning");
+    showToast("已暂停分类，未完成项保留上一次结果。", "warning");
   } else if (remaining > 0 || errorCount > 0) {
     showToast(
       `分类部分完成：仍有 ${remaining} 个未分类、${errorCount} 个请求异常待人工确认，可点击继续重跑。`,
@@ -5027,8 +5258,9 @@ async function runClassification({
 }
 
 async function runGeminiDecisionLoop(pending, signal, onFatal) {
-  const apiKey = (state.decisionApiKey || "").trim();
+  const { apiKey, endpoint, model } = resolveDecisionProfile(state);
   const activeFp = computeCategoriesFingerprint(state.categories);
+  const modelStamp = classificationStamp();
   const batchSize = DECISION_BATCH_SIZE;
   const batches = [];
   for (let i = 0; i < pending.length; i += batchSize) {
@@ -5050,6 +5282,7 @@ async function runGeminiDecisionLoop(pending, signal, onFatal) {
           state.categories,
           apiKey,
           {
+            endpoint, model,
             confidenceThreshold: state.confidenceThreshold,
             signal: loopCtrl.signal,
             onRateLimitStatus: setRateLimitNotice,
@@ -5058,8 +5291,9 @@ async function runGeminiDecisionLoop(pending, signal, onFatal) {
         );
 
         for (let i = 0; i < batch.length; i++) {
-          decisions[i].categoriesFingerprint = activeFp;
-          batch[i].decision = decisions[i];
+          if (!signal.aborted && replaceDecision(batch[i], decisions[i], activeFp)) {
+            batch[i].decision.modelStamp = modelStamp;
+          }
         }
         state.totalInputTokens += totalPromptTokens || 0;
         consecutiveErrors = 0;
@@ -5115,6 +5349,7 @@ async function runGenerativeBatchLoop(pending, signal, onFatal) {
   const preset = PROVIDER_PRESETS[pid];
   const cfg = getCurrentProviderConfig();
   const activeFp = computeCategoriesFingerprint(state.categories);
+  const modelStamp = classificationStamp();
   const batchSize = preset.batchSize || 18;
 
   // 将待分类列表切成每批 18~25 个标签页
@@ -5147,8 +5382,9 @@ async function runGenerativeBatchLoop(pending, signal, onFatal) {
           }
         );
         for (let i = 0; i < batch.length; i++) {
-          decisions[i].categoriesFingerprint = activeFp;
-          batch[i].decision = decisions[i];
+          if (!signal.aborted && replaceDecision(batch[i], decisions[i], activeFp)) {
+            batch[i].decision.modelStamp = modelStamp;
+          }
           state.totalInputTokens += decisions[i].inputTokens || 0;
         }
         consecutiveErrors = 0;
@@ -5226,7 +5462,9 @@ async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}
     }
   }
   if (useDecisionApi) {
-    if (!(state.decisionApiKey || "").trim()) {
+    const profile = resolveDecisionProfile(state);
+    if (!await allowDecisionProfile(profile)) return;
+    if (!profile.apiKey) {
       showToast("二级分类使用决策模型时，请先填写决策模型专用 API Key（或切换为当前对话模型批量模式）", "error", 5000);
       openIslandPanel("engine", { focusEl: el.geminiDecisionKeyInput });
       return;
@@ -5269,21 +5507,13 @@ async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}
       );
       if (signal.aborted) return;
 
+      const priorChildren = cat.children || [];
       cat.children = subcategories;
       generatedCount = subcategories.length;
       state.totalInputTokens += inputTokens || 0;
 
-      // 清理该大类下旧的二级归属，准备重新细分
-      for (const t of state.tabs) {
-        if (t.decision?.finalCategory === cat.key) {
-          delete t.decision.predictedSubcategory;
-          delete t.decision.finalSubcategory;
-          delete t.decision.subcategoryConfidence;
-          delete t.decision.subTopCandidates;
-          delete t.decision.subNeedsReview;
-          delete t.decision.subManualOverride;
-        }
-      }
+      // Keep previous branches until all replacement decisions have been accepted.
+      for (const prior of priorChildren) if (!cat.children.some(c=>c.key===prior.key)) cat.children.push(prior);
       await saveSettings();
       await saveSession();
       renderCategoryNav();
@@ -5292,7 +5522,7 @@ async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}
 
     const validSubKeys = new Set(cat.children.map((s) => s.key));
     const pendingSub = uniqueInCat.filter(
-      (t) => !t.decision?.finalSubcategory || !validSubKeys.has(t.decision.finalSubcategory)
+      t => !t.decision?.subManualOverride && (forceRegenerate || t.subRetryNeeded || !t.decision?.finalSubcategory || !validSubKeys.has(t.decision.finalSubcategory))
     );
 
     if (pendingSub.length === 0) {
@@ -5300,6 +5530,7 @@ async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}
       return;
     }
 
+    for (const t of pendingSub) t.subRetryNeeded = true;
     state.splitProgress = {
       categoryLabel: cat.label,
       done: uniqueInCat.length - pendingSub.length,
@@ -5331,9 +5562,10 @@ async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}
 
   const finalValidSubKeys = new Set((cat.children || []).map((s) => s.key));
   const remainingSub = uniqueInCat.filter(
-    (t) => !t.decision?.finalSubcategory || !finalValidSubKeys.has(t.decision.finalSubcategory)
+    (t) => t.subRetryNeeded || !t.decision?.finalSubcategory || !finalValidSubKeys.has(t.decision.finalSubcategory)
   ).length;
 
+  if (saveFailed) return;
   if (fatalErrorMsg) {
     showToast(fatalErrorMsg, "error", 6500);
   } else if (signal.aborted) {
@@ -5356,7 +5588,7 @@ async function runSubcategorySplit(categoryKey, { forceRegenerate = false } = {}
 }
 
 async function runSubcategoryDecisionLoop(parentCat, pending, signal, onFatal) {
-  const apiKey = (state.decisionApiKey || "").trim();
+  const { apiKey, endpoint, model } = resolveDecisionProfile(state);
   const batchSize = DECISION_BATCH_SIZE;
   const batches = [];
   for (let i = 0; i < pending.length; i += batchSize) {
@@ -5379,6 +5611,7 @@ async function runSubcategoryDecisionLoop(parentCat, pending, signal, onFatal) {
           parentCat.children,
           apiKey,
           {
+            endpoint, model,
             confidenceThreshold: state.confidenceThreshold,
             signal: loopCtrl.signal,
             onRateLimitStatus: setRateLimitNotice,
@@ -5388,6 +5621,12 @@ async function runSubcategoryDecisionLoop(parentCat, pending, signal, onFatal) {
 
         for (let i = 0; i < batch.length; i++) {
           const subDecision = decisions[i];
+          if (signal.aborted || subDecision?.invalid || !probability(subDecision?.subcategoryConfidence)) {
+            batch[i].subRetryNeeded = true;
+            continue;
+          }
+          delete batch[i].subRetryNeeded;
+          batch[i].decision.finalCategoryPath = [batch[i].decision.finalCategory, subDecision.finalSubcategory];
           Object.assign(batch[i].decision, {
             predictedSubcategory: subDecision.predictedSubcategory,
             finalSubcategory: subDecision.finalSubcategory,
@@ -5475,6 +5714,12 @@ async function runSubcategoryGenerativeBatchLoop(parentCat, pending, signal, onF
         );
         for (let i = 0; i < batch.length; i++) {
           const sd = subDecisions[i];
+          if (signal.aborted || sd?.invalid || !probability(sd?.subcategoryConfidence)) {
+            batch[i].subRetryNeeded = true;
+            continue;
+          }
+          delete batch[i].subRetryNeeded;
+          batch[i].decision.finalCategoryPath = [batch[i].decision.finalCategory, sd.finalSubcategory];
           Object.assign(batch[i].decision, {
             predictedSubcategory: sd.predictedSubcategory,
             finalSubcategory: sd.finalSubcategory,
@@ -5541,6 +5786,7 @@ async function clearCategorySubcategories(categoryKey) {
     if (t.decision?.finalCategory === cat.key) {
       delete t.decision.predictedSubcategory;
       delete t.decision.finalSubcategory;
+      t.decision.finalCategoryPath = [t.decision.finalCategory];
       delete t.decision.subcategoryConfidence;
       delete t.decision.subTopCandidates;
       delete t.decision.subNeedsReview;
@@ -5573,6 +5819,7 @@ async function handleImportFiles(fileList) {
   const incomingAll = [];
   const errors = [];
   let loadedFiles = 0;
+  let skipped = 0;
 
   for (const file of files) {
     try {
@@ -5585,11 +5832,24 @@ async function handleImportFiles(fileList) {
             : "";
 
       const parsed = parseImportFileContent(file.name, text, {
+        targetCategories: state.categories,
+        includeInternal: /\.json$/i.test(file.name),
         sourceLabel: sourceOverride,
         reuseDecisions,
         validCategoryKeys
       });
+      if (parsed.categories?.length && !state.tabs.length && files.length === 1 &&
+          computeCategoriesFingerprint(parsed.categories) !== computeCategoriesFingerprint(state.categories) &&
+          window.confirm("这个备份使用另一套分类目录。恢复它会替换当前目录，取消则保留当前目录并存档不匹配的决策。")) {
+        const tree = normalizeCategories(parsed.categories);
+        const restored = parseImportFileContent(file.name, text, {sourceLabel:sourceOverride, reuseDecisions,
+          targetCategories:tree, validCategoryKeys:new Set(tree.map(c=>c.key)),includeInternal:true});
+        state.categories = tree;
+        await saveSettings();
+        parsed.tabs = restored.tabs;
+      }
       incomingAll.push(...parsed.tabs);
+      skipped += parsed.skippedCount;
       loadedFiles += 1;
     } catch (err) {
       errors.push(`${file.name}: ${err.message}`);
@@ -5599,7 +5859,7 @@ async function handleImportFiles(fileList) {
   if (incomingAll.length > 0) {
     const mergeRes = mergeTabCollections(state.tabs, incomingAll);
     state.tabs = mergeRes.tabs;
-    state.page = 1;
+    resetListFilters();
     await saveSession();
     renderStatsAndProgress();
     renderSourcesUi();
@@ -5608,8 +5868,9 @@ async function handleImportFiles(fileList) {
     if (state.viewMode === "bookmarks") setWorkspaceMode("sorting");
     syncSortingStage({ resetState: true });
 
+    if (saveFailed) return;
     showToast(
-      `📂 成功导入 ${loadedFiles} 份文件（共 ${mergeRes.addedTotal} 条：新增唯一 ${mergeRes.newUniqueAdded} 条，跨来源合并重复 ${mergeRes.crossDuplicateCount} 条）！`,
+      `导入 ${mergeRes.addedTotal} 条，保留 ${mergeRes.duplicateCount} 条重复记录，跳过 ${skipped} 条。历史决策存档 ${incomingAll.filter(t=>t.archivedDecision).length} 条。`,
       errors.length > 0 ? "warning" : "success",
       6000
     );
@@ -5917,7 +6178,7 @@ function syncArchitectEngineBadge() {
     if (labelSpan) {
       labelSpan.textContent = ready
         ? `${preset?.name || pid} · ${cfg.model || preset?.defaultGenModel || ""}`
-        : `未配 Key（${preset?.name || pid} · 点击设置）`;
+          : "连接模型";
     }
   }
 
@@ -5933,10 +6194,10 @@ function syncArchitectEngineBadge() {
     ).length;
     const method = getMethodologyById(state.methodologyId);
     const naming = getNamingStyleById(state.namingStyleId);
-    el.architectContextCard.textContent =
-      uniqueCount > 0
-        ? `标签页 ${uniqueCount} 条（已分 ${classifiedCount} / 待确认 ${reviewCount}） · 目录 ${state.categories.length} 类 · ${method.name} / ${naming.label}`
-        : `当前尚无标签页 · 目录 ${state.categories.length} 类 · ${method.name} / ${naming.label}`;
+      el.architectContextCard.textContent = uniqueCount
+        ? `${uniqueCount} 个网页 · ${state.categories.length} 个目录`
+        : `当前目录 · ${state.categories.length} 类`;
+      el.architectContextCard.title = `已分 ${classifiedCount} · 待确认 ${reviewCount} · ${method.name} / ${naming.label}`;
   }
 }
 
@@ -6082,23 +6343,31 @@ function renderArchitectChat() {
   if ((!state.architectChat || state.architectChat.length === 0) && !state.architectBusy) {
     const emptyBox = document.createElement("div");
     emptyBox.className = "chat-empty";
-
-    const p1 = document.createElement("p");
-    const strong1 = document.createElement("strong");
-    strong1.textContent = "开始和 AI 架构师对话";
-    p1.appendChild(strong1);
-    p1.appendChild(
-      document.createTextNode(
-        " — 可先在上方选一套分类法与命名格式，点击快捷胶囊或直接输入需求，在全屏对话中反复微调最趁手的书签目录。"
-      )
-    );
-
-    const p2 = document.createElement("p");
-    p2.textContent =
-      "提示：支持多会话独立保存；若已扫描标签页或完成一轮分拣，AI 会自动读取你的高频域名与低置信度样本来优化目录结构。";
-
-    emptyBox.appendChild(p1);
-    emptyBox.appendChild(p2);
+    const symbol = document.createElement("div");
+    symbol.className = "studio-symbol";
+    symbol.setAttribute("aria-hidden","true");
+    const heading = document.createElement("h2");
+    heading.textContent = "想怎样整理你的网页？";
+    const hint = document.createElement("p");
+    hint.textContent = "说说你的使用习惯，或从现有目录开始。";
+    const actions = document.createElement("div");
+    actions.className = "studio-choices";
+    for (const [title,detail,action] of [
+      ["编辑目录","新建、合并与排序",()=>el.architectToCatsBtn.click()],
+      ["选择分类法","套用预设或用 AI 生成",()=>showStudioOptions(true)],
+      ["描述需求","从一段对话开始",()=>el.architectInput.focus()]
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      const strong = document.createElement("strong");
+      strong.textContent = title;
+      const note = document.createElement("span");
+      note.textContent = detail;
+      button.append(strong,note);
+      button.addEventListener("click",action);
+      actions.append(button);
+    }
+    emptyBox.append(symbol,heading,hint,actions);
     el.architectChatLog.replaceChildren(emptyBox);
     return;
   }
@@ -6390,7 +6659,91 @@ async function sendArchitectMessage(rawText) {
   }
 }
 
+let previousTree = null;
+let treeScroll = 0;
+function resetDirectorySheet() {
+  previousTree = null;
+  delete el.categoriesEditorSection.dataset.editing;
+  el.categoriesEditorSection.querySelectorAll(".studio-menu:popover-open").forEach(menu=>menu.hidePopover());
+  document.querySelectorAll("#categoriesEditorSection details").forEach(d=>{d.open=false;});
+}
+function beginDirectorySheet() {
+  if (!previousTree) {
+    treeScroll = el.categoriesList.scrollTop;
+    previousTree = structuredClone({tree:state.editorDraftCategories, merges:state.pendingCatMerges});
+  }
+  el.categoriesEditorSection.dataset.editing = state.catEditorMode;
+  el.categoriesEditorSection.closest(".island-drawer-body")?.scrollTo(0,0);
+}
+function returnToTree(cancel = false) {
+  if (cancel && previousTree) {
+    state.editorDraftCategories = previousTree.tree;
+    state.pendingCatMerges = previousTree.merges;
+  }
+  resetDirectorySheet();
+  state.catEditorMode = "create";
+  state.catEditorParentPath = [];
+  state.catEditorSelectedPath = null;
+  renderCategoriesEditor({syncInputs:true});
+  el.categoriesList.scrollTop = treeScroll;
+  el.catNewRootBtn.focus({preventScroll:true});
+}
+function showStudioOptions(show) {
+  document.getElementById("studioOptions").classList.toggle("hidden", !show);
+  document.getElementById("studioSettings").setAttribute("aria-expanded",String(show));
+  if (show) {
+    el.decisionGuideBox.classList.add("hidden");
+    el.toggleDecisionGuideBtn.textContent = "分类原则";
+  }
+}
+function bindStudio() {
+  document.getElementById("catBack").addEventListener("click",()=>returnToTree(true));
+  document.getElementById("studioSettings").addEventListener("click",e=>showStudioOptions(e.currentTarget.getAttribute("aria-expanded")!=="true"));
+  const history = document.getElementById("studioHistory");
+  const guideToggle = document.getElementById("studioGuide");
+  guideToggle.addEventListener("click",()=>{
+    const expanded = el.workflowGuideBar.classList.toggle("studio-visible");
+    guideToggle.setAttribute("aria-expanded",String(expanded));
+    guideToggle.textContent = expanded ? "收起流程提示" : "显示流程提示";
+  });
+  const narrow = matchMedia("(max-width: 820px)");
+  function setHistory(open) {
+    el.architectSection.classList.toggle("hide-history",!open);
+    history.setAttribute("aria-expanded",String(open));
+  }
+  setHistory(!narrow.matches);
+  narrow.addEventListener("change",()=>setHistory(!narrow.matches));
+  history.addEventListener("click",()=>setHistory(history.getAttribute("aria-expanded")!=="true"));
+  el.architectSection.addEventListener("click",e=>{
+    if (narrow.matches && (!e.target.closest(".architect-sidebar,#studioHistory") ||
+        e.target.closest(".architect-session-body,#newArchitectSessionBtn,#architectToCatsBtn,#architectNextStepBtn"))) setHistory(false);
+  });
+  document.addEventListener("click",e=>{
+    const trigger=e.target.closest?.("#architectSection [popovertarget],#categoriesEditorSection [popovertarget]");
+    const menu=trigger && document.getElementById(trigger.getAttribute("popovertarget"));
+    if(menu?.classList.contains("studio-menu")){
+      const rect=trigger.getBoundingClientRect();
+      requestAnimationFrame(()=>{
+        if (!menu.matches(":popover-open")) return;
+        const w=menu.offsetWidth,h=menu.offsetHeight;
+        menu.style.left=Math.max(8,Math.min(innerWidth-w-8,rect.right-w))+"px";
+        menu.style.top=Math.max(8,rect.bottom+6+h<innerHeight ? rect.bottom+5 : rect.top-h-5)+"px";
+      });
+    }
+    const active=e.target.closest?.(".studio-menu");
+    if(active && e.target.closest("button") && active.matches(":popover-open")) active.hidePopover();
+  },true);
+  window.addEventListener("resize",()=>document.querySelectorAll(".studio-menu:popover-open").forEach(m=>m.hidePopover()));
+}
 function bindEvents() {
+  bindStudio();
+  document.getElementById("duplicateListBtn").onclick = () => {
+    resetListFilters(state.activeFilter === "__duplicates__" ? "__all__" : "__duplicates__");
+    renderSourcesUi();
+    renderCategoryNav();
+    renderTabsList();
+  };
+  document.getElementById("listCloseCopies").onclick = () => el.closeDuplicatesBtn.click();
   window.addEventListener("pagehide", flushPendingSaves);
 
   // 灵动岛导航标签与展开/收起控制
@@ -6431,6 +6784,10 @@ function bindEvents() {
       return;
     }
     if (e.key === "Escape") {
+      if (document.querySelector(".studio-menu:popover-open") || e.isComposing) return;
+      if (previousTree && state.activeIslandPanel === "categories") {
+        e.preventDefault();returnToTree(true);return;
+      }
       if (state.activeIslandPanel) {
         closeIsland();
       } else if (state.viewMode === "bookmarks" && bookmarksWorkspace?.handleEscape?.()) {
@@ -6672,12 +7029,33 @@ function bindEvents() {
     }
   });
 
+  el.decisionProfile.addEventListener("change", () => {
+    state.decisionProfile = el.decisionProfile.value;
+    renderDecisionProfile();
+    renderStatsAndProgress();
+    saveSettings();
+  });
+  el.jevEndpoint.addEventListener("input", () => {
+    if (state.jevDecision.endpoint !== el.jevEndpoint.value.trim()) {
+      state.jevDecision.apiKey = el.geminiDecisionKeyInput.value = "";
+      state.jevDecision.endpoint = el.jevEndpoint.value.trim();
+      el.decisionKeyTestStatus.textContent = "";
+      scheduleSaveSettings();
+      renderStatsAndProgress();
+    }
+  });
+  el.jevModel.addEventListener("input", () => {
+    state.jevDecision.model = el.jevModel.value.trim();
+    el.decisionKeyTestStatus.textContent = "";
+    scheduleSaveSettings();
+    renderStatsAndProgress();
+  });
   el.geminiDecisionKeyInput.addEventListener("input", () => {
     const cleanVal = sanitizeApiKey(el.geminiDecisionKeyInput.value);
     if (cleanVal !== el.geminiDecisionKeyInput.value) {
       el.geminiDecisionKeyInput.value = cleanVal;
     }
-    state.decisionApiKey = cleanVal;
+    setDecisionKey(cleanVal);
     if (el.decisionKeyTestStatus) {
       el.decisionKeyTestStatus.className = "hint-text";
       el.decisionKeyTestStatus.textContent = "";
@@ -6831,6 +7209,12 @@ function bindEvents() {
   });
 
   // 扫描 Chrome 标签页（保留已导入的其他浏览器记录并自动跨来源去重）
+  document.getElementById("scanBookmarksBtn").onclick = () => {
+    const workspace = ensureBookmarksWorkspace();
+    if (workspace.isMounted()) workspace.scanBookmarks();
+    else workspace.markExternalSyncPending();
+    openBookmarksWorkspace();
+  };
   el.scanBtn.addEventListener("click", async () => {
     if (typeof chrome === "undefined" || !chrome?.tabs?.query) {
       openIslandPanel("import");
@@ -6839,9 +7223,10 @@ function bindEvents() {
     }
     el.scanBtn.disabled = true;
     try {
+      const previous = new Map(state.tabs.filter(t => !t.isExternal).map(t => [t.chromeTabId, t]));
       const prevByUrl = new Map();
       for (const old of state.tabs) {
-        if (old.decision && old.decision.status === "done") {
+      if (old.decision && !old.decision.manualOverride && !old.decision.subManualOverride && old.decision.status === "done") {
           prevByUrl.set(old.cleanUrl, old.decision);
         }
       }
@@ -6852,7 +7237,12 @@ function bindEvents() {
       });
       let reusedCount = 0;
       for (const t of scan.tabs) {
-        if (prevByUrl.has(t.cleanUrl)) {
+        const old = previous.get(t.chromeTabId);
+        if (old?.cleanUrl === t.cleanUrl) t.manualTags = old.manualTags || [];
+      if (old?.url === t.url && old?.decision) {
+        t.decision = structuredClone(old.decision);
+        reusedCount++;
+      } else if (prevByUrl.has(t.cleanUrl)) {
           t.decision = structuredClone(prevByUrl.get(t.cleanUrl));
           reusedCount += 1;
         }
@@ -6862,8 +7252,7 @@ function bindEvents() {
       const mergedStats = recomputeDuplicatesAndSources(state.tabs);
       state.scannedAt = scan.scannedAt;
       state.windowCount = scan.windowCount;
-      state.activeFilter = "__all__";
-      state.page = 1;
+      resetListFilters();
 
       await saveSession();
       renderStatsAndProgress();
@@ -7005,6 +7394,7 @@ function bindEvents() {
 
   el.newCategoryForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (state.isRunning) return;
     if (state.catEditorMode === "edit" && Array.isArray(state.catEditorSelectedPath)) {
       const cleanName = String(el.newCatLabelInput?.value || "").trim();
       if (!cleanName) {
@@ -7022,6 +7412,7 @@ function bindEvents() {
         enableUndo: true,
         undoTabsSnapshot: prevTabs
       });
+      returnToTree();
       return;
     }
 
@@ -7032,11 +7423,7 @@ function bindEvents() {
       parentPath: state.catEditorParentPath
     });
     if (added) {
-      if (el.newCatLabelInput) el.newCatLabelInput.value = "";
-      if (el.newCatDescInput) el.newCatDescInput.value = "";
-      renderNewCategoryPreview();
-      syncCatFormNameWarning();
-      el.newCatLabelInput?.focus();
+      returnToTree();
     } else {
       el.newCatLabelInput?.focus();
     }
@@ -7054,7 +7441,7 @@ function bindEvents() {
         const nameEl = selectedRow?.querySelector(".cat-tree-name");
         if (nameEl) nameEl.textContent = el.newCatLabelInput.value.trim() || "未命名目录";
         if (el.catFormModeTitle) {
-          el.catFormModeTitle.textContent = `编辑目录 · ${el.newCatLabelInput.value.trim() || info.node.key}`;
+          el.catFormModeTitle.textContent = "编辑目录";
         }
         if (el.catFormPathHint) {
           el.catFormPathHint.textContent = `${formatCategoryPath(draft, state.catEditorSelectedPath) || info.node.key}（第 ${state.catEditorSelectedPath.length} 级）`;
@@ -7214,7 +7601,8 @@ function bindEvents() {
     state.lastClassifiedFingerprint = "";
     state.activeFilter = "__all__";
     state.activeSourceFilter = "__all__";
-    await storageRemove([STORAGE_KEYS.SESSION, LEGACY_STORAGE_KEYS.SESSION]);
+    clearTimeout(sessionSaveTimer);
+    await sessions.clear(() => storageRemove([STORAGE_KEYS.SESSION, LEGACY_STORAGE_KEYS.SESSION]));
     renderStatsAndProgress();
     renderSourcesUi();
     renderCategoryNav();
@@ -7265,10 +7653,13 @@ function bindEvents() {
     const catMap = getCategoryMap();
     let accepted = 0;
     for (const t of targets) {
-      if (t.decision?.finalCategory === "__review__") {
+      if (t.decision?.finalCategory === "__review__" && !t.ambiguousInput && !t.decision.manualOverride) {
         const best = t.decision.topCandidates?.find((c) => c.key !== "other" && catMap.has(c.key));
         if (best) {
           t.decision.finalCategory = best.key;
+          t.decision.finalCategoryPath = [best.key];
+          delete t.decision.finalSubcategory;
+          delete t.retryNeeded;
           t.decision.needsReview = false;
           t.decision.manualOverride = true;
           accepted += 1;
@@ -7335,19 +7726,27 @@ function bindEvents() {
     }
   });
 
-  el.exportHtmlBtn.addEventListener("click", () => {
-    const html = buildNetscapeBookmarkHtml(state.tabs, state.categories, {
+  el.exportHtmlBtn.addEventListener("click", async () => {
+    const tree = structuredClone(state.categories);
+    const tabs = await exportSnapshot(el.exportHtmlBtn);
+    if (!tabs) return;
+    const html = buildNetscapeBookmarkHtml(tabs, tree, {
       deduplicate: el.optDedup.checked,
       includeLowValue: !el.optSkipTemp?.checked,
       rootFolderName: el.rootFolderNameInput.value,
       includeSourceTag: shouldIncludeSourcePrefix()
     });
+    const count = (html.match(/<DT><A HREF=/gi) || []).length;
+    const rows = tabs.filter(t => !el.optSkipTemp?.checked || !t.decision?.likelyTemporary);
+    const expected = el.optDedup.checked ? new Set(rows.map(t=>t.cleanUrl || t.url)).size : rows.length;
+    if (count !== expected) return showToast("书签数量不一致，已阻止不完整的导出。", "error");
+    if (count < tabs.length && !window.confirm("当前筛选将导出 " + count + " / " + tabs.length + " 条。继续吗？")) return;
     downloadTextFile(
       `webss_bookmarks_${new Date().toISOString().slice(0, 10)}.html`,
       html,
       "text/html;charset=utf-8"
     );
-    showToast("已导出标准书签 HTML（含多级目录树），可直接导入任意浏览器！", "success");
+    showToast(`已生成 ${count} 条 HTML 书签。完整分类记录请保留 JSON。`, "success");
   });
 
   el.exportMdBtn.addEventListener("click", () => {
@@ -7364,26 +7763,39 @@ function bindEvents() {
     showToast("已导出 Markdown 梳理报告", "success");
   });
 
-  el.exportJsonBtn.addEventListener("click", () => {
+  async function exportSnapshot(button) {
+    if (button.dataset.busy) return null;
+    button.dataset.busy = "true";
+    button.disabled = true;
+    try { return await portableTabs(state.tabs); }
+    catch { showToast("生成离线副本失败，未导出。", "error"); return null; }
+    finally { delete button.dataset.busy; button.disabled = !state.tabs.length; }
+  }
+
+  el.exportJsonBtn.addEventListener("click", async () => {
     const sourceStats = getSourceStats(state.tabs);
     const safeSourceSlug = (state.currentSourceLabel || "chrome")
       .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "_")
       .slice(0, 24);
     const extVersion =
-      (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.().version) || "2.8.2";
+      (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.().version) || "2.11.0";
     const payload = {
       version: extVersion,
       exportedAt: new Date().toISOString(),
       sourceLabel: state.currentSourceLabel || "Chrome-当前",
       sources: sourceStats.map((s) => s.label),
+      modelStamp: classificationStamp(),
       provider: state.providerId,
       classifyEngine: state.classifyEngine,
-      categories: state.categories,
-      tabs: state.tabs
+      categories: structuredClone(state.categories),
+      tabs: await exportSnapshot(el.exportJsonBtn)
     };
+    if (!payload.tabs) return;
+    const data = JSON.stringify(payload, null, 2);
+    if (JSON.parse(data).tabs.length !== payload.tabs.length) return showToast("备份条数异常", "error");
     downloadTextFile(
       `webss_${safeSourceSlug}_${new Date().toISOString().slice(0, 10)}.json`,
-      JSON.stringify(payload, null, 2),
+      data,
       "application/json;charset=utf-8"
     );
     showToast("已导出完整 JSON 备份（可直接导入另一浏览器合并整理）", "success");
@@ -7408,7 +7820,8 @@ function bindEvents() {
 
   el.toggleDecisionGuideBtn.addEventListener("click", () => {
     const hidden = el.decisionGuideBox.classList.toggle("hidden");
-    el.toggleDecisionGuideBtn.textContent = hidden ? "分类原则 ▾" : "分类原则 ▴";
+    if (!hidden) showStudioOptions(false);
+    el.toggleDecisionGuideBtn.textContent = hidden ? "分类原则" : "收起分类原则";
   });
 
   el.methodologySelect.addEventListener("change", async () => {
@@ -7515,7 +7928,7 @@ function bindEvents() {
     if (dupCount === 0) return;
     const ok = await showConfirmDialog({
       title: "关闭重复标签页",
-      message: `确认仅关闭当前浏览器中 ${dupCount} 个完全重复的副本标签页吗？每个网址都会保留至少 1 个存活主标签页，且不会关闭任何固定（Pinned）标签页或影响外部导入记录。`,
+      message: `确认仅关闭当前浏览器中 ${dupCount} 个规范化网址相同的副本标签页吗？此操作包含筛选范围外的副本。每个网址都会保留至少 1 个存活主标签页，且不会关闭任何固定（Pinned）标签页或影响外部导入记录。`,
       confirmLabel: "安全关闭重复项",
       danger: true
     });

@@ -1,3 +1,4 @@
+import { validChoice, validScore, probability } from "./integrity.js";
 // Google Gemini Decisions API (gemini-decision-1) REST 客户端
 // 官方接口：POST https://generativelanguage.googleapis.com/v1beta/decisions
 // 特点：单次前向推理并行评估多个结构化问题（choice / score / noul），0 输出 token，返回校准概率与置信度。
@@ -15,6 +16,27 @@ import {
 export const DECISIONS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions";
 export const DECISION_MODEL_ID = "gemini-decision-1";
 export const DECISION_BATCH_SIZE = 18;
+
+// Never fall back to another profile's key or silently reroute a batch.
+export function resolveDecisionProfile(settings = {}) {
+  if (settings.decisionProfile !== "jev") {
+    return { apiKey: String(settings.decisionApiKey || "").trim(), endpoint: DECISIONS_ENDPOINT, model: DECISION_MODEL_ID };
+  }
+  const { apiKey, endpoint, model } = settings.jevDecision || {};
+  const profile = {
+    apiKey: String(apiKey || "").trim(),
+    endpoint: String(endpoint || "").trim(),
+    model: String(model || "").trim()
+  };
+  try {
+    const url = new URL(profile.endpoint);
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new Error();
+  } catch {
+    profile.error = "请填写完整的 HTTPS Decisions 接口地址（不含密钥、查询参数或片段）";
+  }
+  if (!profile.model) profile.error = "请填写备用决策模型 ID";
+  return profile;
+}
 
 export const VALUE_RUBRIC = [
   "临时/无留存价值：空白页、登录跳转页、404/报错页、验证码页、支付完成页或一次性搜索结果页。",
@@ -112,6 +134,7 @@ export function buildTabDecisionRequest(tab, categories) {
     title: compact.title,
     url: compact.url
   };
+  if (compact.context) tabPayload.context = compact.context;
   if (compact.group) {
     tabPayload.group = compact.group;
   }
@@ -147,7 +170,7 @@ export function buildTabDecisionRequest(tab, categories) {
 /**
  * 为一组标签页（默认 15~20 个）打包构造 Gemini Decisions API 批量请求体：
  * - 分类定义表与价值评分标准只放在共享 input 中（整批仅计费一次）
- * - 每条标签页仅发 {id, title(<=80), url(清洗剥离长query/hash)}，按 id 绑定 choice + score 问题
+ * - 每条标签页仅发 {id, title, url, group?, context?}，按 id 绑定 choice + score 问题
  */
 export function buildTabBatchDecisionRequest(tabsBatch, categories) {
   const idMap = tabsBatch.map((tab, index) => ({
@@ -219,6 +242,7 @@ export async function callGeminiDecisions(
     signal,
     rateLimiter = geminiDecisionRateLimiter,
     endpoint = DECISIONS_ENDPOINT,
+    model,
     onRateLimitStatus = null,
     batchSize = 1,
     batchLabel = "",
@@ -266,11 +290,12 @@ export async function callGeminiDecisions(
     try {
       response = await fetch(endpoint, {
         method: "POST",
+        redirect: "error",
         headers: {
           "Content-Type": "application/json",
           "x-goog-api-key": cleanKey
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify(model ? { ...body, model } : body),
         signal: attemptSignal
       });
       rawText = await response.text();
@@ -304,7 +329,7 @@ export async function callGeminiDecisions(
 
       const stats = rateLimiter?.getStats?.() || null;
       const latencyMs = Math.max(1, Date.now() - reqStartedAt);
-      console.info("[webss][gemini-decision-1]", {
+      console.info(`[webss][${model || DECISION_MODEL_ID}]`, {
         batch: batchLabel || (batchSize > 1 ? `batch-${batchSize}` : "single"),
         tabCount: batchSize,
         estimatedTokens: estTokens,
@@ -442,17 +467,17 @@ function buildDecisionFromCategoryAndValue(
   const categoryConfidence = Number(catAns.confidence ?? 0);
   const categoryProbs = catAns.probabilities || {};
 
-  const topCandidates = Object.entries(categoryProbs)
+  const topCandidates = Object.entries(categoryProbs).filter(([key,p]) => validKeys.has(key) && probability(p))
     .sort((a, b) => b[1] - a[1])
     .slice(0, 3)
     .map(([key, prob]) => ({ key, prob: Number(prob) }));
 
-  const valueScore = Number(valAns.score ?? 1.5);
+  const valueScore = valAns.score;
   const valueProbs = valAns.probabilities || {};
-  let bestLevel = 1;
+  let bestLevel = Math.round(valueScore);
   let bestLevelProb = -1;
   for (const [lvl, prob] of Object.entries(valueProbs)) {
-    if (Number(prob) > bestLevelProb) {
+    if (/^[0-3]$/.test(lvl) && probability(prob) && prob > bestLevelProb) {
       bestLevelProb = Number(prob);
       bestLevel = Number(lvl);
     }
@@ -467,14 +492,9 @@ function buildDecisionFromCategoryAndValue(
     likelyTemporary = usefulProb < 0.35;
   } else {
     const rawP0 = valueProbs["0"] ?? valueProbs[0];
-    const p0 = Number.isFinite(Number(rawP0))
-      ? Math.max(0, Math.min(1, Number(rawP0)))
-      : valueScore < 0.5
-        ? 0.85
-        : 0.08;
-    usefulProb = Math.max(0.01, Math.min(0.99, Number((1 - p0).toFixed(3))));
-    usefulConfidence = Math.max(usefulProb, Number((1 - usefulProb).toFixed(3)));
-    likelyTemporary = p0 >= 0.65 || usefulProb < 0.35;
+    usefulProb = probability(rawP0) ? 1 - rawP0 : valueScore / 3;
+    usefulConfidence = probability(rawP0) ? Math.max(usefulProb, 1 - usefulProb) : 0;
+    likelyTemporary = probability(rawP0) ? rawP0 >= 0.65 : valueScore < 0.5;
   }
 
   const needsReview = predictedKey === "other" || categoryConfidence < confidenceThreshold;
@@ -511,6 +531,8 @@ export function interpretTabDecision(response, categories, confidenceThreshold =
   }
 
   const validKeys = new Set(categories.map((c) => c.key));
+  if (!validChoice(catAns, validKeys) || !validScore(valAns) || !probability(usefulAns.noul) ||
+      (usefulAns.confidence != null && !probability(usefulAns.confidence))) throw new DecisionApiError("无效的分类或评分");
   const inputTokens = extractInputTokensFromUsage(response);
   return buildDecisionFromCategoryAndValue(
     catAns,
@@ -546,14 +568,7 @@ export function interpretTabBatchDecision(
   for (const { batchId, index } of resolvedMap) {
     const catAns = answers[`c_${batchId}`];
     const valAns = answers[`v_${batchId}`];
-    if (
-      !catAns ||
-      !valAns ||
-      typeof catAns !== "object" ||
-      typeof valAns !== "object" ||
-      catAns.choice == null ||
-      !Number.isFinite(Number(valAns.score ?? 1.5))
-    ) {
+    if (!validChoice(catAns, validKeys) || !validScore(valAns)) {
       missingIndices.push(index);
       continue;
     }
@@ -614,7 +629,7 @@ function makeMissingFallbackDecision(errorMessage = "模型未返回该条目结
     needsReview: true,
     likelyTemporary: false,
     inputTokens: 0,
-    status: "done",
+    status: "error",
     errorMessage
   };
 }
@@ -640,6 +655,7 @@ export async function classifyTabBatchWithDecisionModel(
     signal,
     rateLimiter = geminiDecisionRateLimiter,
     endpoint = DECISIONS_ENDPOINT,
+    model,
     onRateLimitStatus = null,
     batchLabel = "",
     maxSplitDepth = 2,
@@ -659,6 +675,7 @@ export async function classifyTabBatchWithDecisionModel(
       signal,
       rateLimiter,
       endpoint,
+      model,
       onRateLimitStatus,
       batchSize: tabsBatch.length,
       batchLabel: batchLabel || `b${tabsBatch.length}`,
@@ -787,6 +804,7 @@ export function buildSubcategoryDecisionRequest(tab, parentCategory, subcategori
     title: compact.title,
     url: compact.url
   };
+  if (compact.context) tabPayload.context = compact.context;
   if (compact.group) {
     tabPayload.group = compact.group;
   }
@@ -859,7 +877,7 @@ function buildSubDecisionFromAnswer(subAns, validKeys, confidenceThreshold, inpu
   const subcategoryConfidence = Number(subAns.confidence ?? 0);
   const subProbs = subAns.probabilities || {};
 
-  const subTopCandidates = Object.entries(subProbs)
+  const subTopCandidates = Object.entries(subProbs).filter(([key,p]) => validKeys.has(key) && probability(p))
     .sort((a, b) => b[1] - a[1])
     .slice(0, 3)
     .map(([key, prob]) => ({ key, prob: Number(prob) }));
@@ -889,6 +907,7 @@ export function interpretSubcategoryDecision(response, subcategories, confidence
   }
 
   const validKeys = new Set(subcategories.map((s) => s.key));
+  if (!validChoice(subAns, validKeys)) throw new DecisionApiError("无效子分类");
   const inputTokens = extractInputTokensFromUsage(response);
   return buildSubDecisionFromAnswer(subAns, validKeys, confidenceThreshold, inputTokens);
 }
@@ -916,7 +935,7 @@ export function interpretSubcategoryBatchDecision(
 
   for (const { batchId, index } of resolvedMap) {
     const subAns = answers[`s_${batchId}`];
-    if (!subAns || typeof subAns !== "object" || subAns.choice == null) {
+    if (!validChoice(subAns, validKeys)) {
       missingIndices.push(index);
       continue;
     }
@@ -941,7 +960,7 @@ export function interpretSubcategoryBatchDecision(
 }
 
 function makeSubFallbackDecision() {
-  return {
+  return { invalid: true,
     predictedSubcategory: "other",
     finalSubcategory: "other",
     subcategoryConfidence: 0,
@@ -971,6 +990,7 @@ export async function classifySubcategoryBatchWithDecisionModel(
     signal,
     rateLimiter = geminiDecisionRateLimiter,
     endpoint = DECISIONS_ENDPOINT,
+    model,
     onRateLimitStatus = null,
     batchLabel = "",
     maxSplitDepth = 2,
@@ -994,6 +1014,7 @@ export async function classifySubcategoryBatchWithDecisionModel(
       signal,
       rateLimiter,
       endpoint,
+      model,
       onRateLimitStatus,
       batchSize: tabsBatch.length,
       batchLabel: batchLabel || `sub-${tabsBatch.length}`,
@@ -1112,7 +1133,7 @@ export async function classifyTabSubcategoryWithDecisionModel(
 /**
  * 一键测试 API Key 与 gemini-decision-1 连通性
  */
-export async function testDecisionApiKey(apiKey) {
+export async function testDecisionApiKey(apiKey, { endpoint, model } = {}) {
   const start = performance.now();
   const resp = await callGeminiDecisions(
     {
@@ -1129,7 +1150,7 @@ export async function testDecisionApiKey(apiKey) {
       }
     },
     apiKey,
-    { maxAttempts: 2, rateLimiter: null, batchLabel: "probe" }
+    { endpoint, model, maxAttempts: 2, rateLimiter: null, batchLabel: "probe" }
   );
   const latencyMs = Math.round(performance.now() - start);
   return {

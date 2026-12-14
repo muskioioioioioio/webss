@@ -1,3 +1,4 @@
+import { indexAnswers, probability } from "./integrity.js";
 // 多模型引擎管理模块（v2.0）：
 // 支持：
 // 1. Google Gemini（gemini-decision-1 决策模型 + 免费生成模型自动探测）
@@ -1663,13 +1664,13 @@ function makeGenerativeMissingFallback(errorMessage = "该批次未返回此项�
     needsReview: true,
     likelyTemporary: false,
     inputTokens: 0,
-    status: "done",
+    status: "error",
     errorMessage
   };
 }
 
 function makeSubcategoryMissingFallback() {
-  return {
+  return { invalid: true,
     predictedSubcategory: "other",
     finalSubcategory: "other",
     subcategoryConfidence: 0,
@@ -1798,24 +1799,15 @@ ${JSON.stringify(itemsPayload)}
   }
 
   const validKeys = new Set(categories.map((c) => c.key));
-  const byId = new Map();
-  const byIdxFallback = new Map();
-  for (const row of list) {
-    if (!row || typeof row !== "object") continue;
-    if (typeof row.id === "string" && row.id.trim()) {
-      byId.set(row.id.trim(), row);
-    } else if (Number.isInteger(row.idx)) {
-      byIdxFallback.set(row.idx, row);
-    }
-  }
+  const aligned = indexAnswers(list, idMap.map(x => x.batchId));
 
   const decisions = new Array(tabsBatch.length).fill(null);
   const succeededIndices = [];
   const missingIndices = [];
 
   for (const { batchId, idx } of idMap) {
-    const r = byId.get(batchId) ?? byIdxFallback.get(idx);
-    if (!r || typeof r.category !== "string") {
+    const r = aligned.get(idx);
+    if (!r || !validKeys.has(r.category) || !probability(r.confidence) || !Number.isInteger(r.value_level) || r.value_level < 0 || r.value_level > 3 || typeof r.is_useful !== "boolean") {
       missingIndices.push(idx);
       continue;
     }
@@ -1826,9 +1818,9 @@ ${JSON.stringify(itemsPayload)}
       r.second_category && validKeys.has(r.second_category) && r.second_category !== predKey
         ? r.second_category
         : null;
-    const conf = Math.max(0.05, Math.min(0.99, Number(r.confidence ?? 0.75)));
-    const valLevel = Math.max(0, Math.min(3, Math.round(Number(r.value_level ?? 2))));
-    const isUseful = r.is_useful !== false;
+    const conf = r.confidence;
+    const valLevel = r.value_level;
+    const isUseful = r.is_useful;
     const needsReview = predKey === "other" || conf < confidenceThreshold;
 
     const topCandidates = [{ key: predKey, prob: conf }];
@@ -1843,8 +1835,8 @@ ${JSON.stringify(itemsPayload)}
       topCandidates,
       valueScore: valLevel,
       valueLevel: valLevel,
-      usefulProb: isUseful ? 0.92 : 0.15,
-      usefulConfidence: 0.9,
+      usefulProb: null,
+      usefulConfidence: null,
       needsReview,
       likelyTemporary: !isUseful,
       inputTokens: 0,
@@ -2084,24 +2076,15 @@ ${JSON.stringify(itemsPayload)}
   }
 
   const validKeys = new Set(subcategories.map((s) => s.key));
-  const byId = new Map();
-  const byIdxFallback = new Map();
-  for (const row of list) {
-    if (!row || typeof row !== "object") continue;
-    if (typeof row.id === "string" && row.id.trim()) {
-      byId.set(row.id.trim(), row);
-    } else if (Number.isInteger(row.idx)) {
-      byIdxFallback.set(row.idx, row);
-    }
-  }
+  const aligned = indexAnswers(list, idMap.map(x => x.batchId));
 
   const decisions = new Array(tabsBatch.length).fill(null);
   const succeededIndices = [];
   const missingIndices = [];
 
   for (const { batchId, idx } of idMap) {
-    const r = byId.get(batchId) ?? byIdxFallback.get(idx);
-    if (!r || typeof r.subcategory !== "string") {
+    const r = aligned.get(idx);
+    if (!r || !(validKeys.has(r.subcategory) || r.subcategory === "other") || !probability(r.confidence)) {
       missingIndices.push(idx);
       continue;
     }
@@ -2112,7 +2095,7 @@ ${JSON.stringify(itemsPayload)}
       r.second_subcategory && validKeys.has(r.second_subcategory) && r.second_subcategory !== predKey
         ? r.second_subcategory
         : null;
-    const conf = Math.max(0.05, Math.min(0.99, Number(r.confidence ?? 0.78)));
+    const conf = r.confidence;
     const subNeedsReview = predKey === "other" || conf < confidenceThreshold;
 
     const subTopCandidates = [{ key: predKey, prob: conf }];

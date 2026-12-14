@@ -1,3 +1,4 @@
+import { portableTabs } from "./portable.js";
 /**
  * 逐轮分类工作区视图（100% 纯 DOM API，零字符串拼接，直接融入主工作台三套主题）
  */
@@ -277,6 +278,12 @@ export function createRoundsWorkspace({
     if (eng.error) {
       toast(eng.error, "error", 6000);
       return null;
+    }
+    if (eng.decisionOk && appCtx().settings.decisionProfile === "jev" && requestCustomOriginPermission) {
+      if (!await requestCustomOriginPermission(eng.decisionEndpoint)) {
+        toast("未授予备用决策接口访问权限", "warning");
+        return null;
+      }
     }
     if (eng.chatOk && eng.providerId === "custom_openai" && requestCustomOriginPermission) {
       const granted = await requestCustomOriginPermission(eng.chatConfig.baseUrl);
@@ -1482,10 +1489,10 @@ export function createRoundsWorkspace({
         {
           label: "书签 HTML",
           keepOpen: true,
-          onClick: () =>
+          onClick: async () =>
             downloadFile(
               "webss-rounds.html",
-              R.buildTreeBookmarkHtml(R.groupTabsByTree(ctx.rs, getTabs(), { includePool: includePoolCb.checked })),
+              R.buildTreeBookmarkHtml(R.groupTabsByTree(ctx.rs, await portableTabs(getTabs()), { includePool: includePoolCb.checked })),
               "text/html"
             )
         },

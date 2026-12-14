@@ -1,3 +1,5 @@
+import { iconAttribute } from "./portable.js";
+import { indexAnswers, probability } from "./integrity.js";
 /**
  * 逐轮分类核心逻辑（纯函数，无 DOM / chrome UI 依赖，可独立单元测试）
  *
@@ -457,7 +459,7 @@ export function parseCriteria(text) {
 export function ingestTabs(state, tabs, now = Date.now()) {
   let added = 0;
   for (const t of tabs || []) {
-    if (t?.isDuplicate) continue;
+    if (t?.isDuplicate || /^(chrome|chrome-extension|edge|about|devtools|brave):/i.test(t?.url)) continue;
     const k = tabKeyOf(t);
     if (!k || state.known[k]) continue;
     state.known[k] = { addedAt: now, isNew: true };
@@ -474,7 +476,7 @@ export function getUniqueTabs(tabs) {
   const seen = new Set();
   const out = [];
   for (const t of tabs || []) {
-    if (t?.isDuplicate) continue;
+    if (t?.isDuplicate || /^(chrome|chrome-extension|edge|about|devtools|brave):/i.test(t?.url)) continue;
     const k = tabKeyOf(t);
     if (!k || seen.has(k)) continue;
     seen.add(k);
@@ -676,7 +678,8 @@ export function interpretChoiceDecision(response, options) {
   if (!ans) throw new Error("返回结构缺少 choice");
   const valid = new Set(options.map((o) => o.id));
   const choice = valid.has(ans.choice) ? ans.choice : NONE_KEY;
-  return { choice, confidence: Number(ans.confidence ?? 0) };
+  if (!valid.has(ans.choice) || !probability(ans.confidence)) throw new Error("无效的逐轮分类结果");
+  return { choice, confidence: ans.confidence };
 }
 
 /**
@@ -742,7 +745,7 @@ export function interpretChoiceBatchDecision(response, tabsBatch, options, idMap
 
   for (const { batchId, index } of resolvedMap) {
     const ans = answers[`c_${batchId}`];
-    if (!ans || typeof ans !== "object" || ans.choice == null) {
+    if (!ans || !valid.has(ans.choice) || !probability(ans.confidence)) {
       missingIndices.push(index);
       continue;
     }
@@ -799,23 +802,9 @@ export function parseChoiceChatResponse(rawText, tabs, options) {
   const arr = Array.isArray(data) ? data : data?.results;
   const valid = new Set(options.map((o) => o.id));
   const out = new Array(tabs.length).fill(null);
-  const idToIndex = new Map(tabs.map((_, idx) => [`r${idx}`, idx]));
-  for (const r of Array.isArray(arr) ? arr : []) {
-    if (!r || typeof r !== "object") continue;
-    let i = -1;
-    if (typeof r.id === "string" && idToIndex.has(r.id.trim())) {
-      i = idToIndex.get(r.id.trim());
-    } else if (Number.isInteger(Number(r.i))) {
-      i = Number(r.i);
-    }
-    if (i < 0 || i >= tabs.length) continue;
-    const rawConf = r.confidence;
-    const hasConf = rawConf !== null && rawConf !== undefined && rawConf !== "" && Number.isFinite(Number(rawConf));
-    const confidence = hasConf ? Math.min(1, Math.max(0, Number(rawConf))) : 0;
-    out[i] = {
-      choice: valid.has(r.choice) ? r.choice : NONE_KEY,
-      confidence
-    };
+  const aligned = indexAnswers(Array.isArray(arr) ? arr : [], tabs.map((_,i) => "r"+i), "i");
+  for (const [i,r] of aligned) {
+    if (valid.has(r.choice) && probability(r.confidence)) out[i] = {choice:r.choice,confidence:r.confidence};
   }
   return out;
 }
@@ -867,7 +856,7 @@ export function applyRoundResults(
   const hints = [];
   const skippedLocked = [];
   for (const r of results) {
-    if (!r || r.choice !== nodeId || r.confidence < threshold) continue;
+    if (!r || r.choice !== nodeId || !probability(r.confidence) || r.confidence < threshold) continue;
     const a = state.assignments[r.key];
     if (!a) {
       assignTabs(state, [r.key], nodeId, { source: SOURCE_AI, confidence: r.confidence, now });
@@ -926,12 +915,10 @@ function treeOutline(state) {
 
 export function buildClusterMessages(state, sourceTabs, { limit = 150, hint = "", parentId = null, sourceKind = "pool" } = {}) {
   const sample = sourceTabs.slice(0, limit);
-  const list = sample.map((t, i) => ({
-    i,
-    title: (t.title || "").slice(0, 80),
-    domain: t.domain || "",
-    path: (t.path || "").slice(0, 60)
-  }));
+  const list = sample.map((t, i) => {
+    const {title,url,group,context} = prepareCompactTabItem(t, i);
+    return {i,title,url,group,context};
+  });
   const parentLabel = parentId ? getNode(state, parentId)?.label : "";
   const isNodeSource = Boolean(parentId && sourceKind === "node");
   const scopeIntro = isNodeSource
@@ -1054,7 +1041,7 @@ export function computeAuditReport(state, results, { threshold = 0.7 } = {}) {
     const bucket = (perNode[cur.nodeId] ||= { total: 0, agree: 0 });
     bucket.total += 1;
     let verdict;
-    if (r.confidence < threshold) {
+    if (!probability(r.confidence) || r.confidence < threshold) {
       verdict = "lowConf";
       lowConf += 1;
     } else if (r.choice === cur.nodeId) {
@@ -1171,7 +1158,8 @@ export function importMainCategoriesIntoRounds(state, mainCategories = [], tabs 
   let importedAssignments = 0;
   for (const tab of getUniqueTabs(tabs)) {
     const k = tabKeyOf(tab);
-    if (!k || state.assignments[k]) continue;
+    if (!k || isLocked(state.assignments[k]) ||
+        (state.assignments[k] && !tab.decision?.manualOverride)) continue;
     const dec = tab.decision;
     if (!dec || dec.status !== "done") continue;
     const fc = dec.finalCategory;
@@ -1180,6 +1168,10 @@ export function importMainCategoriesIntoRounds(state, mainCategories = [], tabs 
     let targetNodeId = null;
     if (Array.isArray(dec.finalCategoryPath) && dec.finalCategoryPath.length > 0) {
       targetNodeId = pathToNodeId.get(dec.finalCategoryPath.join("/")) || null;
+      if (!targetNodeId && dec.finalCategoryPath.at(-1) === "other") {
+        const parent = pathToNodeId.get(dec.finalCategoryPath.slice(0,-1).join("/"));
+        if (parent) targetNodeId = ensureLevelFallback(state, parent).id;
+      }
     }
     if (!targetNodeId && dec.finalSubcategory) {
       targetNodeId = pathToNodeId.get(`${fc}/${dec.finalSubcategory}`) || null;
@@ -1247,11 +1239,13 @@ export function exportRoundsToMainState(state, tabs = []) {
     });
 
     for (const fbChild of getChildren(state, parentNodeId).filter((c) => c.isFallback)) {
-      const isDirectUnderRootWithSubs = parentPathKeys.length === 1 && out.length > 0;
+      const isDirectUnderRootWithSubs = parentPathKeys.length === 1;
+      if (Object.values(state.assignments).some(a=>a.nodeId===fbChild.id))
+        out.push({key:"other",label:fbChild.label || "其他",description:formatCriteria(fbChild),children:[]});
       nodeIdToInfo.set(fbChild.id, {
         categoryKey: rootKey,
         subcategoryKey: isDirectUnderRootWithSubs ? "other" : parentPathKeys[1] || "",
-        pathKeys: isDirectUnderRootWithSubs ? [...parentPathKeys, "other"] : [...parentPathKeys]
+        pathKeys: [...parentPathKeys, "other"]
       });
     }
 
@@ -1302,8 +1296,8 @@ export function exportRoundsToMainState(state, tabs = []) {
 
 /* ───────────── 导出：树形分组 ───────────── */
 
-export function groupTabsByTree(state, tabs, { includePool = true } = {}) {
-  const unique = getUniqueTabs(tabs);
+export function groupTabsByTree(state, tabs, { includePool = true, deduplicate = false } = {}) {
+  const unique = deduplicate ? getUniqueTabs(tabs) : tabs.filter(t=>t?.url);
   const byNode = new Map();
   const pool = [];
   for (const t of unique) {
@@ -1355,7 +1349,7 @@ export function buildTreeBookmarkHtml(groups) {
   ];
   const walk = (g) => {
     out.push(`<DT><H3>${escHtml(g.label)} (${g.total})</H3>`, "<DL><p>");
-    for (const t of g.tabs) out.push(`<DT><A HREF="${escHtml(t.url)}">${escHtml(t.title || t.url)}</A>`);
+    for (const t of g.tabs) out.push(`<DT><A HREF="${escHtml(t.url)}"${iconAttribute(t.favIconUrl)}>${escHtml(t.title || t.url)}</A>`);
     for (const c of g.children) walk(c);
     out.push("</DL><p>");
   };

@@ -117,6 +117,14 @@
             <button type="button" id="scanBtn" class="btn btn-island-primary">扫描 Chrome 标签页</button>
           </div>
 
+          <div class="import-scan-row">
+            <div class="import-dropzone-text">
+              <strong>扫描当前浏览器书签</strong>
+              <span class="micro-hint">包含所有子文件夹，保留重复项。其他浏览器或用户配置请导入文件。</span>
+            </div>
+            <button type="button" id="scanBookmarksBtn" class="btn btn-island-ghost">扫描书签</button>
+          </div>
+
           <div id="importDropzone" class="import-dropzone">
             <div class="import-dropzone-text">
               <strong>导入其他浏览器书签（.html / .json）</strong>
@@ -229,7 +237,19 @@
             </div>
 
             <div class="field-group" id="separateGeminiKeyBox">
-              <label for="geminiDecisionKeyInput">决策模型专用 API Key（仅给 gemini-decision-1，绝不与上方对话 Key 混用）</label>
+              <label for="decisionProfile">决策配置 · 手动切换，密钥独立保存</label>
+              <select id="decisionProfile">
+                <option value="google">Google 官方 · Gemini Decision 1</option>
+                <option value="jev">JEV 备用 · Gemini Decisions 兼容接口</option>
+              </select>
+              <div class="field-group hidden" id="jevFields">
+                <label for="jevEndpoint">备用 HTTPS 接口（完整路径）</label>
+                <input id="jevEndpoint" type="url" autocomplete="off" />
+                <label for="jevModel">备用模型 ID</label>
+                <input id="jevModel" type="text" autocomplete="off" />
+                <div class="hint-text">预填 Google 官方接口。仅填写可信的 Decisions 兼容地址，使用 x-goog-api-key 发送备用密钥与待分类内容。更改地址会清空备用密钥。</div>
+              </div>
+              <label for="geminiDecisionKeyInput" id="decisionKeyLabel">决策模型专用 API Key</label>
               <div class="input-group">
                 <input
                   type="password"
@@ -329,6 +349,7 @@
             </div>
           </div>
 
+          <label class="checkbox-label classify-preserve-opt"><input type="checkbox" id="includeNotes" /> 分类时发送人工标签和备注摘要（可能含私人信息）</label>
           <label class="checkbox-label classify-preserve-opt">
             <input type="checkbox" id="optPreserveManual" checked />
             <span>重新分拣时保留我手动归类的网页</span>
@@ -360,7 +381,7 @@
 
           <div class="output-checks">
             <label class="checkbox-label">
-              <input type="checkbox" id="optDedup" checked />
+              <input type="checkbox" id="optDedup" />
               <span>自动去重</span>
             </label>
             <label class="checkbox-label">
@@ -421,6 +442,7 @@
 
         <!-- 辅助工具：书签级主从视图无限多级目录管理工作台 -->
         <section id="categoriesEditorSection" class="island-panel hidden" data-panel="categories">
+          <button type="button" id="catBack" class="btn btn-island-ghost btn-sm">‹ 返回目录</button>
           <div class="panel-row-head">
             <div class="cat-editor-meta">
               <span class="micro-hint">共 <strong id="catCountBadge">10</strong> 个顶级目录<span id="catSubCountHint"></span></span>
@@ -429,8 +451,8 @@
             <div class="btn-inline-group">
               <button type="button" id="catsToArchitectBtn" class="btn btn-island-ghost btn-sm">架构师优化</button>
               <button type="button" id="resetCategoriesBtn" class="btn btn-island-ghost btn-sm">恢复默认</button>
-              <button type="button" id="saveCategoriesBtn" class="btn btn-island-ghost btn-sm">保存目录</button>
-              <button type="button" id="saveAndReverifyCatsBtn" class="btn btn-island-primary btn-sm hidden">保存并重验</button>
+              <button type="button" id="saveCategoriesBtn" class="btn btn-island-primary btn-sm">保存目录</button>
+              <button type="button" id="saveAndReverifyCatsBtn" class="btn btn-island-ghost btn-sm hidden">保存并重验</button>
             </div>
           </div>
 
@@ -472,10 +494,6 @@
                   <button type="button" id="catNewChildQuickBtn" class="btn btn-island-ghost btn-sm">+ 在此建子目录</button>
                 </div>
 
-                <div class="cat-preview-row">
-                  <span class="micro-hint">胶囊效果预览</span>
-                  <span id="newCatPreviewPill" class="cat-preview-pill">标签预览</span>
-                </div>
 
                 <div class="cat-field">
                   <div class="cat-field-head">
@@ -487,30 +505,30 @@
                     id="newCatLabelInput"
                     name="newCatLabel"
                     class="cat-composer-label"
-                    placeholder="精简短名（如 AI Agent / MCP 协议）"
+                    placeholder="例如：数据库"
                     maxlength="32"
                     autocomplete="off"
                   />
                 </div>
 
                 <div class="cat-field">
-                  <label for="catParentSelect" class="cat-field-label">所属上级目录（支持任意层级）</label>
+                  <label for="catParentSelect" class="cat-field-label">上级目录</label>
                   <select id="catParentSelect" name="catParent" class="cat-parent-select"></select>
                 </div>
 
-                <div class="cat-field">
-                  <span class="cat-field-label">标识颜色</span>
+                <details class="tint-picker">
+                  <summary>标识颜色 <span id="newCatPreviewPill" class="cat-preview-pill">预览</span></summary>
                   <div id="newCatSwatches" class="cat-swatch-row" role="radiogroup" aria-label="目录颜色"></div>
-                </div>
+                </details>
 
                 <div class="cat-field">
-                  <label for="newCatDescInput" class="cat-field-label">AI 判断标准（可选，决定自动分拣规则）</label>
+                  <label for="newCatDescInput" class="cat-field-label">分类规则（可选）</label>
                   <textarea
                     id="newCatDescInput"
                     name="newCatDesc"
                     class="cat-composer-desc"
                     rows="3"
-                    placeholder="可选：写明典型域名、关键词或排除项（留空自动生成规则）"
+                    placeholder="填写关键词、典型网站或排除条件，留空自动生成"
                   ></textarea>
                 </div>
 
@@ -519,10 +537,10 @@
                 </div>
               </form>
 
-              <div class="cat-quick-tags-wrap">
-                <span class="cat-quick-tags-label">常用方向一键添加</span>
+              <details class="cat-quick-tags-wrap" id="catTemplates">
+                <summary>从常用目录快速添加</summary>
                 <div id="catQuickTagChips" class="cat-quick-tags"></div>
-              </div>
+              </details>
             </div>
           </div>
         </section>
@@ -567,7 +585,7 @@
           <div class="toolbar-left">
             <div id="chatToolbarTitle" class="chat-toolbar-title hidden">
               <span class="color-dot dot-purple" aria-hidden="true"></span>
-              <strong>AI 信息架构师 · 多轮对话</strong>
+              <strong>信息架构师</strong>
             </div>
             <div id="roundsToolbarTitle" class="chat-toolbar-title hidden">
               <span class="color-dot dot-blue" aria-hidden="true"></span>
@@ -610,14 +628,16 @@
                 id="searchInput"
                 name="searchQuery"
                 class="search-input"
-                placeholder="筛选标题、域名或来源..."
-                aria-label="筛选标题、域名或来源"
+                placeholder="筛选标题、标签、域名或来源..."
+                aria-label="筛选标题、标签、域名或来源"
               />
               <kbd class="search-kbd" aria-hidden="true">/</kbd>
             </div>
             <select id="sourceFilterSelect" name="sourceFilter" class="hidden" title="按浏览器来源筛选" aria-label="按浏览器来源筛选">
               <option value="__all__">全部来源</option>
             </select>
+            <button type="button" id="duplicateListBtn" class="btn btn-subtle btn-sm">重复对比</button>
+            <button type="button" id="listCloseCopies" class="btn btn-ghost btn-sm" hidden>关闭全部可关闭副本</button>
             <select id="sortSelect" aria-label="排序方式">
               <option value="value_desc" selected>按价值降序</option>
               <option value="conf_asc">按置信度升序</option>
@@ -693,25 +713,26 @@
           </div>
         </div>
 
-        <!-- 全屏第 3 步：AI 信息架构师 · 多轮对话与目录共研工作台 -->
+        <!-- 全屏第 3 步：信息架构师与目录共研工作台 -->
         <section id="architectSection" class="architect-workspace hidden" aria-label="AI 信息架构师多轮对话工作台">
           <aside class="architect-sidebar" aria-label="对话会话管理">
             <div class="architect-sidebar-head">
-              <span class="architect-sidebar-title">对话会话</span>
-              <button type="button" id="newArchitectSessionBtn" class="btn btn-primary-mono btn-sm">+ 新建对话</button>
+              <span class="architect-sidebar-title">历史对话</span>
+              <button type="button" id="newArchitectSessionBtn" class="btn btn-primary-mono btn-sm">＋ 新对话</button>
             </div>
             <div id="architectSessionsList" class="architect-sessions-list"></div>
             <div class="architect-sidebar-footer">
               <div id="architectContextCard" class="architect-context-card">当前工作台尚未收集标签页</div>
               <div class="architect-sidebar-links">
-                <button type="button" id="architectToCatsBtn" class="btn btn-subtle btn-sm">手动编辑目录</button>
-                <button type="button" id="architectNextStepBtn" class="btn btn-primary-mono btn-sm">下一步：4. 开始分类 →</button>
+                <button type="button" id="architectToCatsBtn" class="btn btn-subtle btn-sm">管理目录</button>
+                <button type="button" id="architectNextStepBtn" class="btn btn-primary-mono btn-sm">下一步 · 开始分类 →</button>
               </div>
             </div>
           </aside>
 
           <div class="architect-main">
             <div class="architect-main-head">
+              <button type="button" class="studio-icon" id="studioHistory" aria-expanded="true" aria-label="切换历史对话" title="历史对话"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
               <div class="architect-main-title-wrap">
                 <h3 id="architectSessionTitle" class="architect-session-title">新分类对话</h3>
                 <button type="button" id="architectEngineBadge" class="architect-engine-pill" title="点击配置或切换 AI 引擎与模型">
@@ -720,13 +741,18 @@
                 </button>
               </div>
               <div class="btn-inline-group">
-                <button type="button" id="toggleDecisionGuideBtn" class="btn btn-subtle btn-sm">分类原则 ▾</button>
+                <button type="button" class="studio-link" id="studioSettings" aria-controls="studioOptions" aria-expanded="false">分类设置</button>
+                <button type="button" class="studio-icon" popovertarget="studioMenu" aria-label="对话操作">•••</button>
+                <div id="studioMenu" popover class="studio-menu">
+                <button type="button" id="studioGuide" class="btn btn-subtle btn-sm" aria-expanded="false" aria-controls="workflowGuideBar">显示流程提示</button>
+                <button type="button" id="toggleDecisionGuideBtn" class="btn btn-subtle btn-sm">分类原则</button>
                 <button type="button" id="undoArchitectApplyBtn" class="btn btn-subtle btn-sm" disabled>撤回</button>
                 <button type="button" id="clearArchitectChatBtn" class="btn btn-subtle btn-sm" disabled>清空对话</button>
+                </div>
               </div>
             </div>
 
-            <div class="architect-preset-bar">
+            <div id="studioOptions" class="architect-preset-bar hidden">
               <div class="architect-preset-grid">
                 <div class="field-group">
                   <label for="methodologySelect">分类法</label>
@@ -749,24 +775,25 @@
 
             <div id="architectChatLog" class="architect-chat-log" role="log" aria-live="polite"></div>
 
-            <div id="architectPromptChips" class="architect-chips-row"></div>
 
             <div class="architect-composer">
               <label for="architectInput" class="sr-only">输入给 AI 架构师的消息</label>
               <textarea
                 id="architectInput"
                 rows="2"
-                placeholder="直接和 AI 聊你的目录需求（例如：把 AI 拆成 Agent 和论文、按工作/生活重组）… Enter 发送，Shift+Enter 换行"
+                placeholder="描述你的分类需求，例如「按工作和生活分开，再细分开发工具」"
               ></textarea>
               <div class="action-row action-row-spread">
                 <div class="btn-inline-group">
-                  <button type="button" id="copyArchitectPromptBtn" class="btn btn-subtle btn-sm">复制提示词（免 Key）</button>
+                  <button type="button" class="studio-link" popovertarget="architectPromptChips">快捷指令</button>
+                  <div id="architectPromptChips" popover class="studio-menu"></div>
+                  <button type="button" id="copyArchitectPromptBtn" class="studio-link" title="无需 API Key">复制提示词</button>
                   <span id="architectStatusHint" class="micro-hint"></span>
                 </div>
                 <div class="btn-inline-group">
-                  <span class="micro-hint architect-send-hint">Enter 发送 · Shift+Enter 换行</span>
+                  <span class="micro-hint architect-send-hint">Shift + Enter 换行</span>
                   <button type="button" id="stopArchitectBtn" class="btn btn-warning-soft btn-sm hidden">停止</button>
-                  <button type="button" id="sendArchitectBtn" class="btn btn-primary-mono btn-sm">发送 ↵</button>
+                  <button type="button" id="sendArchitectBtn" class="btn btn-primary-mono btn-sm">发送 ↑</button>
                 </div>
               </div>
             </div>
@@ -783,6 +810,20 @@
   </div>
 
   <!-- 原生模态确认弹窗（Top Layer · 零 window.confirm 阻塞） -->
+  <dialog id="tabTagsDialog" class="confirm-dialog" aria-labelledby="tabTagsTitle">
+    <h2 class="confirm-dialog-title" id="tabTagsTitle">手动标签</h2>
+    <p class="confirm-dialog-message" id="tagTarget"></p>
+    <div id="tabTagChoices"></div>
+    <div class="input-group">
+      <input id="tabTagInput" maxlength="24" placeholder="输入新标签，按回车添加" aria-label="新标签" autofocus />
+      <button type="button" class="btn btn-subtle" id="tabTagAdd">添加</button>
+    </div>
+    <form method="dialog" class="confirm-dialog-actions">
+      <button class="btn btn-subtle" value="cancel">取消</button>
+      <button class="btn btn-primary-mono" value="save">保存</button>
+    </form>
+  </dialog>
+
   <dialog id="confirmDialog" class="confirm-dialog" closedby="any" aria-labelledby="confirmDialogTitle">
     <h2 id="confirmDialogTitle" class="confirm-dialog-title">确认操作</h2>
     <p id="confirmDialogMessage" class="confirm-dialog-message"></p>

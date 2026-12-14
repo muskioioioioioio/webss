@@ -266,8 +266,7 @@ test("v2.8.2 聊天解析不伪造 50% 置信度、目录直属子聚类与验�
     ]
   });
   const parsed = R.parseChoiceChatResponse(chatRaw, sampleTabs.slice(0, 2), opts);
-  assert.equal(parsed[0].choice, "n1");
-  assert.equal(parsed[0].confidence, 0); // 绝不伪造 0.5
+  assert.equal(parsed[0], null); // 绝不伪造 0.5
   assert.equal(parsed[1].confidence, 0.88);
 
   // 子目录聚类明确区分 node（当前目录直属网页）与 pool（未分类池）

@@ -53,8 +53,18 @@ export function cleanUrlForClassification(rawUrl, { maxLen = 96 } = {}) {
       if (q) keptQuery = `?${new URLSearchParams([["q", normalizeSpaces(q).slice(0, 28)]]).toString()}`;
     }
 
-    const compact = `${host}${pathname}${keptQuery}`;
-    return compact.length > maxLen ? compact.slice(0, maxLen) : compact;
+    if (!keptQuery) {
+      const relevant = new URLSearchParams();
+      for (const [key,value] of u.searchParams) {
+        if (/^(id|doc_?id|article_?id|product_?id|item_?id|post_?id|page|p|q|query|keyword|category|topic|project|video_?id|v|file_?id|slug|wd|tab|order|since|sort|lang|time|t)$/i.test(key)
+            && value.length <= 64 && !/https?:|@|[a-z0-9_-]{40}/i.test(value)) relevant.append(key,value);
+      }
+      if (relevant.size) keptQuery = "?" + relevant;
+    }
+    if (u.protocol === "file:") return "local/" + pathname.split("/").at(-1).slice(-64);
+    const route = /^#!?\//.test(u.hash) && !/token|secret|password|[0-9a-z_-]{40}/i.test(u.hash) ? u.hash.split(/[?&]/)[0].slice(0,100) : "";
+    const compact = host + pathname + keptQuery + route;
+    return compact.length > maxLen ? compact.slice(0, Math.ceil(maxLen/2)) + "…" + compact.slice(1-Math.floor(maxLen/2)) : compact;
   } catch {
     return raw
       .replace(/^https?:\/\//i, "")
@@ -68,17 +78,21 @@ export function cleanUrlForClassification(rawUrl, { maxLen = 96 } = {}) {
  * 构造极简紧凑的单条标签页输入（仅保留 id / 截断 title / 清洗 url，可选 group）
  */
 export function prepareCompactTabItem(tab, id) {
-  const title = normalizeSpaces(tab?.title || "").slice(0, 80);
-  const url = cleanUrlForClassification(tab?.cleanUrl || tab?.url || "", { maxLen: 96 });
+  const full = normalizeSpaces(tab?.title === tab?.url ? tab?.domain : tab?.title || "");
+  const title = full.length > 128 ? full.slice(0,88) + "…" + full.slice(-39) : full;
+  const url = cleanUrlForClassification(tab?.cleanUrl || tab?.url || "", { maxLen: 168 });
   const item = {
     id: String(id),
-    title: title || url.slice(0, 80),
+    title: title || url.slice(0, 128),
     url
   };
   const group = normalizeSpaces(tab?.existingGroupTitle || "");
   if (group) {
-    item.group = group.slice(0, 24);
+    item.group = group.slice(-72);
   }
+  const tags = Array.isArray(tab?.manualTags) ? tab.manualTags.slice(0, 8).join(" ") : "";
+  const context = normalizeSpaces(tags + " " + (tab?.description || "")).replace(/https?:\/\/\S+|\S+@\S+|(?:token|password|secret|key)\s*[:=]\s*\S+/gi, "[已隐藏]").slice(0,120);
+  if (context && globalThis.document?.getElementById("includeNotes")?.checked) item.context = context;
   return item;
 }
 

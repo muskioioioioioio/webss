@@ -206,7 +206,7 @@ function buildZip(zipPath, relFiles) {
       "    for f in files:",
       "        zf.write(f, f)"
     ].join("\n");
-    execFileSync("python3", ["-c", pyScript, zipPath, ...relFiles], {
+    execFileSync(process.platform === "win32" ? "python" : "python3", ["-c", pyScript, zipPath, ...relFiles], {
       cwd: ROOT,
       stdio: "inherit"
     });
@@ -220,7 +220,7 @@ function buildZip(zipPath, relFiles) {
     "    print(json.dumps(zf.namelist()))"
   ].join("\n");
   const entries = JSON.parse(
-    execFileSync("python3", ["-c", listPy, zipPath], { cwd: ROOT, encoding: "utf8" })
+    execFileSync(process.platform === "win32" ? "python" : "python3", ["-c", listPy, zipPath], { cwd: ROOT, encoding: "utf8" })
   );
 
   for (const entry of entries) {

@@ -223,7 +223,7 @@ test("bookmarks-store: webss classified tabs bridge, duplicate merge preserving 
   const tA = Store.createTag(store, { name: "工作", color: "#007AFF" });
   const tB = Store.createTag(store, { name: "周末读", color: "#34C759" });
   Store.addBookmark(store, { url: "https://docs.test/a", title: "Doc A", note: "重点1", tagIds: [tA.id], pinned: true }, 1000);
-  Store.addBookmark(store, { url: "https://docs.test/a/?utm_campaign=x", title: "Doc A Copy", note: "补充2", tagIds: [tB.id] }, 2000);
+  Store.addBookmark(store, { url: "https://docs.test/a?utm_campaign=x", title: "Doc A Copy", note: "补充2", tagIds: [tB.id] }, 2000);
 
   assert.equal(Store.getDuplicateGroups(store).length, 1);
   const mergeRes = Store.mergeAllDuplicates(store, 5000);
@@ -562,7 +562,7 @@ test("bookmarks-store: pinned-first & trash sorting, computeBookmarkCounts, find
   const dupB = Store.addBookmark(
     store,
     {
-      url: "https://beta.example.org/post/?utm_source=feed",
+      url: "https://beta.example.org/post?utm_source=feed",
       title: "Beta Copy",
       pinned: true
     },
@@ -635,10 +635,10 @@ test("bookmarks-store: pinned-first & trash sorting, computeBookmarkCounts, find
   assert.equal(counts.byFolder.get("工程"), 2);
   assert.equal(counts.byFolder.get("阅读角"), 1);
 
-  // 3. findDuplicateBookmarkByUrl normalizes scheme/uppercase/UTM/slash, honors excludeId, ignores trash & unsafe URLs
+  // 3. findDuplicateBookmarkByUrl normalizes scheme/uppercase/UTM, honors excludeId, ignores trash & unsafe URLs
   const hitUpperNoScheme = Store.findDuplicateBookmarkByUrl(
     store,
-    "ALPHA.example.org/start/?utm_medium=cpc"
+    "ALPHA.example.org/start?utm_medium=cpc"
   );
   assert.equal(hitUpperNoScheme?.id, newPinned.id);
   assert.equal(
@@ -660,7 +660,7 @@ test("bookmarks-store: pinned-first & trash sorting, computeBookmarkCounts, find
     { url: "javascript:void(0)" }, // unsafe -> 0
     { url: "" }, // empty -> 0
     { url: "chrome://extensions" }, // internal -> 0
-    { url: "https://fresh2.example.org/page/?utm_source=nav" }, // +1
+    { url: "https://fresh2.example.org/page?utm_source=nav" }, // +1
     { url: "https://fresh2.example.org/page" }, // duplicate in input -> 0
     { url: "https://trash-old.example.org/x" } // in trash (not active) -> +1
   ]);

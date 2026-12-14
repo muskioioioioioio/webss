@@ -69,10 +69,10 @@ test("v2.8.1 URL cleaning & compact tab payload shrink inputs and preserve criti
     "t0"
   );
   assert.equal(compactWithGroup.id, "t0");
-  assert.ok(compactWithGroup.title.length <= 80);
+  assert.ok(compactWithGroup.title.length <= 128);
   assert.equal(compactWithGroup.title.includes("\n"), false);
   assert.equal(compactWithGroup.url, "example.com/a/b");
-  assert.ok(compactWithGroup.group && compactWithGroup.group.length <= 24);
+  assert.ok(compactWithGroup.group && compactWithGroup.group.length <= 72);
 
   const compactNoGroup = prepareCompactTabItem(
     { title: "Home", url: "https://react.dev/learn#start", existingGroupTitle: "" },

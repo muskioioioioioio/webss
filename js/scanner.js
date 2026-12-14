@@ -20,10 +20,7 @@ const TRACKING_PARAMS = new Set([
   "spm",
   "spm_id_from",
   "vd_source",
-  "from",
-  "ref",
-  "source",
-  "feature"
+  "utm_content_id"
 ]);
 
 /**
@@ -36,21 +33,20 @@ export function sanitizeFavIconUrl(rawUrl) {
 }
 
 /**
- * 规范化 URL，用于识别重复标签页（去除常见跟踪参数与末尾斜杠，保留核心路径与有意义的查询参数）
+ * 规范化 URL，用于识别重复标签页（仅移除跟踪参数，保留路径、查询顺序和路由）
  */
 export function normalizeUrl(rawUrl) {
   try {
     const u = new URL(rawUrl);
     const params = [...u.searchParams.entries()]
-      .filter(([k]) => !TRACKING_PARAMS.has(k.toLowerCase()))
-      .sort(([a], [b]) => a.localeCompare(b));
+      .filter(([k]) => !TRACKING_PARAMS.has(k.toLowerCase()));
 
     u.search = "";
     for (const [k, v] of params) {
       u.searchParams.append(k, v);
     }
 
-    let pathname = u.pathname.replace(/\/+$/, "") || "/";
+    const pathname = u.pathname || "/";
     // 保留非空 hash（部分单页应用靠 hash 区分路由）
     const hash = u.hash && u.hash !== "#" ? u.hash : "";
     return `${u.protocol}//${u.hostname.toLowerCase()}${u.port ? ":" + u.port : ""}${pathname}${u.search}${hash}`;
@@ -133,7 +129,7 @@ export async function scanAllChromeTabs({ includeInternal = false, sourceLabel =
       index: t.index,
       pinned: Boolean(t.pinned),
       discarded: Boolean(t.discarded),
-      title: (t.title || parts.domain || url).trim(),
+      title: String(t.title || "").trim() || parts.domain || url,
       url,
       cleanUrl,
       domain: parts.domain,

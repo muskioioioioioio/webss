@@ -1,3 +1,4 @@
+import { computeCategoriesFingerprint, findCategoryNodeByPath } from "./categories.js";
 // 多浏览器 / 多 Chrome Profile 合并导入引擎（v2.1）
 // 支持导入：
 // 1. webss 导出的 JSON 备份（v2.0+）或通用标签页 JSON 数组
@@ -10,19 +11,19 @@ let importSeq = 0;
 
 function decodeHtmlEntities(str) {
   return String(str || "")
-    .replace(/&amp;/gi, "&")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&#(\d+);/g, (_, num) => {
       const code = Number(num);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
+      return code <= 0x10ffff ? String.fromCodePoint(code) : _;
     })
     .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
       const code = parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
-    });
+      return code <= 0x10ffff ? String.fromCodePoint(code) : _;
+    })
+    .replace(/&amp;/gi, "&");
 }
 
 function isAllowedWebUrl(url, includeInternal = false) {
@@ -75,23 +76,37 @@ function createImportedTabRecord(raw, sourceLabel, idx, { reuseDecisions = true,
   }
 
   importSeq += 1;
+  const offline = structuredClone(raw.offline || {
+    tabId: raw.chromeTabId ?? null, windowId: raw.windowId ?? null, groupId: raw.existingGroupId ?? null
+  });
   return {
+    offline, 
+    ...(raw.ambiguousInput ? {ambiguousInput:true}:{}),
+    ...(raw.subRetryNeeded ? {subRetryNeeded:true}:{}),
+    ...(raw.retryNeeded ? {retryNeeded:true}:{}),
+    ...(raw.archivedDecision ? {archivedDecision:structuredClone(raw.archivedDecision)} : {}),
+    ...(raw.archivedCategories ? {archivedCategories:structuredClone(raw.archivedCategories)} : {}),
+    ...(!decision && raw.decision ? {archivedDecision: structuredClone(raw.decision)} : {}),
     id: `imp_${Date.now().toString(36)}_${importSeq}_${idx}`,
     chromeTabId: null,
     windowId: null,
     windowIndex: Number.isFinite(raw.windowIndex) ? raw.windowIndex : 0,
     index: Number.isFinite(raw.index) ? raw.index : idx,
-    pinned: false,
-    discarded: false,
-    title: String(raw.title || parts.domain || url).trim(),
+    pinned: raw.pinned === true,
+    discarded: raw.discarded === true,
+    title: String(raw.title || "").trim() || parts.domain || url,
+    description: String(raw.description || raw.note || "").trim(),
+    manualTags: Array.isArray(raw.manualTags)
+      ? [...new Set(raw.manualTags.filter(n => typeof n === "string").map(n => n.trim()).filter(Boolean))]
+      : [],
     url,
     cleanUrl,
     domain: parts.domain,
     path: parts.path,
     favIconUrl: sanitizeFavIconUrl(raw.favIconUrl),
     existingGroupId: -1,
-    existingGroupTitle: String(raw.existingGroupTitle || raw.folderPath || "").trim().slice(0, 120),
-    existingGroupColor: "",
+    existingGroupTitle: String(raw.existingGroupTitle || raw.folderPath || "").trim(),
+    existingGroupColor: String(raw.existingGroupColor || ""),
     sourceLabel: cleanSource,
     sources: [cleanSource],
     isExternal: true,
@@ -108,7 +123,7 @@ function createImportedTabRecord(raw, sourceLabel, idx, { reuseDecisions = true,
  */
 export function parseNetscapeBookmarkHtml(
   htmlText,
-  { sourceLabel = "书签导入", includeInternal = false } = {}
+  { sourceLabel = "书签导入", includeInternal = false, preserveRoots = false } = {}
 ) {
   const text = String(htmlText || "");
   if (!text.trim()) {
@@ -164,12 +179,13 @@ export function parseNetscapeBookmarkHtml(
 
       const title = decodeHtmlEntities(titleRaw.replace(/<[^>]+>/g, "")).trim();
       const folderPath = folderStack
-        .filter((f) => f && !/^(书签栏|其他书签|Bookmarks Bar|Bookmarks Menu|Other Bookmarks|Favorites Bar)$/i.test(f))
+        .filter(Boolean)
+        .filter((f, i) => preserveRoots || i > 0 || !/^(书签栏|其他书签|Bookmarks Bar|Bookmarks Menu|Other Bookmarks|Favorites Bar)$/i.test(f))
         .join(" / ");
 
       tabs.push(
         createImportedTabRecord(
-          { title, url, folderPath },
+          { title, url, folderPath, favIconUrl: attrs.match(/\bICON\s*=\s*["'](data:image\/[^"']+)["']/i)?.[1] },
           cleanSource,
           tabs.length,
           { reuseDecisions: false }
@@ -191,12 +207,39 @@ export function parseNetscapeBookmarkHtml(
   };
 }
 
+// 同时接受扁平会话、Chrome/Edge 的 roots 和 Firefox 的 children/uri。
+export function readBookmarkRows(parsed) {
+  const rows = Array.isArray(parsed) ? parsed :
+    [parsed?.tabs, parsed?.bookmarks, parsed?.items, parsed?.children].find(Array.isArray)
+      || (parsed?.roots && typeof parsed.roots === "object" ? Object.values(parsed.roots) : null);
+  if (!rows) return null;
+  const result = [];
+  const stack = rows.map(node => ({ node, path: "" })).reverse();
+  while (stack.length) {
+    const { node, path } = stack.pop();
+    if (Array.isArray(node?.children)) {
+      const next = [path, node.title || node.name].filter(Boolean).join(" / ");
+      for (let i = node.children.length - 1; i >= 0; i--) {
+        stack.push({ node: node.children[i], path: next });
+      }
+    } else if (node && typeof node === "object") {
+      result.push({
+        ...node, url: node.url || node.href || node.uri,
+        title: node.title || node.name, folderPath: node.folderPath || path
+      });
+    } else {
+      result.push(null);
+    }
+  }
+  return result;
+}
+
 /**
  * 解析 webss JSON 备份或通用书签/标签页 JSON
  */
 export function parseImportedJson(
   jsonText,
-  { sourceLabel = "", includeInternal = false, reuseDecisions = true, validCategoryKeys = null } = {}
+  { sourceLabel = "", includeInternal = false, reuseDecisions = true, validCategoryKeys = null, targetCategories = null, fallbackSource = "" } = {}
 ) {
   let parsed;
   try {
@@ -205,39 +248,26 @@ export function parseImportedJson(
     throw new Error(`JSON 格式解析失败：${err.message}`, { cause: err });
   }
 
-  let rawItems = null;
-  let embeddedSource = "";
-  let embeddedCategories = null;
-
-  if (Array.isArray(parsed)) {
-    rawItems = parsed;
-  } else if (parsed && typeof parsed === "object") {
-    embeddedSource = String(parsed.sourceLabel || parsed.source || "").trim();
-    if (Array.isArray(parsed.categories)) {
-      embeddedCategories = parsed.categories;
-    }
-    if (Array.isArray(parsed.tabs)) {
-      rawItems = parsed.tabs;
-    } else if (Array.isArray(parsed.bookmarks)) {
-      rawItems = parsed.bookmarks;
-    } else if (Array.isArray(parsed.items)) {
-      rawItems = parsed.items;
-    }
-  }
+  const rawItems = readBookmarkRows(parsed);
+  const embeddedSource = String(parsed?.sourceLabel || parsed?.source || "").trim();
+  const embeddedCategories = Array.isArray(parsed?.categories) ? parsed.categories : null;
 
   if (!Array.isArray(rawItems)) {
-    throw new Error("JSON 中未找到 tabs / bookmarks / items 数组");
+    throw new Error("JSON 中未找到书签树或标签页列表");
   }
 
   const effectiveSource =
-    String(sourceLabel || "").trim() || embeddedSource || "JSON导入";
+    String(sourceLabel || "").trim() || embeddedSource || fallbackSource || "JSON导入";
 
   const tabs = [];
   let skippedCount = 0;
+  const mismatch = embeddedCategories && targetCategories &&
+    computeCategoriesFingerprint(embeddedCategories) !== computeCategoriesFingerprint(targetCategories);
 
+  const tagNames = new Map((Array.isArray(parsed?.tags) ? parsed.tags : []).map(t => [t?.id, t?.name]));
   for (let i = 0; i < rawItems.length; i++) {
     const raw = rawItems[i];
-    if (!raw || typeof raw !== "object") {
+    if (!raw || raw.deletedAt || typeof raw !== "object") {
       skippedCount += 1;
       continue;
     }
@@ -247,17 +277,29 @@ export function parseImportedJson(
       continue;
     }
 
+    if (Array.isArray(raw.tags) && !raw.manualTags) {
+      raw.manualTags = raw.tags.map(id => tagNames.get(id)).filter(Boolean);
+    }
     const itemSource =
       String(sourceLabel || "").trim() ||
       String(raw.sourceLabel || "").trim() ||
       effectiveSource;
 
-    tabs.push(
-      createImportedTabRecord(raw, itemSource, tabs.length, {
-        reuseDecisions,
-        validCategoryKeys
-      })
-    );
+    const item = createImportedTabRecord(raw, itemSource, tabs.length, {reuseDecisions, validCategoryKeys});
+    const dec = item.decision;
+    const path = dec?.finalCategoryPath || [dec?.finalCategory, dec?.finalSubcategory].filter(Boolean);
+    if (dec && (mismatch || (!dec.manualOverride && (!Number.isFinite(dec.categoryConfidence) ||
+        dec.categoryConfidence < 0 || dec.categoryConfidence > 1)) ||
+        (targetCategories && dec.finalCategory !== "__review__" &&
+         (path[0] !== dec.finalCategory || !findCategoryNodeByPath(targetCategories,path))))) {
+      item.archivedDecision = dec;
+      item.decision = null;
+    }
+    if (item.archivedDecision && embeddedCategories && !item.archivedCategories) {
+      const branch = embeddedCategories.find(c => c.key === item.archivedDecision.finalCategory);
+      if (branch) item.archivedCategories = [branch];
+    }
+    tabs.push(item);
   }
 
   if (tabs.length === 0) {
@@ -295,7 +337,7 @@ export function parseImportFileContent(filename, content, options = {}) {
 
   return parseImportedJson(content, {
     ...options,
-    sourceLabel: options.sourceLabel || inferred
+    fallbackSource: inferred
   });
 }
 
@@ -313,9 +355,7 @@ export function recomputeDuplicatesAndSources(tabs) {
     if (typeof t.isExternal !== "boolean") {
       t.isExternal = t.chromeTabId == null;
     }
-    if (!t.cleanUrl) {
-      t.cleanUrl = normalizeUrl(t.url);
-    }
+    if (t.url) t.cleanUrl = normalizeUrl(t.url);
     t.isDuplicate = false;
     t.duplicateOfId = null;
     t.duplicateCount = 1;
@@ -346,7 +386,7 @@ export function recomputeDuplicatesAndSources(tabs) {
       if (candLive === primLive) {
         const candDone = candidate.decision?.status === "done";
         const primDone = primary.decision?.status === "done";
-        if (candDone && !primDone) {
+        if (candDone && !primDone && !candidate.decision.manualOverride) {
           primary = candidate;
         }
       }
@@ -357,7 +397,7 @@ export function recomputeDuplicatesAndSources(tabs) {
     let bestDecision = primary.decision || null;
     for (const item of list) {
       sourceSet.add(item.sourceLabel);
-      if (!bestDecision && item.decision?.status === "done") {
+      if (!primary.archivedDecision && !bestDecision && !item.decision?.manualOverride && item.decision?.status === "done") {
         bestDecision = structuredClone(item.decision);
       }
     }
@@ -377,7 +417,7 @@ export function recomputeDuplicatesAndSources(tabs) {
       item.duplicateOfId = primary.id;
       item.duplicateCount = 1;
       item.sources = mergedSources;
-      if (primary.decision) {
+      if (primary.decision && !item.decision && !item.archivedDecision && !primary.decision.manualOverride) {
         item.decision = structuredClone(primary.decision);
       }
       duplicateCount += 1;
